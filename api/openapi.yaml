@@ -5,7 +5,7 @@ info:
   description: >-
     Versioned local API for Romy's backend, model manager, hardware inventory,
     storage settings and persistent jobs. This contract is the source of truth
-    for the browser client; UI labels must not invent endpoint or capability IDs.
+    for Romy Manager and Romy Studio; UI labels must not invent endpoint or capability IDs.
 servers:
   - url: http://127.0.0.1:8092/api/v1
     description: Local-only development default
@@ -14,7 +14,18 @@ paths:
     get:
       operationId: getHealth
       responses:
-        '200': { description: Service health }
+        '200':
+          description: Core service identity and API compatibility information
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, service, api_version, time]
+                properties:
+                  ok: { type: boolean, const: true }
+                  service: { type: string, const: romy-core }
+                  api_version: { type: integer, const: 1 }
+                  time: { type: string, format: date-time }
   /runtime:
     get:
       operationId: getRuntimeStatus

@@ -1,0 +1,51 @@
+cmake_minimum_required(VERSION 3.21)
+
+project(RomyManager
+    VERSION 0.1.0
+    DESCRIPTION "Native desktop manager for Romy Core"
+    LANGUAGES CXX
+)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTOUIC ON)
+set(CMAKE_AUTORCC ON)
+
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Network Widgets)
+
+add_executable(romy-manager
+    src/main.cpp
+    src/main_window.cpp
+    src/main_window.h
+    src/core_api_client.cpp
+    src/core_api_client.h
+)
+
+target_link_libraries(romy-manager
+    PRIVATE Qt6::Core Qt6::Gui Qt6::Network Qt6::Widgets
+)
+
+target_compile_definitions(romy-manager PRIVATE ROMY_MANAGER_VERSION="${PROJECT_VERSION}")
+
+include(GNUInstallDirs)
+install(TARGETS romy-manager RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+option(ROMY_MANAGER_BUILD_TESTS "Build Romy Manager unit tests" OFF)
+
+if(ROMY_MANAGER_BUILD_TESTS)
+    enable_testing()
+    find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
+
+    add_executable(romy-manager-tests
+        tests/core_api_client_test.cpp
+        src/core_api_client.cpp
+        src/core_api_client.h
+    )
+    target_link_libraries(romy-manager-tests
+        PRIVATE Qt6::Core Qt6::Network Qt6::Test
+    )
+    add_test(NAME romy-manager-tests COMMAND romy-manager-tests)
+endif()

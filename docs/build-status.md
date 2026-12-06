@@ -21,6 +21,14 @@ Status date: 2026-12-06
 - XDG defaults are used for new installs. Detected mounts are advisory and are never silently assigned to a storage role.
 - Persistent configuration and job history, plus Linux hardware discovery with per-device DRM render-node mapping through sysfs. Local Ollama probes additionally attempt process-to-PCI-device correlation using NVIDIA per-process telemetry and Linux DRM fdinfo; Vulkan device type is used for conservative integrated/discrete classification.
 
+## Romy Manager foundation (2026-12-06)
+
+- Added a separate C++17/Qt 6 Widgets + Network CMake application under `manager/`; the existing Go Core and Go module remain unchanged.
+- Initial client persists its API base URL, checks `GET /api/v1/health`, verifies the `romy-core` service identity and displays API version and check time.
+- Added a unit test target for API URL construction. It is optional and disabled in the default application build so Qt Test is not a runtime/build dependency for ordinary Manager installation.
+- Documented the Manager/Core/Studio boundary and made the existing health response explicit in the OpenAPI contract. The existing Go health handler already returns these fields; no Go service change was needed for this first slice.
+- This source change has not yet been compiled against Qt on the ZN2 Gentoo target.
+
 ## Automated validation completed
 
 Commands run successfully in the development build environment for v12.5:
@@ -47,7 +55,7 @@ The OpenAPI 3.1 YAML parses successfully and includes the model-storage, provide
 
 ## Explicitly not complete
 
-- No production frontend yet.
+- Romy Manager currently has only its initial Core-connection and health display; the administrative screens, maintenance operations, subsystem tests and diagnostics/log views are not implemented. Romy Studio's browser-based creative interface is also not implemented.
 - No general workflow engine for research/media/UE5/Godot/ComfyUI/Blender/FFmpeg jobs.
 - Execution verification is conservative and Linux/local-Ollama only. It requires visible provider process ancestry, device telemetry and an unambiguous Vulkan-to-PCI identity match. Attribution is backend-process-level rather than per-model. CPU-only verification, remote endpoints, other providers, full Vulkan PCI-bus correlation, scheduling and guided BIOS/kernel remediation remain incomplete. It has passed local automated tests but still requires validation on the target workstation.
 - The existing runtime supervisor supports explicitly managed local Ollama child processes only. v12 provisions the `romycore:romycore` identity and one Core systemd unit; reattaching to provider processes after an unclean Core crash and runtime adapters beyond Ollama remain unimplemented. The three ZN2 Ollama backends are migrated as managed registrations in that Core, not as separate systemd units.

@@ -43,11 +43,15 @@ romyctl capabilities list
 romyctl assignments list
 ```
 
-Model installation and deletion require explicit `--yes` approval. See [`docs/cli-model-manager.md`](docs/cli-model-manager.md) for model commands and [`docs/runtime-management.md`](docs/runtime-management.md) for provider lifecycle commands and current limitations. The future GUI will use the same API; the CLI does not own separate model-management logic. Gentoo systemd installation uses the `romycore:romycore` service identity and the single `romy.service` unit; see [`docs/systemd-installation.md`](docs/systemd-installation.md).
+Model installation and deletion require explicit `--yes` approval. See [`docs/cli-model-manager.md`](docs/cli-model-manager.md) for model commands and [`docs/runtime-management.md`](docs/runtime-management.md) for provider lifecycle commands and current limitations. Romy Manager is the native C++/Qt 6 desktop client for configuration, administration, maintenance and diagnostics. It operates this existing Core through the same API; it does not implement backend management logic or manage providers independently. Romy Studio remains the separate browser-based creative interface. Both graphical applications and `romyctl` use the same Core operations. Gentoo systemd installation uses the `romycore:romycore` service identity and the single `romy.service` unit; see [`docs/systemd-installation.md`](docs/systemd-installation.md).
 
 ## API contract
 
-The versioned HTTP API is defined in [`api/openapi.yaml`](api/openapi.yaml). The browser client must use this contract rather than invent route names, capability IDs or request fields.
+The versioned HTTP API is defined in [`api/openapi.yaml`](api/openapi.yaml). Romy Manager and Romy Studio must use this contract rather than invent route names, capability IDs or request fields.
+
+## Romy Manager
+
+The native C++/Qt 6 desktop client is a separate CMake project under [`manager/`](manager/). Its initial implementation connects to the existing Core health endpoint; see [`manager/README.md`](manager/README.md) and [`docs/manager-architecture.md`](docs/manager-architecture.md). It does not replace or launch the Go Core.
 
 ## Build
 
