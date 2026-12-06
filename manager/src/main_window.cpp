@@ -1,27 +1,76 @@
 #include "main_window.h"
 
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDateTime>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFileDialog>
 #include <QFont>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QGridLayout>
+#include <QHeaderView>
+#include <QHBoxLayout>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QRegularExpressionValidator>
+#include <QScrollArea>
 #include <QSettings>
 #include <QStatusBar>
+#include <QTabWidget>
+#include <QTableWidget>
+#include <QTableWidgetItem>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
+
+namespace {
+
+QString formatBytes(double bytes)
+{
+    if (bytes <= 0.0) {
+        return QStringLiteral("—");
+    }
+
+    constexpr double gib = 1024.0 * 1024.0 * 1024.0;
+    return QStringLiteral("%1 GiB").arg(bytes / gib, 0, 'f', 1);
+}
+
+QTableWidgetItem *cell(const QString &value)
+{
+    auto *item = new QTableWidgetItem(value);
+    item->setFlags(item->flags() & ~Qt::ItemIsEditable);
+    return item;
+}
+
+void configureTable(QTableWidget *table, const QStringList &headers)
+{
+    table->setColumnCount(headers.size());
+    table->setHorizontalHeaderLabels(headers);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setAlternatingRowColors(true);
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setStretchLastSection(true);
+}
+
+} // namespace
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
     setWindowTitle(tr("Romy Manager"));
-    setMinimumSize(720, 560);
-    resize(920, 680);
+    setMinimumSize(900, 640);
+    resize(1120, 780);
 
     buildUi();
     loadSettings();
@@ -32,6 +81,18 @@ MainWindow::MainWindow(QWidget *parent)
             this, &MainWindow::handleApiResponse);
     connect(&apiClient_, &CoreApiClient::requestFailed,
             this, &MainWindow::handleApiFailure);
+    connect(pages_, &QTabWidget::currentChanged, this, [this](int index) {
+        if (!connectionStateLabel_
+            || connectionStateLabel_->text() != tr("Connected")) {
+            return;
+        }
+        if (index == 1) {
+            apiClient_.getJson(QStringLiteral("providers"));
+            apiClient_.getJson(QStringLiteral("backends"));
+        } else if (index == 2) {
+            refreshStorage();
+        }
+    });
 
     statusBar()->showMessage(tr("Ready"));
     QTimer::singleShot(0, this, &MainWindow::checkCoreConnection);
@@ -79,13 +140,37 @@ void MainWindow::buildUi()
     healthLayout->addRow(tr("API version"), apiVersionLabel_);
     healthLayout->addRow(tr("Last checked"), checkedAtLabel_);
 
-    auto *overviewGroup = new QGroupBox(tr("Overview"), centralWidget);
-    auto *overviewLayout = new QGridLayout(overviewGroup);
+    pages_ = new QTabWidget(centralWidget);
+    pages_->addTab(buildOverviewPage(), tr("Overview"));
+    pages_->addTab(buildBackendsPage(), tr("Backends"));
+    pages_->addTab(buildStoragePage(), tr("Storage"));
 
-    auto createSummaryPanel = [overviewGroup, overviewLayout](const QString &title,
-                                                               QLabel *&summary,
-                                                               int row, int column) {
-        auto *panel = new QGroupBox(title, overviewGroup);
+    auto *boundaryNote = new QLabel(
+        tr("Manager operates the existing Romy Core through its API. Core remains "
+           "responsible for configuration, provider operations, model storage and "
+           "runtime management; Manager does not run a second backend."),
+        centralWidget);
+    boundaryNote->setWordWrap(true);
+
+    layout->addWidget(heading);
+    layout->addWidget(description);
+    layout->addWidget(connectionGroup);
+    layout->addWidget(healthGroup);
+    layout->addWidget(pages_, 1);
+    layout->addWidget(boundaryNote);
+
+    setCentralWidget(centralWidget);
+}
+
+QWidget *MainWindow::buildOverviewPage()
+{
+    auto *page = new QWidget(pages_);
+    auto *overviewLayout = new QGridLayout(page);
+
+    auto createSummaryPanel = [page, overviewLayout](const QString &title,
+                                                      QLabel *&summary,
+                                                      int row, int column) {
+        auto *panel = new QGroupBox(title, page);
         auto *panelLayout = new QVBoxLayout(panel);
         summary = new QLabel(QObject::tr("Waiting for Core connection"), panel);
         summary->setWordWrap(true);
@@ -97,22 +182,317 @@ void MainWindow::buildUi()
     createSummaryPanel(tr("Backends"), backendsSummaryLabel_, 0, 1);
     createSummaryPanel(tr("Runtime"), runtimeSummaryLabel_, 1, 0);
     createSummaryPanel(tr("Recent jobs"), jobsSummaryLabel_, 1, 1);
+    overviewLayout->setRowStretch(0, 1);
+    overviewLayout->setRowStretch(1, 1);
+    overviewLayout->setColumnStretch(0, 1);
+    overviewLayout->setColumnStretch(1, 1);
+    return page;
+}
 
-    auto *boundaryNote = new QLabel(
-        tr("Manager reads and operates the existing Romy Core through its API. "
-           "Core remains responsible for configuration, provider operations, "
-           "model storage and runtime management; Manager does not run a second backend."),
-        centralWidget);
-    boundaryNote->setWordWrap(true);
+QWidget *MainWindow::buildBackendsPage()
+{
+    auto *page = new QWidget(pages_);
+    auto *layout = new QVBoxLayout(page);
 
-    layout->addWidget(heading);
-    layout->addWidget(description);
-    layout->addWidget(connectionGroup);
-    layout->addWidget(healthGroup);
-    layout->addWidget(overviewGroup, 1);
-    layout->addWidget(boundaryNote);
+    auto *intro = new QLabel(
+        tr("Configure provider endpoints registered with Romy Core. Provider options "
+           "come from adapters installed in this Core build; unavailable adapters "
+           "cannot be configured here."),
+        page);
+    intro->setWordWrap(true);
 
-    setCentralWidget(centralWidget);
+    backendsTable_ = new QTableWidget(page);
+    configureTable(backendsTable_, {
+        tr("ID"), tr("Name"), tr("Provider"), tr("Endpoint"),
+        tr("Enabled"), tr("Execution target"), tr("Model store path")
+    });
+    backendsTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    backendsTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    backendsTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    backendsTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    backendsTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+    backendsTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
+    backendsTable_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Stretch);
+
+    auto *actions = new QHBoxLayout;
+    auto *addButton = new QPushButton(tr("Add backend"), page);
+    editBackendButton_ = new QPushButton(tr("Edit"), page);
+    probeBackendButton_ = new QPushButton(tr("Probe"), page);
+    removeBackendButton_ = new QPushButton(tr("Remove"), page);
+    auto *refreshButton = new QPushButton(tr("Refresh"), page);
+
+    editBackendButton_->setEnabled(false);
+    probeBackendButton_->setEnabled(false);
+    removeBackendButton_->setEnabled(false);
+
+    actions->addWidget(addButton);
+    actions->addWidget(editBackendButton_);
+    actions->addWidget(probeBackendButton_);
+    actions->addWidget(removeBackendButton_);
+    actions->addStretch(1);
+    actions->addWidget(refreshButton);
+
+    auto *policy = new QLabel(
+        tr("Execution target is a preference until Core verifies actual device activity. "
+           "Provider-native model paths are displayed here and configured through "
+           "Storage → Model storage."),
+        page);
+    policy->setWordWrap(true);
+
+    layout->addWidget(intro);
+    layout->addWidget(backendsTable_, 1);
+    layout->addLayout(actions);
+    layout->addWidget(policy);
+
+    connect(addButton, &QPushButton::clicked, this,
+            [this]() { openBackendDialog(false); });
+    connect(editBackendButton_, &QPushButton::clicked, this,
+            [this]() { openBackendDialog(true); });
+    connect(probeBackendButton_, &QPushButton::clicked, this,
+            &MainWindow::probeSelectedBackend);
+    connect(removeBackendButton_, &QPushButton::clicked, this,
+            &MainWindow::removeSelectedBackend);
+    connect(refreshButton, &QPushButton::clicked, this, [this]() {
+        apiClient_.getJson(QStringLiteral("providers"));
+        apiClient_.getJson(QStringLiteral("backends"));
+    });
+    connect(backendsTable_, &QTableWidget::itemSelectionChanged, this, [this]() {
+        const bool selected = !selectedBackendId().isEmpty();
+        editBackendButton_->setEnabled(selected);
+        probeBackendButton_->setEnabled(selected);
+        removeBackendButton_->setEnabled(selected);
+    });
+
+    return page;
+}
+
+QWidget *MainWindow::buildStoragePage()
+{
+    auto *page = new QWidget(pages_);
+    auto *layout = new QVBoxLayout(page);
+    auto *tabs = new QTabWidget(page);
+    tabs->addTab(buildStorageLocationsPage(), tr("Locations"));
+    tabs->addTab(buildModelStoragePage(), tr("Model storage"));
+    tabs->addTab(buildKnowledgeStoragePage(), tr("Knowledge Library"));
+    layout->addWidget(tabs);
+    return page;
+}
+
+QWidget *MainWindow::buildStorageLocationsPage()
+{
+    auto *page = new QWidget;
+    auto *outerLayout = new QVBoxLayout(page);
+    auto *scroll = new QScrollArea(page);
+    scroll->setWidgetResizable(true);
+    auto *content = new QWidget(scroll);
+    auto *layout = new QVBoxLayout(content);
+
+    auto *locationsGroup = new QGroupBox(tr("Application storage locations"), content);
+    auto *form = new QFormLayout(locationsGroup);
+
+    const auto addPathEditor = [this](QFormLayout *target, const QString &label,
+                                      QLineEdit *&edit, QWidget *parent) {
+        auto *row = new QWidget(parent);
+        auto *rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        edit = new QLineEdit(row);
+        edit->setClearButtonEnabled(true);
+        auto *browse = new QPushButton(tr("Browse…"), row);
+        rowLayout->addWidget(edit, 1);
+        rowLayout->addWidget(browse);
+        connect(browse, &QPushButton::clicked, this, [this, edit]() {
+            const QString path = QFileDialog::getExistingDirectory(
+                this, tr("Select storage directory"), edit->text());
+            if (!path.isEmpty()) {
+                edit->setText(path);
+            }
+        });
+        target->addRow(label, row);
+    };
+
+    addPathEditor(form, tr("Fast workspace"), fastWorkspacePathEdit_, locationsGroup);
+    addPathEditor(form, tr("Render staging"), renderStagingPathEdit_, locationsGroup);
+    addPathEditor(form, tr("Projects"), projectsPathEdit_, locationsGroup);
+    addPathEditor(form, tr("Document intake"), documentIntakePathEdit_, locationsGroup);
+
+    assetArchiveEnabledCheck_ = new QCheckBox(tr("Enable optional long-term asset archive"),
+                                               locationsGroup);
+    form->addRow(QString(), assetArchiveEnabledCheck_);
+    addPathEditor(form, tr("Asset archive"), assetArchivePathEdit_, locationsGroup);
+    assetArchivePathEdit_->setEnabled(false);
+    connect(assetArchiveEnabledCheck_, &QCheckBox::toggled,
+            assetArchivePathEdit_, &QLineEdit::setEnabled);
+
+    stageArchiveOnDemandCheck_ = new QCheckBox(
+        tr("Stage archive assets into fast storage on demand"), locationsGroup);
+    form->addRow(QString(), stageArchiveOnDemandCheck_);
+
+    stagingCleanupPolicyCombo_ = new QComboBox(locationsGroup);
+    stagingCleanupPolicyCombo_->addItem(tr("Manual — never clean automatically"),
+                                        QStringLiteral("manual"));
+    stagingCleanupPolicyCombo_->addItem(tr("After successful processing"),
+                                        QStringLiteral("after_success"));
+    stagingCleanupPolicyCombo_->addItem(tr("After delivery"),
+                                        QStringLiteral("after_delivery"));
+    form->addRow(tr("Staging cleanup policy"), stagingCleanupPolicyCombo_);
+
+    auto *locationNote = new QLabel(
+        tr("Saving paths changes configuration only. It does not create directories, "
+           "move existing data or alter files. Enter a path manually when the target "
+           "directory does not exist yet; Browse selects an existing directory."),
+        locationsGroup);
+    locationNote->setWordWrap(true);
+
+    auto *legacyNote = new QLabel(locationsGroup);
+    legacyNote->setWordWrap(true);
+    legacyNote->setText(
+        tr("Knowledge Library storage is separate and is configured by the Library "
+           "service. Romy Core's legacy knowledge_base setting is retained for "
+           "migration compatibility only."));
+    knowledgeLegacyPathLabel_ = legacyNote;
+
+    auto *locationActions = new QHBoxLayout;
+    auto *saveLocationsButton = new QPushButton(tr("Save locations"), locationsGroup);
+    auto *refreshDiagnosticsButton = new QPushButton(tr("Refresh diagnostics"), locationsGroup);
+    locationActions->addWidget(saveLocationsButton);
+    locationActions->addStretch(1);
+    locationActions->addWidget(refreshDiagnosticsButton);
+
+    locationsGroup->layout()->addWidget(locationNote);
+    locationsGroup->layout()->addWidget(legacyNote);
+    locationsGroup->layout()->addItem(locationActions);
+
+    auto *diagnosticsGroup = new QGroupBox(tr("Storage diagnostics — checked by Core"), content);
+    auto *diagnosticsLayout = new QVBoxLayout(diagnosticsGroup);
+    storageDiagnosticsTable_ = new QTableWidget(diagnosticsGroup);
+    configureTable(storageDiagnosticsTable_, {
+        tr("Location"), tr("Path"), tr("Enabled"), tr("Exists"),
+        tr("Writable"), tr("Mount"), tr("Filesystem"), tr("Available"), tr("Warning")
+    });
+    storageDiagnosticsTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    storageDiagnosticsTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    storageDiagnosticsTable_->horizontalHeader()->setSectionResizeMode(8, QHeaderView::Stretch);
+    diagnosticsLayout->addWidget(storageDiagnosticsTable_);
+
+    layout->addWidget(locationsGroup);
+    layout->addWidget(diagnosticsGroup);
+    layout->addStretch(1);
+    scroll->setWidget(content);
+    outerLayout->addWidget(scroll);
+
+    connect(saveLocationsButton, &QPushButton::clicked,
+            this, &MainWindow::saveStorageSettings);
+    connect(refreshDiagnosticsButton, &QPushButton::clicked,
+            this, &MainWindow::refreshStorageDiagnostics);
+    return page;
+}
+
+QWidget *MainWindow::buildModelStoragePage()
+{
+    auto *page = new QWidget;
+    auto *layout = new QVBoxLayout(page);
+
+    auto *rootGroup = new QGroupBox(tr("Shared model-storage root"), page);
+    auto *rootLayout = new QFormLayout(rootGroup);
+    auto *rootRow = new QWidget(rootGroup);
+    auto *rootRowLayout = new QHBoxLayout(rootRow);
+    rootRowLayout->setContentsMargins(0, 0, 0, 0);
+    modelStorageRootEdit_ = new QLineEdit(rootRow);
+    modelStorageRootEdit_->setClearButtonEnabled(true);
+    auto *browseRootButton = new QPushButton(tr("Browse…"), rootRow);
+    rootRowLayout->addWidget(modelStorageRootEdit_, 1);
+    rootRowLayout->addWidget(browseRootButton);
+    rootLayout->addRow(tr("Model root"), rootRow);
+
+    modelStoragePolicyLabel_ = new QLabel(
+        tr("Provider-specific model directories are maintained beneath this root. "
+           "The selected provider adapter retains ownership of its native file layout."),
+        rootGroup);
+    modelStoragePolicyLabel_->setWordWrap(true);
+    rootLayout->addRow(modelStoragePolicyLabel_);
+
+    auto *storeGroup = new QGroupBox(tr("Provider model stores"), page);
+    auto *storeLayout = new QVBoxLayout(storeGroup);
+    modelStoresTable_ = new QTableWidget(storeGroup);
+    configureTable(modelStoresTable_, {
+        tr("Provider"), tr("Store"), tr("Path"), tr("Ownership"),
+        tr("Enabled"), tr("Read-only")
+    });
+    modelStoresTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    modelStoresTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    storeLayout->addWidget(modelStoresTable_);
+
+    auto *actions = new QHBoxLayout;
+    auto *saveRootButton = new QPushButton(tr("Save model root"), page);
+    auto *prepareButton = new QPushButton(tr("Prepare model directories…"), page);
+    auto *refreshModelDiagnosticsButton = new QPushButton(tr("Refresh diagnostics"), page);
+    actions->addWidget(saveRootButton);
+    actions->addWidget(prepareButton);
+    actions->addStretch(1);
+    actions->addWidget(refreshModelDiagnosticsButton);
+
+    auto *diagnosticTabs = new QTabWidget(page);
+    modelStorageDiagnosticsView_ = new QPlainTextEdit(diagnosticTabs);
+    modelStorageDiagnosticsView_->setReadOnly(true);
+    modelStorageDiagnosticsView_->setLineWrapMode(QPlainTextEdit::NoWrap);
+    modelStoreDiscoveryView_ = new QPlainTextEdit(diagnosticTabs);
+    modelStoreDiscoveryView_->setReadOnly(true);
+    modelStoreDiscoveryView_->setLineWrapMode(QPlainTextEdit::NoWrap);
+    diagnosticTabs->addTab(modelStorageDiagnosticsView_, tr("Path diagnostics"));
+    diagnosticTabs->addTab(modelStoreDiscoveryView_, tr("Provider discovery"));
+
+    auto *warning = new QLabel(
+        tr("Changing this root updates Romy's configured path references; it does not "
+           "move existing model files. Review diagnostics and provider discovery before "
+           "preparing directories or migrating any existing store."),
+        page);
+    warning->setWordWrap(true);
+
+    layout->addWidget(rootGroup);
+    layout->addWidget(storeGroup, 1);
+    layout->addLayout(actions);
+    layout->addWidget(diagnosticTabs, 1);
+    layout->addWidget(warning);
+
+    connect(browseRootButton, &QPushButton::clicked, this, [this]() {
+        const QString path = QFileDialog::getExistingDirectory(
+            this, tr("Select model-storage root"), modelStorageRootEdit_->text());
+        if (!path.isEmpty()) {
+            modelStorageRootEdit_->setText(path);
+        }
+    });
+    connect(saveRootButton, &QPushButton::clicked,
+            this, &MainWindow::saveModelStorageSettings);
+    connect(prepareButton, &QPushButton::clicked,
+            this, &MainWindow::prepareModelStorage);
+    connect(refreshModelDiagnosticsButton, &QPushButton::clicked,
+            this, &MainWindow::refreshModelStorageDiagnostics);
+    return page;
+}
+
+QWidget *MainWindow::buildKnowledgeStoragePage()
+{
+    auto *page = new QWidget;
+    auto *layout = new QVBoxLayout(page);
+    auto *group = new QGroupBox(tr("Independent Knowledge Library"), page);
+    auto *groupLayout = new QVBoxLayout(group);
+    auto *description = new QLabel(
+        tr("The Knowledge Library owns its collections, source files, context data, "
+           "indexes and ingestion workspace. Its primary data root must be configurable "
+           "independently of Romy's model-storage root and fast workspace."),
+        group);
+    description->setWordWrap(true);
+    auto *status = new QLabel(
+        tr("The independent Library service and its storage-settings API are not yet "
+           "connected to this Manager build. This page intentionally does not write the "
+           "deprecated Romy Core knowledge_base migration field."),
+        group);
+    status->setWordWrap(true);
+    groupLayout->addWidget(description);
+    groupLayout->addWidget(status);
+    layout->addWidget(group);
+    layout->addStretch(1);
+    return page;
 }
 
 void MainWindow::loadSettings()
@@ -176,8 +556,292 @@ void MainWindow::refreshOverview()
 
     apiClient_.getJson(QStringLiteral("system/hardware"));
     apiClient_.getJson(QStringLiteral("backends"));
+    apiClient_.getJson(QStringLiteral("providers"));
     apiClient_.getJson(QStringLiteral("runtime"));
     apiClient_.getJson(QStringLiteral("jobs"));
+}
+
+void MainWindow::refreshStorage()
+{
+    apiClient_.getJson(QStringLiteral("settings/storage"));
+    refreshStorageDiagnostics();
+    apiClient_.getJson(QStringLiteral("settings/model-storage"));
+    refreshModelStorageDiagnostics();
+}
+
+void MainWindow::refreshBackendTable()
+{
+    backendsTable_->setRowCount(backends_.size());
+    for (int row = 0; row < backends_.size(); ++row) {
+        const QJsonObject backend = backends_.at(row).toObject();
+        const QString id = backend.value(QStringLiteral("id")).toString();
+        auto *idItem = cell(id);
+        idItem->setData(Qt::UserRole, id);
+        backendsTable_->setItem(row, 0, idItem);
+        backendsTable_->setItem(row, 1, cell(backend.value(QStringLiteral("name")).toString()));
+        backendsTable_->setItem(row, 2, cell(backend.value(QStringLiteral("provider")).toString()));
+        backendsTable_->setItem(row, 3, cell(backend.value(QStringLiteral("base_url")).toString()));
+        backendsTable_->setItem(row, 4, cell(
+            backend.value(QStringLiteral("enabled")).toBool() ? tr("Yes") : tr("No")));
+        backendsTable_->setItem(row, 5, cell(
+            backend.value(QStringLiteral("execution_target")).toString(tr("auto"))));
+        backendsTable_->setItem(row, 6, cell(
+            backend.value(QStringLiteral("storage_path")).toString(tr("Provider default / not reported"))));
+        if (!backend.value(QStringLiteral("target_verified")).toBool()) {
+            backendsTable_->item(row, 5)->setToolTip(
+                backend.value(QStringLiteral("target_source")).toString(
+                    tr("Execution preference has not been verified by Core.")));
+        }
+    }
+}
+
+QString MainWindow::selectedBackendId() const
+{
+    if (!backendsTable_ || backendsTable_->currentRow() < 0) {
+        return {};
+    }
+    const QTableWidgetItem *item = backendsTable_->item(backendsTable_->currentRow(), 0);
+    return item ? item->data(Qt::UserRole).toString() : QString();
+}
+
+void MainWindow::openBackendDialog(bool editExisting)
+{
+    const QString selectedId = editExisting ? selectedBackendId() : QString();
+    QJsonObject existing;
+    if (editExisting) {
+        for (const QJsonValue &value : backends_) {
+            const QJsonObject candidate = value.toObject();
+            if (candidate.value(QStringLiteral("id")).toString() == selectedId) {
+                existing = candidate;
+                break;
+            }
+        }
+        if (existing.isEmpty()) {
+            return;
+        }
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(editExisting ? tr("Edit backend") : tr("Add backend"));
+    dialog.setMinimumWidth(520);
+    auto *form = new QFormLayout(&dialog);
+
+    auto *idEdit = new QLineEdit(&dialog);
+    idEdit->setPlaceholderText(tr("lowercase-id"));
+    idEdit->setValidator(new QRegularExpressionValidator(
+        QRegularExpression(QStringLiteral("^[a-z0-9][a-z0-9._-]{0,79}$")), idEdit));
+    idEdit->setText(existing.value(QStringLiteral("id")).toString());
+    idEdit->setReadOnly(editExisting);
+
+    auto *nameEdit = new QLineEdit(
+        existing.value(QStringLiteral("name")).toString(), &dialog);
+
+    auto *providerCombo = new QComboBox(&dialog);
+    const QString currentProvider = existing.value(QStringLiteral("provider")).toString();
+    bool currentProviderAdded = false;
+    for (const QJsonValue &value : providers_) {
+        const QJsonObject provider = value.toObject();
+        const QString id = provider.value(QStringLiteral("id")).toString();
+        const QString status = provider.value(QStringLiteral("status")).toString();
+        if (status != QStringLiteral("available") && id != currentProvider) {
+            continue;
+        }
+        QString label = provider.value(QStringLiteral("name")).toString(id);
+        label += QStringLiteral(" (") + id + QLatin1Char(')');
+        if (status != QStringLiteral("available")) {
+            label += tr(" — currently configured, adapter unavailable");
+        }
+        providerCombo->addItem(label, id);
+        if (id == currentProvider) {
+            currentProviderAdded = true;
+        }
+    }
+    if (!currentProviderAdded && !currentProvider.isEmpty()) {
+        providerCombo->addItem(
+            tr("%1 (currently configured; not reported by Core)").arg(currentProvider),
+            currentProvider);
+    }
+
+    auto *urlEdit = new QLineEdit(
+        existing.value(QStringLiteral("base_url")).toString(), &dialog);
+    urlEdit->setPlaceholderText(QStringLiteral("http://127.0.0.1:11434"));
+
+    auto *targetCombo = new QComboBox(&dialog);
+    targetCombo->addItem(tr("Automatic"), QStringLiteral("auto"));
+    targetCombo->addItem(tr("CPU"), QStringLiteral("cpu"));
+    targetCombo->addItem(tr("Integrated GPU / iGPU"), QStringLiteral("igpu"));
+    targetCombo->addItem(tr("Discrete GPU"), QStringLiteral("gpu"));
+    targetCombo->addItem(tr("Unverified"), QStringLiteral("unverified"));
+    const QString target = existing.value(QStringLiteral("execution_target")).toString(
+        QStringLiteral("auto"));
+    const int targetIndex = targetCombo->findData(target);
+    targetCombo->setCurrentIndex(targetIndex >= 0 ? targetIndex : 0);
+
+    auto *enabledCheck = new QCheckBox(tr("Backend enabled"), &dialog);
+    enabledCheck->setChecked(existing.value(QStringLiteral("enabled")).toBool(true));
+
+    auto *note = new QLabel(
+        tr("Core validates the provider adapter and endpoint. A configured target is "
+           "a preference, not proof of execution on that device. Stop a Romy-managed "
+           "runtime before changing its provider, URL or enabled state."),
+        &dialog);
+    note->setWordWrap(true);
+
+    form->addRow(tr("Backend ID"), idEdit);
+    form->addRow(tr("Display name"), nameEdit);
+    form->addRow(tr("Provider adapter"), providerCombo);
+    form->addRow(tr("Base URL"), urlEdit);
+    form->addRow(tr("Execution target"), targetCombo);
+    form->addRow(QString(), enabledCheck);
+    form->addRow(note);
+
+    auto *buttons = new QDialogButtonBox(
+        QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    if (providerCombo->count() == 0) {
+        QMessageBox::warning(this, tr("No provider adapters"),
+                             tr("This Romy Core does not report an available provider adapter."));
+        return;
+    }
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    const QString id = idEdit->text().trimmed();
+    const QString name = nameEdit->text().trimmed();
+    const QString provider = providerCombo->currentData().toString();
+    const QString baseUrl = urlEdit->text().trimmed();
+    if (id.isEmpty() || name.isEmpty() || provider.isEmpty() || baseUrl.isEmpty()) {
+        QMessageBox::warning(this, tr("Incomplete backend"),
+                             tr("Backend ID, display name, provider and base URL are required."));
+        return;
+    }
+
+    QJsonObject body{
+        {QStringLiteral("id"), id},
+        {QStringLiteral("name"), name},
+        {QStringLiteral("provider"), provider},
+        {QStringLiteral("base_url"), baseUrl},
+        {QStringLiteral("enabled"), enabledCheck->isChecked()},
+        {QStringLiteral("execution_target"), targetCombo->currentData().toString()}
+    };
+
+    if (editExisting) {
+        apiClient_.putJson(QStringLiteral("backends/") + selectedId, body);
+    } else {
+        apiClient_.postJson(QStringLiteral("backends"), body);
+    }
+}
+
+void MainWindow::removeSelectedBackend()
+{
+    const QString id = selectedBackendId();
+    if (id.isEmpty()) {
+        return;
+    }
+
+    const auto answer = QMessageBox::question(
+        this, tr("Remove backend"),
+        tr("Remove the backend registration '%1' from Romy Core?\n\n"
+           "This does not delete model files or stop an external provider service. "
+           "Core will refuse removal while the backend is assigned, has active jobs "
+           "or has a running Romy-managed runtime.").arg(id),
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+    if (answer == QMessageBox::Yes) {
+        apiClient_.deleteJson(QStringLiteral("backends/") + id);
+    }
+}
+
+void MainWindow::probeSelectedBackend()
+{
+    const QString id = selectedBackendId();
+    if (!id.isEmpty()) {
+        statusBar()->showMessage(tr("Probing backend %1…").arg(id));
+        apiClient_.getJson(QStringLiteral("backends/") + id + QStringLiteral("/probe"));
+    }
+}
+
+void MainWindow::saveStorageSettings()
+{
+    if (storageSettings_.isEmpty()) {
+        QMessageBox::warning(this, tr("Storage not loaded"),
+                             tr("Read the current Core storage settings before saving."));
+        return;
+    }
+
+    QJsonObject updated = storageSettings_;
+    auto updatePath = [&updated](const QString &key, const QLineEdit *edit) {
+        QJsonObject directory = updated.value(key).toObject();
+        directory.insert(QStringLiteral("path"), edit->text().trimmed());
+        updated.insert(key, directory);
+    };
+
+    updatePath(QStringLiteral("fast_workspace"), fastWorkspacePathEdit_);
+    updatePath(QStringLiteral("render_staging"), renderStagingPathEdit_);
+    updatePath(QStringLiteral("projects"), projectsPathEdit_);
+    updatePath(QStringLiteral("document_intake"), documentIntakePathEdit_);
+
+    QJsonObject archive = updated.value(QStringLiteral("asset_archive")).toObject();
+    archive.insert(QStringLiteral("path"), assetArchivePathEdit_->text().trimmed());
+    archive.insert(QStringLiteral("enabled"), assetArchiveEnabledCheck_->isChecked());
+    updated.insert(QStringLiteral("asset_archive"), archive);
+    updated.insert(QStringLiteral("stage_archive_on_demand"),
+                   stageArchiveOnDemandCheck_->isChecked());
+    updated.insert(QStringLiteral("staging_cleanup_policy"),
+                   stagingCleanupPolicyCombo_->currentData().toString());
+
+    apiClient_.putJson(QStringLiteral("settings/storage"), updated);
+}
+
+void MainWindow::saveModelStorageSettings()
+{
+    if (modelStorageSettings_.isEmpty()) {
+        QMessageBox::warning(this, tr("Model storage not loaded"),
+                             tr("Read the current model-storage settings before saving."));
+        return;
+    }
+
+    const QString path = modelStorageRootEdit_->text().trimmed();
+    if (path.isEmpty()) {
+        QMessageBox::warning(this, tr("Model root required"),
+                             tr("Choose a model-storage root directory."));
+        return;
+    }
+
+    QJsonObject updated = modelStorageSettings_;
+    QJsonObject root = updated.value(QStringLiteral("root")).toObject();
+    root.insert(QStringLiteral("path"), path);
+    root.insert(QStringLiteral("enabled"), true);
+    updated.insert(QStringLiteral("root"), root);
+    apiClient_.putJson(QStringLiteral("settings/model-storage"), updated);
+}
+
+void MainWindow::prepareModelStorage()
+{
+    const auto answer = QMessageBox::warning(
+        this, tr("Prepare model directories"),
+        tr("Romy Core will create the configured model root and enabled writable "
+           "provider-store directories. Existing files will not be moved or deleted.\n\n"
+           "Only continue after checking the selected volume and path."),
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+    if (answer == QMessageBox::Yes) {
+        apiClient_.postJson(QStringLiteral("settings/model-storage/prepare"),
+                            QJsonObject{{QStringLiteral("approved"), true}});
+    }
+}
+
+void MainWindow::refreshStorageDiagnostics()
+{
+    apiClient_.getJson(QStringLiteral("settings/storage/diagnostics"));
+}
+
+void MainWindow::refreshModelStorageDiagnostics()
+{
+    apiClient_.getJson(QStringLiteral("settings/model-storage/diagnostics"));
+    apiClient_.getJson(QStringLiteral("settings/model-storage/discovery"));
 }
 
 void MainWindow::handleApiResponse(const QString &endpoint,
@@ -193,6 +857,69 @@ void MainWindow::handleApiResponse(const QString &endpoint,
         }
         showHealth(response);
         refreshOverview();
+        return;
+    }
+
+    if (endpoint == QStringLiteral("providers")) {
+        providers_ = response.value(QStringLiteral("providers")).toArray();
+        return;
+    }
+
+    if (endpoint == QStringLiteral("backends")) {
+        if (response.contains(QStringLiteral("backends"))) {
+            backends_ = response.value(QStringLiteral("backends")).toArray();
+            refreshBackendTable();
+            int enabled = 0;
+            for (const QJsonValue &value : backends_) {
+                if (value.toObject().value(QStringLiteral("enabled")).toBool()) {
+                    ++enabled;
+                }
+            }
+            backendsSummaryLabel_->setText(
+                tr("%1 configured · %2 enabled").arg(backends_.size()).arg(enabled));
+        } else {
+            statusBar()->showMessage(tr("Backend registered"), 5000);
+            apiClient_.getJson(QStringLiteral("backends"));
+        }
+        return;
+    }
+
+    if (endpoint.startsWith(QStringLiteral("backends/"))) {
+        if (response.contains(QStringLiteral("probe"))) {
+            const QJsonObject probe = response.value(QStringLiteral("probe")).toObject();
+            const QJsonObject backend = probe.value(QStringLiteral("backend")).toObject();
+            const QJsonObject observation =
+                probe.value(QStringLiteral("execution_observation")).toObject();
+            const QJsonObject assessment =
+                probe.value(QStringLiteral("target_assessment")).toObject();
+            QStringList details;
+            details << tr("Backend: %1").arg(
+                backend.value(QStringLiteral("name")).toString(
+                    endpoint.section(QLatin1Char('/'), 1, 1)));
+            details << tr("Reachable: %1").arg(
+                probe.value(QStringLiteral("reachable")).toBool() ? tr("Yes") : tr("No"));
+            details << tr("Provider version: %1").arg(
+                probe.value(QStringLiteral("version")).toString(tr("Not reported")));
+            details << tr("Installed models: %1").arg(
+                probe.value(QStringLiteral("installed_models")).toInt());
+            details << tr("Device observation: %1").arg(
+                observation.value(QStringLiteral("status")).toString(tr("Unavailable")));
+            details << tr("Target assessment: %1").arg(
+                assessment.value(QStringLiteral("status")).toString(tr("Unverified")));
+            const QString reason = assessment.value(QStringLiteral("reason")).toString();
+            if (!reason.isEmpty()) {
+                details << reason;
+            }
+            const QString error = probe.value(QStringLiteral("error")).toString();
+            if (!error.isEmpty()) {
+                details << tr("Probe detail: %1").arg(error);
+            }
+            QMessageBox::information(this, tr("Backend probe"), details.join(QLatin1Char('\n')));
+            apiClient_.getJson(QStringLiteral("backends"));
+        } else {
+            statusBar()->showMessage(tr("Backend change saved"), 5000);
+            apiClient_.getJson(QStringLiteral("backends"));
+        }
         return;
     }
 
@@ -213,19 +940,6 @@ void MainWindow::handleApiResponse(const QString &endpoint,
                 .arg(logicalCpus)
                 .arg(gpuCount)
                 .arg(memoryGiB, 0, 'f', 1));
-        return;
-    }
-
-    if (endpoint == QStringLiteral("backends")) {
-        const QJsonArray backends = response.value(QStringLiteral("backends")).toArray();
-        int enabled = 0;
-        for (const QJsonValue &value : backends) {
-            if (value.toObject().value(QStringLiteral("enabled")).toBool()) {
-                ++enabled;
-            }
-        }
-        backendsSummaryLabel_->setText(
-            tr("%1 configured · %2 enabled").arg(backends.size()).arg(enabled));
         return;
     }
 
@@ -271,6 +985,65 @@ void MainWindow::handleApiResponse(const QString &endpoint,
                 .arg(jobs.size())
                 .arg(active)
                 .arg(failed));
+        return;
+    }
+
+    if (endpoint == QStringLiteral("settings/storage")) {
+        storageSettings_ = response.value(QStringLiteral("storage")).toObject();
+        setStorageFields(storageSettings_);
+        const QString message = response.value(QStringLiteral("message")).toString();
+        if (!message.isEmpty()) {
+            statusBar()->showMessage(message, 7000);
+            refreshStorageDiagnostics();
+        }
+        return;
+    }
+
+    if (endpoint == QStringLiteral("settings/storage/diagnostics")) {
+        populateStorageDiagnostics(response);
+        return;
+    }
+
+    if (endpoint == QStringLiteral("settings/model-storage")) {
+        modelStorageSettings_ = response.value(QStringLiteral("model_storage")).toObject();
+        suggestedProviderPaths_ =
+            response.value(QStringLiteral("suggested_provider_paths")).toObject();
+        const QJsonObject root = modelStorageSettings_.value(QStringLiteral("root")).toObject();
+        modelStorageRootEdit_->setText(root.value(QStringLiteral("path")).toString());
+        populateModelStores();
+        const QString message = response.value(QStringLiteral("message")).toString();
+        if (!message.isEmpty()) {
+            statusBar()->showMessage(message, 7000);
+            refreshModelStorageDiagnostics();
+        }
+        return;
+    }
+
+    if (endpoint == QStringLiteral("settings/model-storage/diagnostics")) {
+        modelStorageDiagnosticsView_->setPlainText(QString::fromUtf8(
+            QJsonDocument(response.value(QStringLiteral("diagnostics")).toObject())
+                .toJson(QJsonDocument::Indented)));
+        return;
+    }
+
+    if (endpoint == QStringLiteral("settings/model-storage/discovery")) {
+        modelStoreDiscoveryView_->setPlainText(QString::fromUtf8(
+            QJsonDocument(response.value(QStringLiteral("discovery")).toObject())
+                .toJson(QJsonDocument::Indented)));
+        return;
+    }
+
+    if (endpoint == QStringLiteral("settings/model-storage/prepare")) {
+        const QJsonArray created = response.value(QStringLiteral("created")).toArray();
+        QStringList paths;
+        for (const QJsonValue &value : created) {
+            paths.append(value.toString());
+        }
+        QMessageBox::information(
+            this, tr("Model storage prepared"),
+            paths.isEmpty() ? tr("Core reports that the configured model directories are ready.")
+                            : tr("Created directories:\n%1").arg(paths.join(QLatin1Char('\n'))));
+        refreshModelStorageDiagnostics();
     }
 }
 
@@ -281,15 +1054,33 @@ void MainWindow::handleApiFailure(const QString &endpoint, const QString &messag
         return;
     }
 
-    const QString unavailable = tr("Unavailable: %1").arg(message);
     if (endpoint == QStringLiteral("system/hardware")) {
-        hardwareSummaryLabel_->setText(unavailable);
+        hardwareSummaryLabel_->setText(tr("Unavailable: %1").arg(message));
     } else if (endpoint == QStringLiteral("backends")) {
-        backendsSummaryLabel_->setText(unavailable);
+        backendsSummaryLabel_->setText(tr("Unavailable: %1").arg(message));
+        statusBar()->showMessage(message);
     } else if (endpoint == QStringLiteral("runtime")) {
-        runtimeSummaryLabel_->setText(unavailable);
+        runtimeSummaryLabel_->setText(tr("Unavailable: %1").arg(message));
     } else if (endpoint == QStringLiteral("jobs")) {
-        jobsSummaryLabel_->setText(unavailable);
+        jobsSummaryLabel_->setText(tr("Unavailable: %1").arg(message));
+    } else if (endpoint == QStringLiteral("providers")) {
+        statusBar()->showMessage(tr("Provider adapter list unavailable: %1").arg(message));
+    } else if (endpoint.startsWith(QStringLiteral("backends/"))) {
+        QMessageBox::warning(this, tr("Backend operation failed"), message);
+        statusBar()->showMessage(message);
+    } else if (endpoint == QStringLiteral("settings/storage")) {
+        QMessageBox::warning(this, tr("Storage settings"), message);
+    } else if (endpoint == QStringLiteral("settings/storage/diagnostics")) {
+        storageDiagnosticsTable_->setRowCount(1);
+        storageDiagnosticsTable_->setItem(0, 0, cell(tr("Diagnostics unavailable")));
+        storageDiagnosticsTable_->setItem(0, 8, cell(message));
+    } else if (endpoint == QStringLiteral("settings/model-storage")) {
+        QMessageBox::warning(this, tr("Model storage settings"), message);
+    } else if (endpoint.startsWith(QStringLiteral("settings/model-storage/"))) {
+        modelStorageDiagnosticsView_->setPlainText(message);
+        modelStoreDiscoveryView_->setPlainText(message);
+    } else {
+        statusBar()->showMessage(message);
     }
 }
 
@@ -311,6 +1102,113 @@ void MainWindow::showHealth(const QJsonObject &response)
         ? checkedAt.toLocalTime().toString(Qt::ISODate)
         : timestamp);
     statusBar()->showMessage(tr("Connected to Romy Core"), 5000);
+}
+
+void MainWindow::showConnectionFailure(const QString &message)
+{
+    checkConnectionButton_->setEnabled(true);
+    connectionStateLabel_->setText(tr("Unavailable"));
+    serviceLabel_->setText(tr("—"));
+    apiVersionLabel_->setText(tr("—"));
+    checkedAtLabel_->setText(tr("—"));
+    hardwareSummaryLabel_->setText(tr("Not available"));
+    backendsSummaryLabel_->setText(tr("Not available"));
+    runtimeSummaryLabel_->setText(tr("Not available"));
+    jobsSummaryLabel_->setText(tr("Not available"));
+    statusBar()->showMessage(message);
+}
+
+void MainWindow::setStorageFields(const QJsonObject &storage)
+{
+    const auto pathFor = [&storage](const QString &key) {
+        return storage.value(key).toObject().value(QStringLiteral("path")).toString();
+    };
+
+    fastWorkspacePathEdit_->setText(pathFor(QStringLiteral("fast_workspace")));
+    renderStagingPathEdit_->setText(pathFor(QStringLiteral("render_staging")));
+    projectsPathEdit_->setText(pathFor(QStringLiteral("projects")));
+    documentIntakePathEdit_->setText(pathFor(QStringLiteral("document_intake")));
+
+    const QJsonObject archive = storage.value(QStringLiteral("asset_archive")).toObject();
+    assetArchivePathEdit_->setText(archive.value(QStringLiteral("path")).toString());
+    assetArchiveEnabledCheck_->setChecked(archive.value(QStringLiteral("enabled")).toBool());
+    assetArchivePathEdit_->setEnabled(assetArchiveEnabledCheck_->isChecked());
+
+    stageArchiveOnDemandCheck_->setChecked(
+        storage.value(QStringLiteral("stage_archive_on_demand")).toBool());
+    const QString policy = storage.value(QStringLiteral("staging_cleanup_policy")).toString(
+        QStringLiteral("manual"));
+    const int policyIndex = stagingCleanupPolicyCombo_->findData(policy);
+    stagingCleanupPolicyCombo_->setCurrentIndex(policyIndex >= 0 ? policyIndex : 0);
+
+    const QJsonObject legacyKb = storage.value(QStringLiteral("knowledge_base")).toObject();
+    const QString legacyPath = legacyKb.value(QStringLiteral("path")).toString();
+    knowledgeLegacyPathLabel_->setText(
+        legacyPath.isEmpty()
+            ? tr("Knowledge Library path: not set in the legacy Core field.")
+            : tr("Legacy Knowledge Library migration path: %1").arg(legacyPath));
+}
+
+void MainWindow::populateStorageDiagnostics(const QJsonObject &response)
+{
+    const QJsonArray checked = response.value(QStringLiteral("diagnostics")).toObject()
+                                   .value(QStringLiteral("checked")).toArray();
+    storageDiagnosticsTable_->setRowCount(checked.size());
+    for (int row = 0; row < checked.size(); ++row) {
+        const QJsonObject item = checked.at(row).toObject();
+        storageDiagnosticsTable_->setItem(row, 0, cell(item.value(QStringLiteral("label")).toString()));
+        storageDiagnosticsTable_->setItem(row, 1, cell(item.value(QStringLiteral("path")).toString()));
+        storageDiagnosticsTable_->setItem(row, 2, cell(
+            item.value(QStringLiteral("enabled")).toBool() ? tr("Yes") : tr("No")));
+        storageDiagnosticsTable_->setItem(row, 3, cell(
+            item.value(QStringLiteral("exists")).toBool() ? tr("Yes") : tr("No")));
+        storageDiagnosticsTable_->setItem(row, 4, cell(
+            item.value(QStringLiteral("writable")).toBool() ? tr("Yes") : tr("No")));
+        storageDiagnosticsTable_->setItem(row, 5, cell(item.value(QStringLiteral("mount_point")).toString()));
+        storageDiagnosticsTable_->setItem(row, 6, cell(item.value(QStringLiteral("filesystem")).toString()));
+        storageDiagnosticsTable_->setItem(row, 7, cell(
+            formatBytes(item.value(QStringLiteral("available_bytes")).toDouble())));
+        storageDiagnosticsTable_->setItem(row, 8, cell(item.value(QStringLiteral("warning")).toString()));
+    }
+}
+
+void MainWindow::populateModelStores()
+{
+    const QJsonArray stores = modelStorageSettings_.value(QStringLiteral("stores")).toArray();
+    QStringList configuredProviders;
+    modelStoresTable_->setRowCount(0);
+
+    for (const QJsonValue &value : stores) {
+        const QJsonObject store = value.toObject();
+        const int row = modelStoresTable_->rowCount();
+        modelStoresTable_->insertRow(row);
+        const QString provider = store.value(QStringLiteral("provider")).toString();
+        configuredProviders.append(provider);
+        modelStoresTable_->setItem(row, 0, cell(provider));
+        modelStoresTable_->setItem(row, 1, cell(store.value(QStringLiteral("label")).toString()));
+        modelStoresTable_->setItem(row, 2, cell(store.value(QStringLiteral("path")).toString()));
+        modelStoresTable_->setItem(row, 3, cell(
+            store.value(QStringLiteral("managed")).toBool() ? tr("Managed") : tr("External")));
+        modelStoresTable_->setItem(row, 4, cell(
+            store.value(QStringLiteral("enabled")).toBool() ? tr("Yes") : tr("No")));
+        modelStoresTable_->setItem(row, 5, cell(
+            store.value(QStringLiteral("read_only")).toBool() ? tr("Yes") : tr("No")));
+    }
+
+    for (auto it = suggestedProviderPaths_.constBegin();
+         it != suggestedProviderPaths_.constEnd(); ++it) {
+        if (configuredProviders.contains(it.key())) {
+            continue;
+        }
+        const int row = modelStoresTable_->rowCount();
+        modelStoresTable_->insertRow(row);
+        modelStoresTable_->setItem(row, 0, cell(it.key()));
+        modelStoresTable_->setItem(row, 1, cell(tr("Suggested provider path")));
+        modelStoresTable_->setItem(row, 2, cell(it.value().toString()));
+        modelStoresTable_->setItem(row, 3, cell(tr("Derived from model root")));
+        modelStoresTable_->setItem(row, 4, cell(tr("Not registered")));
+        modelStoresTable_->setItem(row, 5, cell(tr("—")));
+    }
 }
 
 void MainWindow::showConnectionFailure(const QString &message)

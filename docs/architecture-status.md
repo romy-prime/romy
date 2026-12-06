@@ -7,7 +7,7 @@ Romy is a reproducible, hardware-adaptive creative AI and production suite for a
 ## Current foundation
 
 - Go application service and versioned HTTP API, with API-only `romyctl` client.
-- Initial native Romy Manager application shell in C++/Qt 6 under `manager/`; it connects to the existing Core health endpoint and does not duplicate backend logic.
+- Native Romy Manager application in C++/Qt 6 under `manager/`; it connects to the existing Core service, presents an Overview, manages backend registrations through Core, and configures application-storage paths and the model-storage root. It does not duplicate backend logic.
 - Provider adapter registry and provider-neutral model lifecycle contract; Ollama is the first and currently only implemented adapter.
 - Live provider-neutral model catalogue that groups only exact digest+format artifacts and retains every provider/backend/model installation reference. Digestless inventories are kept backend-scoped.
 - Configurable top-level model-storage root and provider-specific store registrations, read-only diagnostics, explicitly approved directory preparation and v12.5 read-only endpoint-to-physical-store discovery.
@@ -34,7 +34,7 @@ Romy is a reproducible, hardware-adaptive creative AI and production suite for a
 - Storage settings and model-store registrations are configurable; provider-store discovery and the safe Ollama copy utility are implemented. Archive staging and general safe cleanup are not yet implemented.
 - The task router is proposal-only: it does not execute pipelines, dispatch persistent workflow jobs or provide the final one-window chat UI. It uses the smallest installed local text model it can find (currently <=1B parameter metadata, with a conservative size fallback) and Core validates the proposal. Resource ranking remains an initial heuristic; complete model-specific memory/performance estimates and scheduling are not yet implemented.
 - The existing research, studio, media, Unreal, Godot and ComfyUI workflows have not yet been fully adapted to the new core API. Additional provider adapters are required before those endpoints become eligible for routed tasks.
-- Romy Manager is only at its initial Core-connection shell; its administration, maintenance, tests and diagnostics views are not complete. The separate browser-based Romy Studio creative interface is also not complete. The Romy application/meta ebuilds are not present. The separate Ollama/GGML provider packages and virtual interfaces exist in `romycore`, with fresh resolver/build validation still pending.
+- Romy Manager currently has Overview, Backends and Storage screens. Model inventory/lifecycle, capability assignments, runtime administration, Core-owned subsystem tests/log views, backup/restore and Knowledge Library settings integration remain incomplete. The latest Backends/Storage increment still needs target build and interaction validation on ZN2. The separate browser-based Romy Studio creative interface is also not complete. The Romy application/meta ebuilds are not present. The separate Ollama/GGML provider packages and virtual interfaces exist in `romycore`, with fresh resolver/build validation still pending.
 
 ## Implementation order
 

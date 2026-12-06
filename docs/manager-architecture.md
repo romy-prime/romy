@@ -56,22 +56,32 @@ The default API base URL is
 `http://127.0.0.1:8092/api/v1`. Manager uses the versioned API contract in
 `api/openapi.yaml` and treats Core responses as authoritative.
 
-The initial implementation performs read-only requests to
-`GET /api/v1/health`, `GET /api/v1/system/hardware`,
-`GET /api/v1/backends`, `GET /api/v1/runtime` and `GET /api/v1/jobs`.
-It verifies the returned Core service identity and displays the API version,
-health-check time, hardware summary, backend counts, runtime registration
-counts and recent-job counts. It does not attempt to start, repair or
-reconfigure Core when the service is unavailable.
+The initial implementation verifies the Core service identity and displays
+the API version, health-check time, hardware summary, backend counts, runtime
+registration counts and recent-job counts.
 
-Future screens are to be added against the real API operations:
+The Backends page lists configured endpoints and uses the existing provider,
+backend CRUD and probe operations. Provider choices come from the adapters
+reported by Core; Manager does not offer adapters that are not installed.
+Core remains responsible for validation and refuses unsafe changes, including
+removing assigned/running backends or changing a running managed runtime.
 
-- Overview and Core health.
-- Hardware inventory and capability diagnostics.
-- Providers and backend endpoint configuration.
+The Storage page edits the named application locations through Core, displays
+Core-owned mount/filesystem/capacity/write-access diagnostics, and configures
+the top-level model-storage root. Provider-specific paths are displayed from
+Core's store registrations and provider-path suggestions. Model directory
+preparation is a separate approved operation. Saving paths never moves files.
+The independent Knowledge Library page documents its separate ownership and
+does not write the deprecated Core migration field.
+
+Remaining screens are to be added against real API operations:
+
 - Model catalogue, installation, removal and capability assignments.
 - Runtime registrations, lifecycle and service status.
-- Model storage and named application storage.
+- Python runtime/virtual-environment root configuration when its Core-owned
+  manager exists.
+- Independent Knowledge Library storage configuration through the Library's
+  own service API.
 - Subsystem tests and structured diagnostic logs.
 - Backup, export, import and restore verification as the relevant Core
   operations become available.
@@ -87,8 +97,8 @@ capabilities must be checked before each screen is built.
 1. Establish the native Qt application shell and a tested connection to the
    existing Core health endpoint.
 2. Map current OpenAPI operations to Manager views and identify actual gaps.
-3. Add read-only overview, hardware, provider, model, runtime and storage views
-   using the current Core operations.
+3. Add model inventory/lifecycle, assignments and runtime administration using
+   the current Core operations.
 4. Add management actions only where Core already owns the operation and its
    safety/approval rules.
 5. Add repeatable subsystem tests and structured logs through Core-owned

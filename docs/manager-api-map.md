@@ -14,8 +14,28 @@ invent client-side equivalents.
 | Model catalogue and lifecycle | `GET /api/v1/models/catalog`, `GET /api/v1/models`, `GET /api/v1/backends/{id}/models`, `POST /api/v1/backends/{id}/models/install`, `POST /api/v1/backends/{id}/models/delete`, `GET /api/v1/catalog/ollama/search` | Install and delete require `approved: true`; Core owns the provider operation and shared-store coordination. Ollama Library search is best-effort HTML parsing, not a stable catalog API. |
 | Capability assignments | `GET /api/v1/capabilities`, `GET /api/v1/models/assignments`, `PUT /api/v1/models/assignments/{capability}`, `DELETE /api/v1/models/assignments/{capability}` | Core validates assigned provider/model capability and coordinates assignment writes with model deletion. |
 | Runtime | `GET /api/v1/runtime`, `GET /api/v1/runtime/settings`, `PUT /api/v1/runtime/settings`, `POST /api/v1/runtime/providers`, `DELETE /api/v1/runtime/providers/{id}`, `POST /api/v1/runtime/providers/{id}/start`, `POST /api/v1/runtime/providers/{id}/stop` | Runtime supervision currently supports explicitly managed local Ollama child processes. Existing endpoints are external by default; Core does not adopt or signal external processes. Removing a runtime registration does not stop or delete an external service. |
-| Storage | `GET /api/v1/settings/storage`, `PUT /api/v1/settings/storage`, `GET /api/v1/settings/storage/diagnostics`, `GET /api/v1/settings/model-storage`, `PUT /api/v1/settings/model-storage`, `GET /api/v1/settings/model-storage/diagnostics`, `GET /api/v1/settings/model-storage/discovery`, `POST /api/v1/settings/model-storage/prepare`, `DELETE /api/v1/settings/model-storage/stores/{id}` | Settings changes do not move existing files. Model-store diagnostics/discovery are read-only. Directory preparation requires `approved: true`; removing a store registration does not delete files. |
+| Storage | `GET /api/v1/settings/storage`, `PUT /api/v1/settings/storage`, `GET /api/v1/settings/storage/diagnostics`, `GET /api/v1/settings/model-storage`, `PUT /api/v1/settings/model-storage`, `GET /api/v1/settings/model-storage/diagnostics`, `GET /api/v1/settings/model-storage/discovery`, `POST /api/v1/settings/model-storage/prepare`, `DELETE /api/v1/settings/model-storage/stores/{id}` | Manager edits named application paths and the top-level model root, and displays Core-owned diagnostics/discovery. Settings changes do not move files. Model-directory preparation requires `approved: true`; removing a store registration does not delete files. |
 | Jobs and routing | `GET /api/v1/jobs`, `GET /api/v1/jobs/{id}`, `POST /api/v1/jobs/{id}/cancel`, `POST /api/v1/router/plan` | Persisted jobs currently represent model lifecycle work; cancellation is currently supported for active model pulls. Router returns a validated proposal and does not execute a workflow. |
+
+## Storage ownership boundaries
+
+The current Manager can configure the Core-owned fast workspace, render staging,
+Projects, document intake, optional asset archive and top-level model root.
+Provider-native stores are derived from or registered beneath that model root;
+the active adapter owns its native layout. A model-root change updates path
+references only and is not a data migration.
+
+The independent Knowledge Library owns its collections, source files, context
+data, indexes and ingestion workspace. Its active data root must be configured
+through the Library service, not through the deprecated Core
+`knowledge_base` migration field. The Core API does not yet expose the
+Library's storage settings to Manager.
+
+The Python runtime/virtual-environment root is likewise a Runtime Manager
+setting, not a model-store path. The current Core API exposes provider runtime
+registrations and lifecycle but not a general Python environment-root manager.
+Backup/export destinations also need their own Core-owned configuration and
+integrity workflow.
 
 ## Confirmed gaps
 
@@ -50,14 +70,17 @@ Ollama store copy; it is not a general backup/restore system.
 
 ## Manager implementation order
 
-1. Build read-only views from the existing API before adding any new endpoint.
-2. Add configuration and lifecycle controls using the current Core operations
-   and preserve all existing approval and ownership rules.
-3. Design Core-owned test execution and structured result reporting; then
+1. Keep the implemented Overview, Backends and Storage screens aligned with
+   the existing API contracts and validate them on the Gentoo target.
+2. Add model inventory/lifecycle, capability assignments and provider runtime
+   administration using the current Core operations.
+3. Design the independent Knowledge Library storage-settings API and the
+   Runtime Manager's Python environment-root API before exposing those paths.
+4. Design Core-owned test execution and structured result reporting; then
    connect the Manager's per-subsystem Tests views.
-4. Design Core-owned structured log access and redaction; then connect the
+5. Design Core-owned structured log access and redaction; then connect the
    Manager's per-subsystem Logs views.
-5. Add backup and restore UI only after Core owns the actual snapshot, manifest,
+6. Add backup and restore UI only after Core owns the actual snapshot, manifest,
    verification and restore-test operations.
 
 Every new endpoint must be implemented in the Go Core, described in

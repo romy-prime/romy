@@ -10,30 +10,37 @@ provider processes independently.
 
 ## Current implementation
 
-The initial application foundation provides:
+- A native Qt Widgets application with a configurable Core API base URL.
+- A Core connection check and read-only Overview for hardware, backends,
+  runtime registrations and recent jobs.
+- A Backends page that lists configured endpoints, loads provider options from
+  Core, and supports add, edit, remove and probe operations through the API.
+- A Storage page for the named application locations: fast workspace, render
+  staging, Projects, document intake and optional asset archive. It saves
+  paths through Core and displays Core-owned mount, filesystem, capacity and
+  write-access diagnostics.
+- A Model storage page for the configurable top-level model root, provider
+  store paths suggested or registered by Core, store discovery and diagnostics.
+  Directory preparation is a separate action with an explicit confirmation.
+- A separate Knowledge Library information page that explains its storage
+  ownership boundary. It does not write the deprecated Core migration field.
 
-- A native Qt Widgets application.
-- A configurable Core API base URL, persisted with Qt application settings.
-- A read-only connection check using `GET /api/v1/health`.
-- Display of the Core service identity, API version and health-check time.
-- A read-only Overview populated from Core hardware, backend, runtime and recent-job endpoints.
-- A small unit test for versioned API URL construction.
+Saving a path changes configuration only; it does not move data or create
+directories. Model-directory preparation requires explicit approval from the
+user. Provider-native model layouts remain owned by their Core adapters.
 
-The current Overview uses read-only Core requests for hardware inventory,
-backend registrations, runtime status and recent jobs. Administrative
-configuration pages, model lifecycle controls, subsystem tests, structured
-logs and backup/restore workflows are not implemented yet. They will be
-added against existing Core API operations. Where a required user workflow
-has no corresponding Core operation, the API and Go service will be extended
-before the Manager UI exposes it.
+The independent Knowledge Library data root and Python runtime/virtual-
+environment root still need their owning services and Core/API contracts before
+Manager can configure them. They are deliberately not represented by fake
+client-side settings or conflated with the model root.
 
-See [`docs/manager-architecture.md`](../docs/manager-architecture.md) for
-the product boundary and [`docs/manager-api-map.md`](../docs/manager-api-map.md)
-for the inspected API surface and confirmed Core gaps.
+See [the Manager architecture](../docs/manager-architecture.md) for the
+product boundary and [the API map](../docs/manager-api-map.md) for the
+implemented operations and confirmed Core gaps.
 
 The default API base URL is:
 
-`http://127.0.0.1:8092/api/v1`
+http://127.0.0.1:8092/api/v1
 
 Manager does not start Core automatically. Core remains an independently
 managed service.
@@ -48,28 +55,28 @@ Requirements:
 
 Build with the system Qt installation:
 
-```sh
+\`\`\`sh
 cmake -S manager -B build/manager -DCMAKE_BUILD_TYPE=Release
 cmake --build build/manager --parallel
-```
+\`\`\`
 
 Run:
 
-```sh
+\`\`\`sh
 ./build/manager/romy-manager
-```
+\`\`\`
 
 ## Tests
 
 Qt Test is needed only when building the optional unit-test target:
 
-```sh
-cmake -S manager -B build/manager-tests \
-  -DCMAKE_BUILD_TYPE=Debug \
+\`\`\`sh
+cmake -S manager -B build/manager-tests \\
+  -DCMAKE_BUILD_TYPE=Debug \\
   -DROMY_MANAGER_BUILD_TESTS=ON
 cmake --build build/manager-tests --parallel
 ctest --test-dir build/manager-tests --output-on-failure
-```
+\`\`\`
 
 The application uses the desktop's configured Qt style and palette. It does
 not bundle Qt or impose a separate visual theme.

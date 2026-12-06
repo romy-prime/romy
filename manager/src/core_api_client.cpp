@@ -48,6 +48,27 @@ QUrl CoreApiClient::endpointUrl(const QUrl &baseUrl, const QString &endpoint)
 
 void CoreApiClient::getJson(const QString &endpoint)
 {
+    sendJsonRequest(QByteArrayLiteral("GET"), endpoint);
+}
+
+void CoreApiClient::postJson(const QString &endpoint, const QJsonObject &body)
+{
+    sendJsonRequest(QByteArrayLiteral("POST"), endpoint, body);
+}
+
+void CoreApiClient::putJson(const QString &endpoint, const QJsonObject &body)
+{
+    sendJsonRequest(QByteArrayLiteral("PUT"), endpoint, body);
+}
+
+void CoreApiClient::deleteJson(const QString &endpoint)
+{
+    sendJsonRequest(QByteArrayLiteral("DELETE"), endpoint);
+}
+
+void CoreApiClient::sendJsonRequest(const QByteArray &method, const QString &endpoint,
+                                    const QJsonObject &body)
+{
     const QString scheme = baseUrl_.scheme().toLower();
     if (!baseUrl_.isValid()
         || baseUrl_.host().isEmpty()
@@ -61,7 +82,18 @@ void CoreApiClient::getJson(const QString &endpoint)
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("RomyManager"));
     request.setRawHeader(QByteArrayLiteral("Accept"), QByteArrayLiteral("application/json"));
 
-    QNetworkReply *reply = network_.get(request);
+    QNetworkReply *reply = nullptr;
+    if (method == QByteArrayLiteral("GET")) {
+        reply = network_.get(request);
+    } else {
+        request.setHeader(QNetworkRequest::ContentTypeHeader,
+                          QStringLiteral("application/json"));
+        const QByteArray payload = body.isEmpty()
+            ? QByteArray()
+            : QJsonDocument(body).toJson(QJsonDocument::Compact);
+        reply = network_.sendCustomRequest(request, method, payload);
+    }
+
     auto *timeout = new QTimer(reply);
     timeout->setSingleShot(true);
     connect(timeout, &QTimer::timeout, reply, [reply]() {

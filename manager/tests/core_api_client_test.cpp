@@ -9,6 +9,7 @@ class CoreApiClientTest final : public QObject
 private slots:
     void appendsHealthToVersionedApiBase();
     void normalizesTrailingAndLeadingSlashes();
+    void removesQueryAndFragmentFromBaseUrl();
 };
 
 void CoreApiClientTest::appendsHealthToVersionedApiBase()
@@ -30,6 +31,17 @@ void CoreApiClientTest::normalizesTrailingAndLeadingSlashes()
         baseUrl, QStringLiteral("/health"));
 
     QCOMPARE(healthUrl.path(), QStringLiteral("/api/v1/health"));
+}
+
+void CoreApiClientTest::removesQueryAndFragmentFromBaseUrl()
+{
+    const QUrl baseUrl(QStringLiteral("http://127.0.0.1:8092/api/v1?ignored=yes#fragment"));
+    const QUrl endpoint = CoreApiClient::endpointUrl(
+        baseUrl, QStringLiteral("settings/storage"));
+
+    QCOMPARE(endpoint.path(), QStringLiteral("/api/v1/settings/storage"));
+    QVERIFY(endpoint.query().isEmpty());
+    QVERIFY(endpoint.fragment().isEmpty());
 }
 
 QTEST_GUILESS_MAIN(CoreApiClientTest)
