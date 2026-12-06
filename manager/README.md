@@ -75,8 +75,8 @@ Run:
 Qt Test is needed only when building the optional unit-test target:
 
 ```sh
-cmake -S manager -B build/manager-tests \\
-  -DCMAKE_BUILD_TYPE=Debug \\
+cmake -S manager -B build/manager-tests \
+  -DCMAKE_BUILD_TYPE=Debug \
   -DROMY_MANAGER_BUILD_TESTS=ON
 cmake --build build/manager-tests --parallel
 ctest --test-dir build/manager-tests --output-on-failure
