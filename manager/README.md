@@ -55,28 +55,28 @@ Requirements:
 
 Build with the system Qt installation:
 
-\`\`\`sh
+```sh
 cmake -S manager -B build/manager -DCMAKE_BUILD_TYPE=Release
 cmake --build build/manager --parallel
-\`\`\`
+```
 
 Run:
 
-\`\`\`sh
+```sh
 ./build/manager/romy-manager
-\`\`\`
+```
 
 ## Tests
 
 Qt Test is needed only when building the optional unit-test target:
 
-\`\`\`sh
+```sh
 cmake -S manager -B build/manager-tests \\
   -DCMAKE_BUILD_TYPE=Debug \\
   -DROMY_MANAGER_BUILD_TESTS=ON
 cmake --build build/manager-tests --parallel
 ctest --test-dir build/manager-tests --output-on-failure
-\`\`\`
+```
 
 The application uses the desktop's configured Qt style and palette. It does
 not bundle Qt or impose a separate visual theme.
