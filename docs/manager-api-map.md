@@ -70,10 +70,10 @@ Ollama store copy; it is not a general backup/restore system.
 
 ## Manager implementation order
 
-1. Keep the implemented Overview, Backends and Storage screens aligned with
-   the existing API contracts and validate them on the Gentoo target.
-2. Add model inventory/lifecycle, capability assignments and provider runtime
-   administration using the current Core operations.
+1. Validate the implemented Overview, Backends, Models and Storage screens on
+   the Gentoo target.
+2. Add capability assignments and provider runtime administration using the
+   current Core operations.
 3. Design the independent Knowledge Library storage-settings API and the
    Runtime Manager's Python environment-root API before exposing those paths.
 4. Design Core-owned test execution and structured result reporting; then
