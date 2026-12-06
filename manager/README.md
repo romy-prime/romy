@@ -19,6 +19,7 @@ provider processes independently.
   staging, Projects, document intake and optional asset archive. It saves
   paths through Core and displays Core-owned mount, filesystem, capacity and
   write-access diagnostics.
+- An Assignments page that displays Core capabilities and current assignments, and assigns or clears installed models through Core validation.
 - A Models page with installed inventory by backend, a unified provider-neutral
   catalogue, Ollama Library search, explicitly approved model installation and
   removal, and persisted download-job progress/history with active-pull

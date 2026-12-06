@@ -20,6 +20,8 @@ add_executable(romy-manager
     src/main.cpp
     src/main_window.cpp
     src/main_window.h
+    src/assignments_page.cpp
+    src/assignments_page.h
     src/core_api_client.cpp
     src/core_api_client.h
 )
