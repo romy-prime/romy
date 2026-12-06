@@ -38,17 +38,19 @@ Romy is a reproducible, hardware-adaptive creative AI and production suite for a
 
 ## Implementation order
 
-1. Validate the imported `romycore` Ollama provider ebuild and virtual-provider resolver graph with a fresh Portage pretend/build cycle. Then run the legacy-store dry-run and execute the source-preserving copy only in an approved maintenance window after all store consumers, including external endpoint 11437, have been safely accounted for.
-2. Add ComfyUI and additional provider adapters without changing the model-manager and routing contracts.
-3. Complete model-specific capability checks, resource estimation and dispatcher ranking from live hardware/runtime data.
-4. Connect the task router to the durable workflow engine so approved plans become executable jobs with dependencies, retries, cancellation and output manifests.
-5. Define and implement the independent Knowledge Library service and API; keep Romy as a client.
-6. Adapt existing Romy capabilities and UE5/Godot/ComfyUI/Blender/FFmpeg integrations to those contracts.
-7. Complete end-to-end production tests that produce and validate a finished render.
-8. Complete native Romy Manager in C++/Qt 6 as an API-only administration, configuration, maintenance, testing and diagnostics client. Extend the Go Core API where a required user operation has no safe matching service operation; never duplicate that logic in the GUI.
-9. Build Romy Studio as the separate browser-based creative interface around the proven APIs and approved workflow execution.
-10. Extend the existing Core runtime manager beyond Ollama to additional applications and utilities; do not add a second supervisor or per-provider accounts.
-11. Package Romy and the Knowledge Library independently for Gentoo with documented `IUSE` and dependency relationships.
+1. Complete Romy Manager's native C++/Qt 6 client for the operations already exposed by Core: overview, hardware, backends, model inventory/lifecycle, assignments, runtime and storage. Keep every operation behind the existing API.
+2. Add Core-owned repeatable diagnostic tests and a structured log-query interface, then expose those real operations in Manager. Do not simulate destructive operations as tests or read provider stores directly from the GUI.
+3. Add Core-owned backup, export, import, verification and restore-test operations; expose them in Manager only when the safety and integrity behavior is implemented and tested.
+4. Validate the imported `romycore` Ollama provider ebuild and virtual-provider resolver graph with a fresh Portage pretend/build cycle. Stage 3 validation remains the gate for claiming a reproducible Gentoo installation. Any legacy-store copy remains a separate, explicitly approved maintenance operation after all store consumers, including external endpoint 11437, have been safely accounted for.
+5. Add ComfyUI and additional provider adapters without changing the model-manager and routing contracts.
+6. Complete model-specific capability checks, resource estimation and dispatcher ranking from live hardware/runtime data.
+7. Connect the task router to the durable workflow engine so approved plans become executable jobs with dependencies, retries, cancellation and output manifests.
+8. Define and implement the independent Knowledge Library service and API; keep Romy as a client.
+9. Adapt existing Romy capabilities and UE5/Godot/ComfyUI/Blender/FFmpeg integrations to those contracts.
+10. Complete end-to-end production tests that produce and validate a finished render.
+11. Build Romy Studio as the separate browser-based creative interface around the proven APIs and approved workflow execution.
+12. Extend the existing Core runtime manager beyond Ollama to additional applications and utilities; do not add a second supervisor or per-provider accounts.
+13. Package Romy and the Knowledge Library independently for Gentoo with documented `IUSE` and dependency relationships.
 
 ## Knowledge Library boundary
 
