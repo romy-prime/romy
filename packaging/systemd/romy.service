@@ -1,0 +1,53 @@
+[Unit]
+Description=Romy Unified AI Application Core
+Wants=network-online.target
+After=local-fs.target network-online.target
+RequiresMountsFor=/srv/models /srv/kb /srv/aistor
+
+[Service]
+Type=simple
+User=romycore
+Group=romycore
+SupplementaryGroups=render video
+
+# The service account has no login home. Give Core and its managed child
+# runtimes a writable HOME inside Romy's state directory instead.
+Environment=HOME=/var/lib/romycore
+Environment=ROMY_CONFIG_DIR=/etc/romycore
+Environment=ROMY_STATE_DIR=/var/lib/romycore
+Environment=ROMY_DATA_DIR=/var/lib/romycore
+Environment=ROMY_MODEL_STORAGE_ROOT=/srv/models
+Environment=ROMY_LISTEN_ADDR=127.0.0.1:8092
+
+StateDirectory=romycore
+StateDirectoryMode=0750
+CacheDirectory=romycore
+CacheDirectoryMode=0750
+UMask=0007
+
+ExecStart=/usr/bin/romy-core
+Restart=on-failure
+RestartSec=3s
+TimeoutStartSec=90s
+TimeoutStopSec=30s
+KillMode=mixed
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+
+# Explicit writable application configuration and ZN2 SSD-backed data roots.
+# No path on the 8 TB vault is included.
+ReadWritePaths=/etc/romycore /srv/models /srv/kb /srv/aistor
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

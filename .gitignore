@@ -1,0 +1,11 @@
+# Local Go build/test artifacts
+/romy-core
+/romyctl
+/romy-store-migrate
+*.test
+coverage.out
+
+# Local editor/OS files
+.DS_Store
+.idea/
+.vscode/

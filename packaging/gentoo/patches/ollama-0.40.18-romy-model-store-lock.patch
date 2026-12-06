@@ -1,0 +1,377 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Romy <romy@localhost>
+Date: Sun, 6 Dec 2026 00:00:00 -0500
+Subject: [PATCH] server: serialize shared model-store maintenance and mutations
+
+Add a Linux advisory flock on the model-store directory inode. All Ollama
+instances using the same physical store coordinate through that inode,
+without requiring a separate lock file or lock-file ownership setup.
+
+Hold the lock for startup repair/pruning and for the complete lifetime of
+model-store API operations (including streamed pull/push operations).
+Expose the lock implementation through an HTTP response header so Romy can
+verify that an endpoint has the patched provider build.
+
+diff --git a/internal/modelstorelock/lock_linux.go b/internal/modelstorelock/lock_linux.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/internal/modelstorelock/lock_linux.go
+@@ -0,0 +1,65 @@
++//go:build linux
++
++package modelstorelock
++
++import (
++	"errors"
++	"fmt"
++	"os"
++	"sync"
++	"syscall"
++)
++
++// Version identifies the cross-process model-store lock advertised by the
++// Ollama HTTP API. Romy checks this value before treating an endpoint as safe
++// for shared-store mutation.
++const Version = "flock-directory-v1"
++
++// Acquire obtains an exclusive advisory lock on the model-store directory.
++// Linux flock locks are associated with the opened inode, so separate
++// processes that resolve the same store directory coordinate even when they
++// have different working directories or process lifetimes.
++//
++// The returned release function is safe to call more than once.
++func Acquire(root string) (func() error, error) {
++	if root == "" {
++		return nil, errors.New("model-store path is empty")
++	}
++
++	dir, err := os.Open(root)
++	if err != nil {
++		return nil, fmt.Errorf("open model-store directory %q: %w", root, err)
++	}
++
++	info, err := dir.Stat()
++	if err != nil {
++		dir.Close()
++		return nil, fmt.Errorf("stat model-store directory %q: %w", root, err)
++	}
++	if !info.IsDir() {
++		dir.Close()
++		return nil, fmt.Errorf("model-store path %q is not a directory", root)
++	}
++
++	for {
++		err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX)
++		if !errors.Is(err, syscall.EINTR) {
++			break
++		}
++	}
++	if err != nil {
++		dir.Close()
++		return nil, fmt.Errorf("lock model-store directory %q: %w", root, err)
++	}
++
++	var once sync.Once
++	var releaseErr error
++	return func() error {
++		once.Do(func() {
++			unlockErr := syscall.Flock(int(dir.Fd()), syscall.LOCK_UN)
++			closeErr := dir.Close()
++			releaseErr = errors.Join(unlockErr, closeErr)
++		})
++		return releaseErr
++	}, nil
++}
+
+diff --git a/internal/modelstorelock/lock_other.go b/internal/modelstorelock/lock_other.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/internal/modelstorelock/lock_other.go
+@@ -0,0 +1,14 @@
++//go:build !linux
++
++package modelstorelock
++
++import "errors"
++
++// This provider lock is specifically implemented for Linux/Gentoo. Other
++// platforms expose an explicit unsupported marker rather than claiming that
++// cross-process store coordination is active.
++const Version = "unsupported"
++
++func Acquire(root string) (func() error, error) {
++	return nil, errors.New("Romy model-store locking is only implemented on Linux")
++}
+
+diff --git a/internal/modelstorelock/lock_linux_test.go b/internal/modelstorelock/lock_linux_test.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/internal/modelstorelock/lock_linux_test.go
+@@ -0,0 +1,63 @@
++//go:build linux
++
++package modelstorelock
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++)
++
++func TestAcquireSerializesIndependentDirectoryOpens(t *testing.T) {
++	root := t.TempDir()
++
++	releaseFirst, err := Acquire(root)
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	secondAcquired := make(chan func() error, 1)
++	secondErr := make(chan error, 1)
++	go func() {
++		release, err := Acquire(root)
++		if err != nil {
++			secondErr <- err
++			return
++		}
++		secondAcquired <- release
++	}()
++
++	select {
++	case err := <-secondErr:
++		t.Fatalf("second lock acquisition failed: %v", err)
++	case <-secondAcquired:
++		t.Fatal("second independent open acquired the lock while the first held it")
++	case <-time.After(100 * time.Millisecond):
++	}
++
++	if err := releaseFirst(); err != nil {
++		t.Fatalf("release first lock: %v", err)
++	}
++
++	select {
++	case err := <-secondErr:
++		t.Fatalf("second lock acquisition failed after release: %v", err)
++	case releaseSecond := <-secondAcquired:
++		if err := releaseSecond(); err != nil {
++			t.Fatalf("release second lock: %v", err)
++		}
++	case <-time.After(5 * time.Second):
++		t.Fatal("second lock acquisition did not proceed after the first lock was released")
++	}
++}
++
++func TestAcquireRejectsNonDirectory(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "not-a-directory")
++	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := Acquire(path); err == nil {
++		t.Fatal("expected a non-directory model-store path to be rejected")
++	}
++}
+
+diff --git a/server/modelstore_lock.go b/server/modelstore_lock.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/server/modelstore_lock.go
+@@ -0,0 +1,97 @@
++package server
++
++import (
++	"fmt"
++	"log/slog"
++	"net/http"
++	"os"
++	"time"
++
++	"github.com/gin-gonic/gin"
++	"github.com/ollama/ollama/envconfig"
++	"github.com/ollama/ollama/internal/modelstorelock"
++	"github.com/ollama/ollama/llm"
++	"github.com/ollama/ollama/manifest"
++)
++
++// setModelStoreLockHeader lets Romy verify that this endpoint participates in
++// the shared-store lock protocol.
++func setModelStoreLockHeader(c *gin.Context) {
++	c.Header("X-Romy-Model-Store-Lock", modelstorelock.Version)
++}
++
++// modelStoreLockMiddleware serializes all API operations that mutate the
++// local model store. It remains held until the handler returns; PullHandler
++// and PushHandler do not return until their progress streams have completed.
++func modelStoreLockMiddleware() gin.HandlerFunc {
++	return func(c *gin.Context) {
++		release, err := modelstorelock.Acquire(envconfig.Models())
++		if err != nil {
++			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
++				"error": fmt.Sprintf("acquire model-store lock: %v", err),
++			})
++			return
++		}
++
++		defer func() {
++			if err := release(); err != nil {
++				slog.Error("release model-store lock", "error", err, "path", c.Request.URL.Path)
++			}
++		}()
++
++		c.Next()
++	}
++}
++
++// prepareModelStore runs startup repair and pruning while holding the same
++// cross-process lock used by the API mutation handlers.
++func prepareModelStore() error {
++	modelRoot := envconfig.Models()
++	if err := os.MkdirAll(modelRoot, 0o755); err != nil {
++		return fmt.Errorf("create model-store directory %q: %w", modelRoot, err)
++	}
++
++	release, err := modelstorelock.Acquire(modelRoot)
++	if err != nil {
++		return fmt.Errorf("acquire model-store lock for startup maintenance: %w", err)
++	}
++	defer func() {
++		if err := release(); err != nil {
++			slog.Error("release model-store lock after startup maintenance", "error", err)
++		}
++	}()
++
++	blobsDir, err := manifest.BlobsPath("")
++	if err != nil {
++		return err
++	}
++	if err := llm.PruneSplitModelDirs(blobsDir, time.Now().Add(-layerPruneGracePeriod)); err != nil {
++		return err
++	}
++	if err := fixBlobs(blobsDir); err != nil {
++		return err
++	}
++
++	if !envconfig.NoPrune() {
++		if _, err := manifest.Manifests(false); err != nil {
++			slog.Warn("corrupt manifests detected, skipping prune operation.  Re-pull or delete to clear", "error", err)
++		} else {
++			if err := PruneLayers(); err != nil {
++				return err
++			}
++
++			for _, rootFn := range []func() (string, error){manifest.Path, manifest.V2Path} {
++				manifestsPath, err := rootFn()
++				if err != nil {
++					return err
++				}
++
++				if err := manifest.PruneDirectory(manifestsPath); err != nil && !os.IsNotExist(err) {
++					return err
++				}
++			}
++		}
++	}
++
++	return nil
++}
+
+diff --git a/server/routes.go b/server/routes.go
+index 2225902..5555555 100644
+--- a/server/routes.go
++++ b/server/routes.go
+@@ -2396,24 +2396,29 @@
+ 		cors.New(corsConfig),
+ 		allowedHostsMiddleware(s.addr),
+ 	)
++	storeLock := modelStoreLockMiddleware()
+ 
+ 	// General
+ 	r.HEAD("/", func(c *gin.Context) { c.String(http.StatusOK, "Ollama is running") })
+ 	r.GET("/", func(c *gin.Context) { c.String(http.StatusOK, "Ollama is running") })
+-	r.HEAD("/api/version", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"version": version.Version}) })
+-	r.GET("/api/version", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"version": version.Version}) })
++	versionHandler := func(c *gin.Context) {
++		setModelStoreLockHeader(c)
++		c.JSON(http.StatusOK, gin.H{"version": version.Version})
++	}
++	r.HEAD("/api/version", versionHandler)
++	r.GET("/api/version", versionHandler)
+ 	r.GET("/api/status", s.StatusHandler)
+ 	// Codex uses this existing Ollama listener for both native and Ollama
+ 	// models. The proxy selects the upstream per request.
+ 	r.Any(proxy.CodexDesktopPathPrefix+"/*path", gin.WrapH(codexDesktopProxy))
+ 
+ 	// Local model cache management (new implementation is at end of function)
+-	r.POST("/api/pull", s.PullHandler)
+-	r.POST("/api/push", s.PushHandler)
++	r.POST("/api/pull", storeLock, s.PullHandler)
++	r.POST("/api/push", storeLock, s.PushHandler)
+ 	r.HEAD("/api/tags", s.ListHandler)
+ 	r.GET("/api/tags", s.ListHandler)
+ 	r.POST("/api/show", s.ShowHandler)
+-	r.DELETE("/api/delete", s.DeleteHandler)
++	r.DELETE("/api/delete", storeLock, s.DeleteHandler)
+ 
+ 	r.POST("/api/me", s.WhoamiHandler)
+ 	r.GET("/api/balance", s.BalanceHandler)
+@@ -2424,10 +2429,10 @@
+ 	r.DELETE("/api/user/keys/:encodedKey", s.SignoutHandler)
+ 
+ 	// Create
+-	r.POST("/api/create", s.CreateHandler)
+-	r.POST("/api/blobs/:digest", s.CreateBlobHandler)
++	r.POST("/api/create", storeLock, s.CreateHandler)
++	r.POST("/api/blobs/:digest", storeLock, s.CreateBlobHandler)
+ 	r.HEAD("/api/blobs/:digest", s.HeadBlobHandler)
+-	r.POST("/api/copy", s.CopyHandler)
++	r.POST("/api/copy", storeLock, s.CopyHandler)
+ 	r.POST("/api/experimental/web_search", s.WebSearchExperimentalHandler)
+ 	r.POST("/api/experimental/web_fetch", s.WebFetchExperimentalHandler)
+ 	r.GET("/api/experimental/model-recommendations", s.ModelRecommendationsExperimentalHandler)
+@@ -2482,37 +2487,8 @@ func Serve(ln net.Listener) error {
+ 	cloudDisabled, _ := internalcloud.Status()
+ 	slog.Info(fmt.Sprintf("Ollama cloud disabled: %t", cloudDisabled))
+ 
+-	blobsDir, err := manifest.BlobsPath("")
+-	if err != nil {
+-		return err
+-	}
+-	if err := llm.PruneSplitModelDirs(blobsDir, time.Now().Add(-layerPruneGracePeriod)); err != nil {
+-		return err
+-	}
+-	if err := fixBlobs(blobsDir); err != nil {
+-		return err
+-	}
+-
+-	if !envconfig.NoPrune() {
+-		if _, err := manifest.Manifests(false); err != nil {
+-			slog.Warn("corrupt manifests detected, skipping prune operation.  Re-pull or delete to clear", "error", err)
+-		} else {
+-			// clean up unused layers and manifests
+-			if err := PruneLayers(); err != nil {
+-				return err
+-			}
+-
+-			for _, rootFn := range []func() (string, error){manifest.Path, manifest.V2Path} {
+-				manifestsPath, err := rootFn()
+-				if err != nil {
+-					return err
+-				}
+-
+-				if err := manifest.PruneDirectory(manifestsPath); err != nil && !os.IsNotExist(err) {
+-					return err
+-				}
+-			}
+-		}
+-	}
++	if err := prepareModelStore(); err != nil {
++		return err
++	}
+ 
+ 	s := &Server{
+-- 
+2.0.0

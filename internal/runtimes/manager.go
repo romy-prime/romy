@@ -1,0 +1,643 @@
+// Package runtimes supervises provider processes explicitly owned by Romy.
+// Existing provider endpoints are external unless the operator registers a
+// managed runtime; the supervisor never adopts or signals arbitrary processes.
+package runtimes
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"romy/internal/config"
+)
+
+const (
+	managementManaged  = "managed"
+	managementExternal = "external"
+)
+
+const systemRuntimeAccount = "romycore"
+
+func isSystemRuntimeUser(username string) bool {
+	return username == systemRuntimeAccount
+}
+
+type Identity struct {
+	Username string `json:"username"`
+	UID      string `json:"uid"`
+	Mode     string `json:"mode"`
+}
+
+type ProviderStatus struct {
+	BackendID  string    `json:"backend_id"`
+	Provider   string    `json:"provider"`
+	Name       string    `json:"name"`
+	BaseURL    string    `json:"base_url"`
+	Management string    `json:"management"`
+	State      string    `json:"state"` // external, stopped, starting, running, exited, error
+	PID        int       `json:"pid,omitempty"`
+	StartedAt  time.Time `json:"started_at,omitempty"`
+	LogPath    string    `json:"log_path,omitempty"`
+	AutoStart  bool      `json:"auto_start"`
+	Detail     string    `json:"detail,omitempty"`
+}
+
+type Snapshot struct {
+	Mode      string           `json:"mode"`
+	Identity  Identity         `json:"identity"`
+	Providers []ProviderStatus `json:"providers"`
+}
+
+type process struct {
+	cmd       *exec.Cmd
+	pid       int
+	startedAt time.Time
+	logPath   string
+	done      chan struct{}
+	exited    bool
+	stopping  bool
+	forced    bool
+	exitErr   error
+}
+
+type Manager struct {
+	store    *config.Store
+	mu       sync.Mutex
+	procs    map[string]*process
+	starting map[string]bool
+	client   *http.Client
+}
+
+func NewManager(store *config.Store) *Manager {
+	return &Manager{
+		store:    store,
+		procs:    make(map[string]*process),
+		starting: make(map[string]bool),
+		client: &http.Client{
+			Timeout:       700 * time.Millisecond,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
+}
+
+func (m *Manager) Settings() config.RuntimeSettings {
+	return m.store.Snapshot().Runtime
+}
+
+func (m *Manager) IsRunning(backendID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.procs[backendID]
+	return m.starting[backendID] || (p != nil && !p.exited)
+}
+
+func (m *Manager) UpdateSettings(settings config.RuntimeSettings) error {
+	if settings.Providers == nil {
+		settings.Providers = []config.ProviderRuntime{}
+	}
+	if err := config.ValidateRuntimeSettings(settings); err != nil {
+		return err
+	}
+	cfg := m.store.Snapshot()
+	backends := make(map[string]config.Backend, len(cfg.Backends))
+	for _, backend := range cfg.Backends {
+		backends[backend.ID] = backend
+	}
+	for _, runtime := range settings.Providers {
+		backend, exists := backends[runtime.BackendID]
+		if !exists {
+			return fmt.Errorf("runtime references unknown backend %q", runtime.BackendID)
+		}
+		if runtime.Management == managementManaged {
+			if backend.Provider != "ollama" {
+				return fmt.Errorf("Romy-managed process supervision currently supports Ollama runtimes; backend %q uses %q", backend.ID, backend.Provider)
+			}
+			if _, err := ollamaEndpoint(backend.BaseURL); err != nil {
+				return fmt.Errorf("managed runtime %q: %w", backend.ID, err)
+			}
+			for key := range runtime.Environment {
+				if !allowedEnvironmentKey(key) {
+					return fmt.Errorf("environment key %q is not allowed for a managed Ollama runtime", key)
+				}
+			}
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, p := range m.procs {
+		if m.starting[id] || !p.exited {
+			return errors.New("runtime settings cannot be changed while a Romy-managed provider is starting or running")
+		}
+	}
+	for _, starting := range m.starting {
+		if starting {
+			return errors.New("runtime settings cannot be changed while a Romy-managed provider is starting or running")
+		}
+	}
+	return m.store.Update(func(c *config.Config) error {
+		c.Runtime = settings
+		return nil
+	})
+}
+
+func (m *Manager) Register(runtime config.ProviderRuntime) error {
+	runtime.BackendID = strings.TrimSpace(runtime.BackendID)
+	runtime.Management = strings.ToLower(strings.TrimSpace(runtime.Management))
+	runtime.Executable = strings.TrimSpace(runtime.Executable)
+	if runtime.Args == nil && runtime.Management == managementManaged {
+		runtime.Args = []string{"serve"}
+	}
+	if runtime.Environment == nil {
+		runtime.Environment = map[string]string{}
+	}
+	if err := config.ValidateRuntimeSettings(config.RuntimeSettings{Mode: m.Settings().Mode, Providers: []config.ProviderRuntime{runtime}}); err != nil {
+		return err
+	}
+	if runtime.Management == managementManaged {
+		for key := range runtime.Environment {
+			if !allowedEnvironmentKey(key) {
+				return fmt.Errorf("environment key %q is not allowed for a managed Ollama runtime", key)
+			}
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.starting[runtime.BackendID] {
+		return fmt.Errorf("runtime %q is starting; wait for it to finish before changing its registration", runtime.BackendID)
+	}
+	if p := m.procs[runtime.BackendID]; p != nil && !p.exited {
+		return fmt.Errorf("runtime %q is running; stop it before changing its registration", runtime.BackendID)
+	}
+	return m.store.Update(func(c *config.Config) error {
+		var backendExists bool
+		for _, b := range c.Backends {
+			if b.ID == runtime.BackendID {
+				backendExists = true
+				if runtime.Management == managementManaged {
+					if b.Provider != "ollama" {
+						return fmt.Errorf("Romy-managed process supervision currently supports Ollama runtimes; backend %q uses %q", b.ID, b.Provider)
+					}
+					if _, err := ollamaEndpoint(b.BaseURL); err != nil {
+						return fmt.Errorf("managed runtime %q: %w", b.ID, err)
+					}
+				}
+				break
+			}
+		}
+		if !backendExists {
+			return fmt.Errorf("backend %q not found", runtime.BackendID)
+		}
+		for i, existing := range c.Runtime.Providers {
+			if existing.BackendID == runtime.BackendID {
+				c.Runtime.Providers[i] = runtime
+				return nil
+			}
+		}
+		c.Runtime.Providers = append(c.Runtime.Providers, runtime)
+		return nil
+	})
+}
+
+func (m *Manager) Remove(backendID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.starting[backendID] {
+		return fmt.Errorf("runtime %q is starting; wait for it before removing its registration", backendID)
+	}
+	if p := m.procs[backendID]; p != nil && !p.exited {
+		return fmt.Errorf("runtime %q is running; stop it before removing its registration", backendID)
+	}
+	return m.store.Update(func(c *config.Config) error {
+		for i, runtime := range c.Runtime.Providers {
+			if runtime.BackendID == backendID {
+				c.Runtime.Providers = append(c.Runtime.Providers[:i], c.Runtime.Providers[i+1:]...)
+				return nil
+			}
+		}
+		return fmt.Errorf("runtime registration %q not found", backendID)
+	})
+}
+
+func (m *Manager) Snapshot() Snapshot {
+	cfg := m.store.Snapshot()
+	current, _ := user.Current()
+	identity := Identity{Mode: cfg.Runtime.Mode}
+	if current != nil {
+		identity.Username = current.Username
+		identity.UID = current.Uid
+	}
+	registrations := make(map[string]config.ProviderRuntime, len(cfg.Runtime.Providers))
+	for _, r := range cfg.Runtime.Providers {
+		registrations[r.BackendID] = r
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := Snapshot{Mode: cfg.Runtime.Mode, Identity: identity, Providers: make([]ProviderStatus, 0, len(cfg.Backends))}
+	for _, b := range cfg.Backends {
+		r, registered := registrations[b.ID]
+		status := ProviderStatus{BackendID: b.ID, Provider: b.Provider, Name: b.Name, BaseURL: b.BaseURL, Management: managementExternal, State: "external", Detail: "No Romy runtime registration; this backend is treated as externally managed"}
+		if registered {
+			status.Management = r.Management
+			status.AutoStart = r.AutoStart
+			status.LogPath = r.LogPath
+			if r.Management == managementExternal {
+				status.State = "external"
+				status.Detail = "Provider lifecycle is owned outside Romy"
+			} else {
+				status.State = "stopped"
+				status.Detail = "Managed runtime is registered but not running"
+			}
+		}
+		if p := m.procs[b.ID]; p != nil {
+			status.PID = p.pid
+			status.StartedAt = p.startedAt
+			status.LogPath = p.logPath
+			if p.exited {
+				status.State = "exited"
+				if p.stopping {
+					status.State = "stopped"
+					status.Detail = "Provider process stopped by Romy"
+				} else if p.exitErr != nil {
+					status.Detail = p.exitErr.Error()
+				} else {
+					status.Detail = "Managed provider process exited"
+				}
+				if p.forced {
+					status.Detail = "Provider process was force-terminated after a shutdown timeout"
+				}
+			} else {
+				status.State = "running"
+				status.Detail = "Managed provider process is running under the Romy installation identity"
+			}
+		}
+		out.Providers = append(out.Providers, status)
+	}
+	sort.Slice(out.Providers, func(i, j int) bool { return out.Providers[i].BackendID < out.Providers[j].BackendID })
+	return out
+}
+
+func (m *Manager) Start(ctx context.Context, backendID string) (ProviderStatus, error) {
+	// Reserve the backend before reading configuration. This makes runtime mode,
+	// registration and backend lifecycle changes atomic with respect to start.
+	m.mu.Lock()
+	if m.starting[backendID] {
+		m.mu.Unlock()
+		return ProviderStatus{}, fmt.Errorf("managed runtime %q is already starting", backendID)
+	}
+	if p := m.procs[backendID]; p != nil && !p.exited {
+		pid := p.pid
+		m.mu.Unlock()
+		return ProviderStatus{}, fmt.Errorf("managed runtime %q is already running with PID %d", backendID, pid)
+	}
+	m.starting[backendID] = true
+	m.mu.Unlock()
+	defer func() { m.mu.Lock(); delete(m.starting, backendID); m.mu.Unlock() }()
+
+	cfg := m.store.Snapshot()
+	var backend config.Backend
+	foundBackend := false
+	for _, b := range cfg.Backends {
+		if b.ID == backendID {
+			backend, foundBackend = b, true
+			break
+		}
+	}
+	if !foundBackend {
+		return ProviderStatus{}, fmt.Errorf("backend %q not found", backendID)
+	}
+	if !backend.Enabled {
+		return ProviderStatus{}, fmt.Errorf("backend %q is disabled", backendID)
+	}
+	var registration *config.ProviderRuntime
+	for i := range cfg.Runtime.Providers {
+		if cfg.Runtime.Providers[i].BackendID == backendID {
+			registration = &cfg.Runtime.Providers[i]
+			break
+		}
+	}
+	if registration == nil || registration.Management != managementManaged {
+		return ProviderStatus{}, fmt.Errorf("backend %q is externally managed; Romy will not start or stop it", backendID)
+	}
+	if err := config.ValidateRuntimeSettings(cfg.Runtime); err != nil {
+		return ProviderStatus{}, fmt.Errorf("invalid runtime settings: %w", err)
+	}
+	for key := range registration.Environment {
+		if !allowedEnvironmentKey(key) {
+			return ProviderStatus{}, fmt.Errorf("environment key %q is not allowed for a managed Ollama runtime", key)
+		}
+	}
+	if backend.Provider != "ollama" {
+		return ProviderStatus{}, fmt.Errorf("managed %q runtimes are not implemented in this Romy release", backend.Provider)
+	}
+	if cfg.Runtime.Mode == "system" {
+		current, err := user.Current()
+		if err != nil || !isSystemRuntimeUser(current.Username) {
+			return ProviderStatus{}, errors.New("system runtime mode requires Romy Core and all managed providers to run as the shared 'romycore' service account")
+		}
+	}
+	endpoint, err := ollamaEndpoint(backend.BaseURL)
+	if err != nil {
+		return ProviderStatus{}, err
+	}
+	if m.providerResponds(ctx, backend.BaseURL) {
+		return ProviderStatus{}, errors.New("the configured endpoint is already responding; Romy will not adopt or stop an existing provider process; use an external backend registration instead")
+	}
+
+	executable, err := exec.LookPath(registration.Executable)
+	if err != nil {
+		return ProviderStatus{}, fmt.Errorf("find provider executable %q: %w", registration.Executable, err)
+	}
+	if !strings.ContainsRune(executable, filepath.Separator) {
+		return ProviderStatus{}, fmt.Errorf("provider executable %q did not resolve to a path", registration.Executable)
+	}
+	if !filepath.IsAbs(executable) {
+		executable, err = filepath.Abs(executable)
+		if err != nil {
+			return ProviderStatus{}, err
+		}
+	}
+	args := append([]string(nil), registration.Args...)
+	if len(args) == 0 {
+		args = []string{"serve"}
+	}
+	// The backend URL is authoritative for a managed runtime. Do not inherit
+	// the Core process's OLLAMA_HOST: it may point at a different, external
+	// Ollama instance (or be set globally in the user's shell). An explicit
+	// per-runtime OLLAMA_HOST override is still validated so a stale runtime
+	// registration cannot silently target another endpoint.
+	if configuredHost, ok := registration.Environment["OLLAMA_HOST"]; ok && configuredHost != endpoint {
+		return ProviderStatus{}, fmt.Errorf("runtime OLLAMA_HOST override %q does not match backend endpoint %q", configuredHost, endpoint)
+	}
+	env := mergeEnvironment(os.Environ(), registration.Environment)
+	env["OLLAMA_HOST"] = endpoint
+	if registration.LogPath == "" {
+		registration.LogPath = filepath.Join(config.DefaultStateDir(), "runtime", backendID+".log")
+	}
+	logPath := registration.LogPath
+	if expanded, expandErr := config.ExpandUserPath(logPath); expandErr == nil {
+		logPath = expanded
+	}
+	if !filepath.IsAbs(logPath) {
+		logPath, err = filepath.Abs(logPath)
+		if err != nil {
+			return ProviderStatus{}, err
+		}
+	}
+	if registration.WorkingDirectory != "" {
+		if st, statErr := os.Stat(registration.WorkingDirectory); statErr != nil || !st.IsDir() {
+			return ProviderStatus{}, fmt.Errorf("runtime working directory %q is not an existing directory", registration.WorkingDirectory)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+		return ProviderStatus{}, fmt.Errorf("create runtime log directory: %w", err)
+	}
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return ProviderStatus{}, fmt.Errorf("open provider log: %w", err)
+	}
+
+	cmd := exec.Command(executable, args...)
+	prepareManagedProcess(cmd)
+	cmd.Env = environmentSlice(env)
+	cmd.Dir = registration.WorkingDirectory
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	if err := cmd.Start(); err != nil {
+		_ = logFile.Close()
+		return ProviderStatus{}, fmt.Errorf("start provider process: %w", err)
+	}
+	_ = logFile.Close()
+	p := &process{cmd: cmd, pid: cmd.Process.Pid, startedAt: time.Now().UTC(), logPath: logPath, done: make(chan struct{})}
+	m.mu.Lock()
+	// Protect against concurrent start requests after the process is created.
+	if existing := m.procs[backendID]; existing != nil && !existing.exited {
+		m.mu.Unlock()
+		_ = killManagedProcess(cmd.Process)
+		_, _ = cmd.Process.Wait()
+		return ProviderStatus{}, errors.New("another request started this runtime concurrently")
+	}
+	m.procs[backendID] = p
+	m.mu.Unlock()
+	go func() {
+		err := cmd.Wait()
+		m.mu.Lock()
+		p.exited, p.exitErr = true, err
+		close(p.done)
+		m.mu.Unlock()
+	}()
+
+	readyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if m.providerResponds(readyCtx, backend.BaseURL) {
+			return m.statusFor(backend, *registration), nil
+		}
+		m.mu.Lock()
+		exited, exitErr := p.exited, p.exitErr
+		m.mu.Unlock()
+		if exited {
+			if exitErr != nil {
+				return ProviderStatus{}, fmt.Errorf("provider process exited during startup: %w (see %s)", exitErr, logPath)
+			}
+			return ProviderStatus{}, fmt.Errorf("provider process exited during startup (see %s)", logPath)
+		}
+		select {
+		case <-readyCtx.Done():
+			_ = m.Stop(context.Background(), backendID)
+			return ProviderStatus{}, fmt.Errorf("provider did not become ready within 20 seconds (see %s)", logPath)
+		case <-ticker.C:
+		}
+	}
+}
+
+func (m *Manager) Stop(ctx context.Context, backendID string) error {
+	m.mu.Lock()
+	p := m.procs[backendID]
+	if p == nil || p.exited {
+		m.mu.Unlock()
+		return fmt.Errorf("Romy has no running managed process for backend %q; external processes are never signalled", backendID)
+	}
+	p.stopping = true
+	m.mu.Unlock()
+	if err := interruptManagedProcess(p.cmd.Process); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		m.mu.Lock()
+		p.stopping = false
+		m.mu.Unlock()
+		return fmt.Errorf("signal provider process group %d: %w", p.pid, err)
+	}
+	select {
+	case <-p.done:
+		return nil
+	case <-ctx.Done():
+		m.mu.Lock()
+		p.forced = true
+		m.mu.Unlock()
+		_ = killManagedProcess(p.cmd.Process)
+		select {
+		case <-p.done:
+			return nil
+		case <-time.After(3 * time.Second):
+			return fmt.Errorf("provider process %d did not exit after forced termination", p.pid)
+		}
+	case <-time.After(8 * time.Second):
+		m.mu.Lock()
+		p.forced = true
+		m.mu.Unlock()
+		_ = killManagedProcess(p.cmd.Process)
+		select {
+		case <-p.done:
+			return nil
+		case <-time.After(3 * time.Second):
+			return fmt.Errorf("provider process %d did not exit after forced termination", p.pid)
+		}
+	}
+}
+
+func (m *Manager) AutoStart(ctx context.Context) []error {
+	cfg := m.store.Snapshot()
+	var errs []error
+	for _, r := range cfg.Runtime.Providers {
+		if !r.AutoStart || r.Management != managementManaged {
+			continue
+		}
+		if _, err := m.Start(ctx, r.BackendID); err != nil {
+			errs = append(errs, fmt.Errorf("auto-start %s: %w", r.BackendID, err))
+		}
+	}
+	return errs
+}
+
+func (m *Manager) Close(ctx context.Context) error {
+	m.mu.Lock()
+	ids := make([]string, 0, len(m.procs))
+	for id, p := range m.procs {
+		if !p.exited {
+			ids = append(ids, id)
+		}
+	}
+	m.mu.Unlock()
+	sort.Strings(ids)
+	var errs []string
+	for _, id := range ids {
+		if err := m.Stop(ctx, id); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+func (m *Manager) statusFor(backend config.Backend, runtime config.ProviderRuntime) ProviderStatus {
+	status := ProviderStatus{BackendID: backend.ID, Provider: backend.Provider, Name: backend.Name, BaseURL: backend.BaseURL, Management: runtime.Management, State: "starting", AutoStart: runtime.AutoStart, LogPath: runtime.LogPath}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p := m.procs[backend.ID]; p != nil {
+		status.PID, status.StartedAt, status.LogPath = p.pid, p.startedAt, p.logPath
+		if p.exited {
+			status.State = "exited"
+			if p.stopping {
+				status.State = "stopped"
+				status.Detail = "Provider process stopped by Romy"
+			} else if p.exitErr != nil {
+				status.Detail = p.exitErr.Error()
+			}
+			if p.forced {
+				status.Detail = "Provider process was force-terminated after a shutdown timeout"
+			}
+		} else {
+			status.State = "running"
+		}
+	}
+	return status
+}
+
+func (m *Manager) providerResponds(ctx context.Context, baseURL string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/api/version", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return false
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+	_ = resp.Body.Close()
+	return resp.StatusCode >= 200 && resp.StatusCode < 300
+}
+
+func ollamaEndpoint(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("managed Ollama runtimes require a plain local http://host:port backend URL")
+	}
+	host := strings.Trim(u.Hostname(), "[]")
+	ip := net.ParseIP(host)
+	if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return "", errors.New("managed provider runtimes must bind to localhost or a loopback IP address")
+	}
+	if u.Port() == "" {
+		return "", errors.New("managed Ollama endpoint must include an explicit port")
+	}
+	port, portErr := strconv.Atoi(u.Port())
+	if portErr != nil || port < 1 || port > 65535 {
+		return "", errors.New("managed Ollama endpoint must use a TCP port from 1 through 65535")
+	}
+	return net.JoinHostPort(host, u.Port()), nil
+}
+
+func allowedEnvironmentKey(key string) bool {
+	key = strings.TrimSpace(key)
+	for _, prefix := range []string{"OLLAMA_", "CUDA_", "ROCR_", "HIP_", "GGML_", "VK_", "VULKAN_"} {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	switch key {
+	case "HOME", "PATH", "LD_LIBRARY_PATH":
+		return true
+	}
+	return false
+}
+
+func mergeEnvironment(base []string, overrides map[string]string) map[string]string {
+	out := make(map[string]string, len(base)+len(overrides))
+	for _, entry := range base {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok {
+			out[key] = value
+		}
+	}
+	for key, value := range overrides {
+		out[key] = value
+	}
+	return out
+}
+
+func environmentSlice(values map[string]string) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, key+"="+values[key])
+	}
+	return out
+}

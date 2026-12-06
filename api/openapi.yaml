@@ -1,0 +1,795 @@
+openapi: 3.1.0
+info:
+  title: Romy Core API
+  version: 1.4.0
+  description: >-
+    Versioned local API for Romy's backend, model manager, hardware inventory,
+    storage settings and persistent jobs. This contract is the source of truth
+    for the browser client; UI labels must not invent endpoint or capability IDs.
+servers:
+  - url: http://127.0.0.1:8092/api/v1
+    description: Local-only development default
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      responses:
+        '200': { description: Service health }
+  /runtime:
+    get:
+      operationId: getRuntimeStatus
+      description: Runtime mode, effective service identity and lifecycle state for each configured provider backend.
+      responses:
+        '200':
+          description: Runtime status snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  runtime: { $ref: '#/components/schemas/RuntimeStatus' }
+  /runtime/settings:
+    get:
+      operationId: getRuntimeSettings
+      responses:
+        '200':
+          description: Persisted single-user or system runtime mode and provider registrations
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  settings: { $ref: '#/components/schemas/RuntimeSettings' }
+    put:
+      operationId: updateRuntimeSettings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RuntimeSettings' }
+      responses:
+        '200': { description: Runtime settings saved when no managed provider is running }
+        '400': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /runtime/providers:
+    post:
+      operationId: registerProviderRuntime
+      description: Registers a provider lifecycle as managed by Romy or external. Existing backends are external unless explicitly registered.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProviderRuntime' }
+      responses:
+        '201': { description: Provider runtime registered }
+        '400': { $ref: '#/components/responses/Error' }
+  /runtime/providers/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      operationId: removeProviderRuntimeRegistration
+      description: Removes a runtime registration only; does not delete models, files or external services.
+      responses:
+        '200': { description: Runtime registration removed }
+        '409': { $ref: '#/components/responses/Error' }
+  /runtime/providers/{id}/start:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: startProviderRuntime
+      description: Starts an explicitly managed local Ollama child process and waits for its API readiness. Refuses to adopt an existing listener.
+      responses:
+        '200': { description: Provider started and ready }
+        '409': { $ref: '#/components/responses/Error' }
+  /runtime/providers/{id}/stop:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: stopProviderRuntime
+      description: Stops only a provider child process started by this Romy Core instance. External processes are never signalled.
+      responses:
+        '200': { description: Provider stopped }
+        '409': { $ref: '#/components/responses/Error' }
+  /system/hardware:
+    get:
+      operationId: getHardwareInventory
+      responses:
+        '200': { description: Hardware inventory and runtime checks }
+  /settings/storage:
+    get:
+      operationId: getStorageSettings
+      responses:
+        '200': { description: Named storage locations and safety policy }
+    put:
+      operationId: updateStorageSettings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StorageSettings' }
+      responses:
+        '200': { description: Settings saved; no files are moved }
+        '400': { $ref: '#/components/responses/Error' }
+  /settings/storage/diagnostics:
+    get:
+      operationId: getStorageDiagnostics
+      responses:
+        '200': { description: Read-only path, mount and capacity diagnostics }
+  /settings/model-storage:
+    get:
+      operationId: getModelStorageSettings
+      responses:
+        '200':
+          description: User-selected model root and provider-specific store registrations; no files are modified
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  model_storage: { $ref: '#/components/schemas/ModelStorageSettings' }
+                  suggested_provider_paths:
+                    type: object
+                    additionalProperties: { type: string }
+    put:
+      operationId: updateModelStorageSettings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ModelStorageSettings' }
+      responses:
+        '200': { description: Settings saved; no directories are created and no existing files are moved }
+        '400': { $ref: '#/components/responses/Error' }
+  /settings/model-storage/diagnostics:
+    get:
+      operationId: getModelStorageDiagnostics
+      responses:
+        '200': { description: Read-only model root and provider-store diagnostics }
+  /settings/model-storage/discovery:
+    get:
+      operationId: getModelStoreDiscovery
+      description: Read-only discovery of effective provider model directories, filesystem identity, shared endpoint consumers and Ollama provider-lock marker.
+      responses:
+        '200':
+          description: Read-only effective model-store mapping and diagnostics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  read_only: { type: boolean, const: true }
+                  discovery: { $ref: '#/components/schemas/ModelStoreDiscovery' }
+  /settings/model-storage/prepare:
+    post:
+      operationId: prepareModelStorage
+      description: Creates configured directories only after explicit approval; never moves existing files.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approved]
+              properties:
+                approved: { type: boolean, const: true }
+      responses:
+        '200': { description: Configured model directories prepared }
+        '400': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /settings/model-storage/stores/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      operationId: removeModelStoreRegistration
+      description: Removes a registry entry only; it never deletes files from disk.
+      responses:
+        '200': { description: Store registration removed }
+        '409': { $ref: '#/components/responses/Error' }
+  /providers:
+    get:
+      operationId: listRegisteredProviders
+      responses:
+        '200':
+          description: Provider adapters compiled into this Romy installation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  providers:
+                    type: array
+                    items: { $ref: '#/components/schemas/ProviderInfo' }
+  /models/catalog:
+    get:
+      operationId: getUnifiedModelCatalogue
+      responses:
+        '200':
+          description: Provider-neutral inventory snapshot; exact artifacts are deduplicated by digest and format
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  summary: { type: string }
+                  catalogue: { $ref: '#/components/schemas/ModelCatalogueSnapshot' }
+  /router/plan:
+    post:
+      operationId: planTaskRoute
+      summary: Propose and validate a pipeline using a small local dispatcher model
+      description: >-
+        Read-only planning operation. Core supplies live capabilities, reachable backend endpoints,
+        installed models and runtime/resource observations to a local text model, then validates
+        every proposed step. It never starts an execution job; approval and workflow execution are
+        separate operations not yet implemented by this endpoint.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [task]
+              properties:
+                task: { type: string, minLength: 1, maxLength: 8000 }
+      responses:
+        '200':
+          description: Validated route proposal; execution_started is always false
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, plan, execution_started]
+                properties:
+                  ok: { type: boolean, const: true }
+                  execution_started: { type: boolean, const: false }
+                  plan: { $ref: '#/components/schemas/TaskRoutePlan' }
+        '400': { $ref: '#/components/responses/Error' }
+        '502': { $ref: '#/components/responses/Error' }
+  /capabilities:
+    get:
+      operationId: listCapabilities
+      responses:
+        '200':
+          description: Stable model-assignable capability registry; recommended providers are advisory
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  capabilities:
+                    type: array
+                    items: { $ref: '#/components/schemas/Capability' }
+  /backends:
+    get:
+      operationId: listBackends
+      responses:
+        '200': { description: Configured provider backends }
+    post:
+      operationId: addBackend
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Backend' }
+      responses:
+        '201': { description: Backend registered }
+        '400': { $ref: '#/components/responses/Error' }
+  /backends/{id}:
+    parameters:
+      - $ref: '#/components/parameters/BackendID'
+    put:
+      operationId: updateBackend
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Backend' }
+      responses:
+        '200': { description: Backend updated }
+        '400': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: removeBackend
+      responses:
+        '200': { description: Backend removed }
+        '409': { $ref: '#/components/responses/Error' }
+  /backends/{id}/probe:
+    parameters:
+      - $ref: '#/components/parameters/BackendID'
+    get:
+      operationId: probeBackend
+      responses:
+        '200':
+          description: Backend health, provider telemetry and conservative local execution evidence
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  probe:
+                    type: object
+                    properties:
+                      execution_observation: { $ref: '#/components/schemas/ExecutionObservation' }
+                      target_assessment: { $ref: '#/components/schemas/TargetAssessment' }
+        '502': { $ref: '#/components/responses/Error' }
+  /backends/{id}/models:
+    parameters:
+      - $ref: '#/components/parameters/BackendID'
+    get:
+      operationId: listBackendModels
+      responses:
+        '200': { description: Models installed in this backend's own model store }
+        '502': { $ref: '#/components/responses/Error' }
+  /backends/{id}/models/install:
+    parameters:
+      - $ref: '#/components/parameters/BackendID'
+    post:
+      operationId: installBackendModel
+      description: User-approved asynchronous pull. The provider adapter controls its native model store.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model, approved]
+              properties:
+                model: { type: string, minLength: 1, maxLength: 200 }
+                approved: { type: boolean, const: true }
+      responses:
+        '202': { description: Persistent model.install job created }
+        '400': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /backends/{id}/models/delete:
+    parameters:
+      - $ref: '#/components/parameters/BackendID'
+    post:
+      operationId: deleteBackendModel
+      description: User-approved provider-mediated deletion; assigned or actively downloading models are protected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model, approved]
+              properties:
+                model: { type: string }
+                approved: { type: boolean, const: true }
+      responses:
+        '200': { description: Model deletion requested and completed by provider }
+        '409': { $ref: '#/components/responses/Error' }
+  /models:
+    get:
+      operationId: listAllModels
+      responses:
+        '200': { description: Per-backend installed model inventory and errors }
+  /models/assignments:
+    get:
+      operationId: listModelAssignments
+      responses:
+        '200': { description: Current assignments and capability registry }
+  /models/assignments/{capability}:
+    parameters:
+      - name: capability
+        in: path
+        required: true
+        schema: { type: string }
+    put:
+      operationId: assignModelToCapability
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [backend_id, model]
+              properties:
+                backend_id: { type: string }
+                model: { type: string }
+      responses:
+        '200': { description: Assignment saved after backend inventory validation }
+        '409': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: clearModelAssignment
+      responses:
+        '200': { description: Assignment cleared }
+  /jobs:
+    get:
+      operationId: listJobs
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        '200': { description: Persistent jobs, newest first }
+  /jobs/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      operationId: getJob
+      responses:
+        '200': { description: Job details and progress }
+        '404': { $ref: '#/components/responses/Error' }
+  /jobs/{id}/cancel:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: cancelJob
+      description: Cancellation is currently supported for active model pulls.
+      responses:
+        '202': { description: Cancellation requested; job moves through cancelling to cancelled }
+        '409': { $ref: '#/components/responses/Error' }
+  /catalog/ollama/search:
+    get:
+      operationId: searchOllamaCatalog
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 1 }
+      responses:
+        '200': { description: Best-effort results from the Ollama Library HTML adapter }
+        '502': { $ref: '#/components/responses/Error' }
+components:
+  parameters:
+    BackendID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+  responses:
+    Error:
+      description: Request rejected or backend operation failed
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              ok: { type: boolean, const: false }
+              error: { type: string }
+  schemas:
+    TaskRoutePlan:
+      type: object
+      required: [task, steps, feasible, ready_to_execute, requires_approval, confidence, dispatcher_backend_id, dispatcher_model, candidates, planned_at]
+      properties:
+        task: { type: string }
+        intent: { type: string }
+        summary: { type: string }
+        steps:
+          type: array
+          items: { $ref: '#/components/schemas/TaskRouteStep' }
+        feasible: { type: boolean }
+        ready_to_execute: { type: boolean, description: A validated plan exists; it is still approval-gated and not executed by this endpoint }
+        requires_approval: { type: boolean }
+        missing_integrations: { type: array, items: { type: string } }
+        clarification: { type: string }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        validation_errors: { type: array, items: { type: string } }
+        warnings: { type: array, items: { type: string } }
+        dispatcher_backend_id: { type: string }
+        dispatcher_model: { type: string }
+        candidates:
+          type: array
+          items: { type: object, additionalProperties: true }
+        planned_at: { type: string, format: date-time }
+    TaskRouteStep:
+      type: object
+      required: [capability_id, backend_id, model]
+      properties:
+        capability_id: { type: string }
+        backend_id: { type: string }
+        model: { type: string }
+        purpose: { type: string }
+        rationale: { type: string }
+    RuntimeSettings:
+      type: object
+      required: [mode, providers]
+      properties:
+        mode: { type: string, enum: [single-user, system] }
+        providers:
+          type: array
+          items: { $ref: '#/components/schemas/ProviderRuntime' }
+    ProviderRuntime:
+      type: object
+      required: [backend_id, management]
+      properties:
+        backend_id: { type: string }
+        management: { type: string, enum: [managed, external] }
+        executable: { type: string, description: Required for managed runtimes; executable is launched directly without a shell }
+        args: { type: array, items: { type: string } }
+        environment: { type: object, additionalProperties: { type: string }, description: Managed Ollama runtimes allowlisted to provider and GPU visibility keys }
+        working_directory: { type: string }
+        log_path: { type: string }
+        auto_start: { type: boolean }
+    RuntimeStatus:
+      type: object
+      properties:
+        mode: { type: string, enum: [single-user, system] }
+        identity:
+          type: object
+          properties:
+            username: { type: string }
+            uid: { type: string }
+            mode: { type: string }
+        providers:
+          type: array
+          items:
+            type: object
+            properties:
+              backend_id: { type: string }
+              provider: { type: string }
+              name: { type: string }
+              base_url: { type: string }
+              management: { type: string, enum: [managed, external] }
+              state: { type: string, enum: [external, stopped, starting, running, exited] }
+              pid: { type: integer }
+              started_at: { type: string, format: date-time }
+              log_path: { type: string }
+              auto_start: { type: boolean }
+              detail: { type: string }
+    ExecutionObservation:
+      type: object
+      description: Local provider process to physical-device correlation. Visibility overrides are hints, not proof.
+      properties:
+        status: { type: string, enum: [observed, no-device-activity, unavailable, not-local] }
+        detail: { type: string }
+        runtime_identity: { $ref: '#/components/schemas/RuntimeIdentity' }
+        server_pids: { type: array, items: { type: integer } }
+        process_ids: { type: array, items: { type: integer } }
+        environment_overrides: { type: object, additionalProperties: { type: string } }
+        environment_inspection: { type: string, enum: [read, partial, unavailable] }
+        devices:
+          type: array
+          items:
+            type: object
+            properties:
+              device_id: { type: string }
+              vendor: { type: string }
+              driver: { type: string }
+              name: { type: string }
+              role: { type: string, enum: [igpu, gpu, unclassified] }
+              role_source: { type: string }
+              process_id: { type: integer }
+              source: { type: string }
+              memory_bytes: { type: integer, minimum: 0 }
+              engines: { type: array, items: { type: string } }
+        telemetry: { type: array, items: { type: string } }
+        limitations: { type: array, items: { type: string } }
+    RuntimeIdentity:
+      type: object
+      description: Linux UID relationship between Romy Core and the backend listener socket.
+      properties:
+        core_uid: { type: integer, minimum: 0 }
+        listener_uids: { type: array, items: { type: integer, minimum: 0 } }
+        status: { type: string, enum: [same-user, different-user, mixed-users, unknown] }
+    TargetAssessment:
+      type: object
+      description: A preference is verified only with process-attributed device activity and a confidently classified device role.
+      properties:
+        preference: { type: string, enum: [auto, cpu, igpu, gpu, unverified] }
+        status: { type: string, enum: [verified, mismatch, unverified] }
+        verified: { type: boolean }
+        device_ids: { type: array, items: { type: string } }
+        reason: { type: string }
+    Backend:
+      type: object
+      required: [id, name, provider, base_url, enabled]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        provider: { type: string, pattern: "^[a-z0-9][a-z0-9._-]*$", description: Must identify an adapter registered in this Romy installation }
+        base_url: { type: string, format: uri }
+        enabled: { type: boolean }
+        execution_target: { type: string, enum: [auto, cpu, igpu, gpu, unverified] }
+        target_verified: { type: boolean }
+        target_source: { type: string }
+        storage_path: { type: string }
+        storage_path_source: { type: string }
+    ProviderInfo:
+      type: object
+      required: [id, name, description, status, modalities, operations]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        description: { type: string }
+        status: { type: string, enum: [available, planned, unavailable] }
+        modalities:
+          type: array
+          items: { type: string }
+        operations:
+          type: array
+          items: { type: string }
+        model_formats:
+          type: array
+          items: { type: string }
+    Capability:
+      type: object
+      required: [id, name, description, modalities]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        description: { type: string }
+        modalities:
+          type: array
+          items: { type: string }
+        recommended_providers:
+          type: array
+          items: { type: string }
+    ModelCatalogueSnapshot:
+      type: object
+      required: [generated_at, entries, errors]
+      properties:
+        generated_at: { type: string, format: date-time }
+        entries:
+          type: array
+          items:
+            type: object
+            required: [id, name, artifacts, discovered_at]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              aliases:
+                type: array
+                items: { type: string }
+              family: { type: string }
+              discovered_at: { type: string, format: date-time }
+              artifacts:
+                type: array
+                items:
+                  type: object
+                  required: [providers, format, size_bytes, installations]
+                  properties:
+                    provider: { type: string, description: Set only when one provider stores the exact artifact }
+                    providers:
+                      type: array
+                      items: { type: string }
+                    digest: { type: string }
+                    format: { type: string }
+                    size_bytes: { type: integer, minimum: 0 }
+                    parameter_size: { type: string }
+                    quantization: { type: string }
+                    installations:
+                      type: array
+                      items:
+                        type: object
+                        required: [provider, backend_id, model_id]
+                        properties:
+                          provider: { type: string }
+                          backend_id: { type: string }
+                          model_id: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            required: [backend_id, provider, error]
+            properties:
+              backend_id: { type: string }
+              provider: { type: string }
+              error: { type: string }
+    PhysicalStoreIdentity:
+      type: object
+      required: [provider, canonical_path, key, source]
+      properties:
+        provider: { type: string }
+        canonical_path: { type: string }
+        key: { type: string }
+        source: { type: string, enum: [filesystem-object, canonical-path] }
+        device: { type: integer, minimum: 0 }
+        inode: { type: integer, minimum: 0 }
+    BackendStoreDiscovery:
+      type: object
+      required: [backend_id, provider, base_url, management, runtime_state, path_source, shared]
+      properties:
+        backend_id: { type: string }
+        provider: { type: string }
+        base_url: { type: string, format: uri }
+        management: { type: string }
+        runtime_state: { type: string }
+        pid: { type: integer, minimum: 0 }
+        path: { type: string }
+        path_source: { type: string }
+        configured_store: { type: string }
+        identity: { $ref: '#/components/schemas/PhysicalStoreIdentity' }
+        consumers:
+          type: array
+          items: { type: string }
+        shared: { type: boolean }
+        process_inspection: { type: string }
+        provider_lock_status: { type: string, enum: [verified, not-detected, unreachable, unavailable, unknown-version] }
+        provider_lock_version: { type: string }
+        warning: { type: string }
+    ModelStoreGroup:
+      type: object
+      required: [provider, path, identity, consumers, shared]
+      properties:
+        provider: { type: string }
+        store_id: { type: string }
+        path: { type: string }
+        identity: { $ref: '#/components/schemas/PhysicalStoreIdentity' }
+        consumers:
+          type: array
+          items: { type: string }
+        shared: { type: boolean }
+    ModelStoreDiscovery:
+      type: object
+      required: [backends, stores]
+      properties:
+        backends:
+          type: array
+          items: { $ref: '#/components/schemas/BackendStoreDiscovery' }
+        stores:
+          type: array
+          items: { $ref: '#/components/schemas/ModelStoreGroup' }
+        warnings:
+          type: array
+          items: { type: string }
+    ProviderModelStore:
+      type: object
+      required: [id, provider, label, path, enabled, managed, read_only]
+      properties:
+        id: { type: string }
+        provider: { type: string }
+        label: { type: string }
+        path: { type: string }
+        enabled: { type: boolean }
+        managed: { type: boolean }
+        read_only: { type: boolean }
+        source: { type: string }
+    ModelStorageSettings:
+      type: object
+      required: [root, stores]
+      properties:
+        root: { $ref: '#/components/schemas/DirectorySetting' }
+        stores:
+          type: array
+          items: { $ref: '#/components/schemas/ProviderModelStore' }
+    DirectorySetting:
+      type: object
+      required: [label, path, enabled]
+      properties:
+        label: { type: string }
+        path: { type: string }
+        enabled: { type: boolean }
+    StorageSettings:
+      type: object
+      required: [fast_workspace, render_staging, projects, document_intake, asset_archive, stage_archive_on_demand, staging_cleanup_policy]
+      properties:
+        fast_workspace: { $ref: '#/components/schemas/DirectorySetting' }
+        knowledge_base:
+          allOf: [{ $ref: '#/components/schemas/DirectorySetting' }]
+          deprecated: true
+          description: Transitional migration field; the independent Knowledge Library owns knowledge storage.
+        render_staging: { $ref: '#/components/schemas/DirectorySetting' }
+        projects: { $ref: '#/components/schemas/DirectorySetting' }
+        document_intake: { $ref: '#/components/schemas/DirectorySetting' }
+        asset_archive: { $ref: '#/components/schemas/DirectorySetting' }
+        stage_archive_on_demand: { type: boolean }
+        staging_cleanup_policy: { type: string, enum: [manual, after_success, after_delivery] }

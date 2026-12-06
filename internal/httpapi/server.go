@@ -1,0 +1,557 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"romy/internal/app"
+	"romy/internal/config"
+)
+
+type Server struct {
+	app    *app.Service
+	logger *slog.Logger
+	mux    *http.ServeMux
+}
+
+func New(a *app.Service, logger *slog.Logger) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	s := &Server{app: a, logger: logger, mux: http.NewServeMux()}
+	s.routes()
+	return s.recover(s.requestLog(s.mux))
+}
+
+func (s *Server) routes() {
+	s.mux.HandleFunc("GET /api/v1/health", s.health)
+	s.mux.HandleFunc("GET /api/v1/runtime", s.runtimeStatus)
+	s.mux.HandleFunc("GET /api/v1/runtime/settings", s.getRuntimeSettings)
+	s.mux.HandleFunc("PUT /api/v1/runtime/settings", s.updateRuntimeSettings)
+	s.mux.HandleFunc("POST /api/v1/runtime/providers", s.registerRuntime)
+	s.mux.HandleFunc("DELETE /api/v1/runtime/providers/{id}", s.removeRuntime)
+	s.mux.HandleFunc("POST /api/v1/runtime/providers/{id}/start", s.startRuntime)
+	s.mux.HandleFunc("POST /api/v1/runtime/providers/{id}/stop", s.stopRuntime)
+	s.mux.HandleFunc("GET /api/v1/system/hardware", s.hardware)
+	s.mux.HandleFunc("GET /api/v1/settings/storage", s.getStorageSettings)
+	s.mux.HandleFunc("PUT /api/v1/settings/storage", s.updateStorageSettings)
+	s.mux.HandleFunc("GET /api/v1/settings/storage/diagnostics", s.storageDiagnostics)
+	s.mux.HandleFunc("GET /api/v1/settings/model-storage", s.getModelStorage)
+	s.mux.HandleFunc("PUT /api/v1/settings/model-storage", s.updateModelStorage)
+	s.mux.HandleFunc("GET /api/v1/settings/model-storage/diagnostics", s.modelStorageDiagnostics)
+	s.mux.HandleFunc("GET /api/v1/settings/model-storage/discovery", s.modelStoreDiscovery)
+	s.mux.HandleFunc("POST /api/v1/settings/model-storage/prepare", s.prepareModelStorage)
+	s.mux.HandleFunc("DELETE /api/v1/settings/model-storage/stores/{id}", s.removeModelStore)
+	s.mux.HandleFunc("GET /api/v1/providers", s.providers)
+	s.mux.HandleFunc("GET /api/v1/models/catalog", s.modelCatalogue)
+	s.mux.HandleFunc("POST /api/v1/router/plan", s.planRoute)
+	s.mux.HandleFunc("GET /api/v1/capabilities", s.capabilities)
+	s.mux.HandleFunc("GET /api/v1/backends", s.backends)
+	s.mux.HandleFunc("POST /api/v1/backends", s.addBackend)
+	s.mux.HandleFunc("PUT /api/v1/backends/{id}", s.updateBackend)
+	s.mux.HandleFunc("DELETE /api/v1/backends/{id}", s.removeBackend)
+	s.mux.HandleFunc("GET /api/v1/backends/{id}/probe", s.probeBackend)
+	s.mux.HandleFunc("GET /api/v1/backends/{id}/models", s.listBackendModels)
+	s.mux.HandleFunc("POST /api/v1/backends/{id}/models/install", s.installModel)
+	s.mux.HandleFunc("POST /api/v1/backends/{id}/models/delete", s.deleteModel)
+	s.mux.HandleFunc("GET /api/v1/models", s.allModels)
+	s.mux.HandleFunc("GET /api/v1/models/assignments", s.assignments)
+	s.mux.HandleFunc("PUT /api/v1/models/assignments/{capability}", s.assignModel)
+	s.mux.HandleFunc("DELETE /api/v1/models/assignments/{capability}", s.clearAssignment)
+	s.mux.HandleFunc("GET /api/v1/jobs", s.listJobs)
+	s.mux.HandleFunc("GET /api/v1/jobs/{id}", s.getJob)
+	s.mux.HandleFunc("POST /api/v1/jobs/{id}/cancel", s.cancelJob)
+	s.mux.HandleFunc("GET /api/v1/catalog/ollama/search", s.searchCatalog)
+}
+
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": "romy-core", "api_version": 1, "time": time.Now().UTC()})
+}
+
+func (s *Server) runtimeStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "runtime": s.app.RuntimeSnapshot()})
+}
+
+func (s *Server) getRuntimeSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": s.app.RuntimeSettings()})
+}
+
+func (s *Server) updateRuntimeSettings(w http.ResponseWriter, r *http.Request) {
+	var settings config.RuntimeSettings
+	if err := decodeBody(w, r, &settings); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.app.UpdateRuntimeSettings(settings); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "runtime": s.app.RuntimeSnapshot()})
+}
+
+func (s *Server) registerRuntime(w http.ResponseWriter, r *http.Request) {
+	var runtime config.ProviderRuntime
+	if err := decodeBody(w, r, &runtime); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.app.RegisterRuntime(runtime); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "runtime": s.app.RuntimeSnapshot()})
+}
+
+func (s *Server) removeRuntime(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.RemoveRuntime(r.PathValue("id")); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "runtime": s.app.RuntimeSnapshot()})
+}
+
+func (s *Server) startRuntime(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	status, err := s.app.StartRuntime(ctx, r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "provider": status})
+}
+
+func (s *Server) stopRuntime(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	if err := s.app.StopRuntime(ctx, r.PathValue("id")); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "runtime": s.app.RuntimeSnapshot()})
+}
+
+func (s *Server) hardware(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 7*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hardware": s.app.Hardware(ctx)})
+}
+
+func (s *Server) getStorageSettings(w http.ResponseWriter, r *http.Request) {
+	storage := s.app.Storage()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"storage": storage,
+		"policy": map[string]any{
+			"asset_archive_optional":                                true,
+			"archive_originals_are_never_cleaned_by_staging_policy": true,
+			"document_intake_is_configurable":                       true,
+			"path_updates_do_not_move_existing_files":               true,
+		},
+	})
+}
+
+func (s *Server) storageDiagnostics(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"diagnostics":     s.app.StorageDiagnostics(),
+		"non_destructive": true,
+	})
+}
+
+func (s *Server) updateStorageSettings(w http.ResponseWriter, r *http.Request) {
+	var settings config.StorageSettings
+	if err := decodeBody(w, r, &settings); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.app.UpdateStorage(settings); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"storage": s.app.Storage(),
+		"message": "Storage settings saved. Existing files were not moved or modified.",
+	})
+}
+
+func (s *Server) getModelStorage(w http.ResponseWriter, r *http.Request) {
+	settings := s.app.ModelStorage()
+	suggestions := make(map[string]string)
+	for _, provider := range s.app.ProviderInfos() {
+		path, err := config.SuggestedProviderStorePath(settings.Root.Path, provider.ID)
+		if err == nil {
+			suggestions[provider.ID] = path
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "model_storage": settings, "suggested_provider_paths": suggestions,
+		"policy": map[string]any{
+			"settings_are_non_destructive":                 true,
+			"provider_layouts_are_native":                  true,
+			"directory_creation_requires_explicit_prepare": true,
+			"existing_provider_stores_are_not_moved":       true,
+		},
+	})
+}
+
+func (s *Server) updateModelStorage(w http.ResponseWriter, r *http.Request) {
+	var settings config.ModelStorageSettings
+	if err := decodeBody(w, r, &settings); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.app.UpdateModelStorage(settings); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "model_storage": s.app.ModelStorage(),
+		"message": "Model storage settings saved. No directories or existing model files were created, moved or modified.",
+	})
+}
+
+func (s *Server) modelStorageDiagnostics(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "diagnostics": s.app.ModelStorageDiagnostics(), "non_destructive": true,
+	})
+}
+
+func (s *Server) modelStoreDiscovery(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"discovery": s.app.DiscoverModelStores(r.Context()),
+		"read_only": true,
+	})
+}
+
+func (s *Server) prepareModelStorage(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Approved bool `json:"approved"`
+	}
+	if err := decodeBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !body.Approved {
+		writeError(w, http.StatusBadRequest, "approved=true is required before Romy creates model-storage directories")
+		return
+	}
+	created, err := s.app.PrepareModelStorage(true)
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "created": created, "diagnostics": s.app.ModelStorageDiagnostics(),
+		"message": "Configured model-storage directories are ready; existing files were not moved or deleted.",
+	})
+}
+
+func (s *Server) removeModelStore(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.RemoveModelStore(r.PathValue("id")); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Store registration removed; files on disk were not changed."})
+}
+
+func (s *Server) providers(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "providers": s.app.ProviderInfos()})
+}
+
+func (s *Server) modelCatalogue(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+	defer cancel()
+	catalogue := s.app.ModelCatalogue(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "catalogue": catalogue, "summary": catalogue.Summary()})
+}
+
+func (s *Server) planRoute(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Task string `json:"task"`
+	}
+	if err := decodeBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 100*time.Second)
+	defer cancel()
+	plan, err := s.app.PlanTask(ctx, body.Task)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "plan": plan, "execution_started": false})
+}
+
+func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "capabilities": s.app.Capabilities()})
+}
+
+func (s *Server) backends(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "backends": s.app.Backends()})
+}
+
+func (s *Server) addBackend(w http.ResponseWriter, r *http.Request) {
+	var b config.Backend
+	if err := decodeBody(w, r, &b); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.app.AddBackend(b); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "backend": b})
+}
+
+func (s *Server) updateBackend(w http.ResponseWriter, r *http.Request) {
+	var b config.Backend
+	if err := decodeBody(w, r, &b); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.app.UpdateBackend(r.PathValue("id"), b); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	updated, _ := s.app.GetBackend(r.PathValue("id"))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "backend": updated})
+}
+
+func (s *Server) removeBackend(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.RemoveBackend(r.PathValue("id")); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) probeBackend(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 18*time.Second)
+	defer cancel()
+	out, err := s.app.ProbeBackend(ctx, r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	status := http.StatusOK
+	if !out.Reachable {
+		status = http.StatusBadGateway
+	}
+	writeJSON(w, status, map[string]any{"ok": out.Reachable, "probe": out})
+}
+
+func (s *Server) listBackendModels(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 18*time.Second)
+	defer cancel()
+	models, err := s.app.ListModels(ctx, r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "backend_id": r.PathValue("id"), "models": models, "storage_policy": "The selected provider adapter controls installation and native model storage"})
+}
+
+func (s *Server) installModel(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Model    string `json:"model"`
+		Approved bool   `json:"approved"`
+	}
+	if err := decodeBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !body.Approved {
+		writeError(w, http.StatusBadRequest, "approved=true is required; downloads must be explicitly approved by the user")
+		return
+	}
+	job, err := s.app.InstallModel(r.PathValue("id"), body.Model, body.Approved)
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok": true, "job": job,
+		"storage": "Romy coordinates mutations by configured physical provider store. The selected provider owns the native file layout; Romy serializes writes and verifies every configured endpoint consuming that store.",
+	})
+}
+
+func (s *Server) deleteModel(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Model    string `json:"model"`
+		Approved bool   `json:"approved"`
+	}
+	if err := decodeBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.app.DeleteModelContext(r.Context(), r.PathValue("id"), body.Model, body.Approved); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted_model": body.Model})
+}
+
+func (s *Server) allModels(w http.ResponseWriter, r *http.Request) {
+	type result struct {
+		Backend config.Backend `json:"backend"`
+		Models  any            `json:"models,omitempty"`
+		Error   string         `json:"error,omitempty"`
+	}
+	results := make([]result, 0)
+	for _, b := range s.app.Backends() {
+		entry := result{Backend: b}
+		if !b.Enabled {
+			entry.Error = "backend disabled"
+			results = append(results, entry)
+			continue
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		models, err := s.app.ListModels(ctx, b.ID)
+		cancel()
+		if err != nil {
+			entry.Error = err.Error()
+		} else {
+			entry.Models = models
+		}
+		results = append(results, entry)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "backends": results})
+}
+
+func (s *Server) assignments(w http.ResponseWriter, r *http.Request) {
+	cfg := s.app.Config.Snapshot()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "assignments": cfg.Assignments, "capabilities": s.app.Capabilities()})
+}
+
+func (s *Server) assignModel(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		BackendID string `json:"backend_id"`
+		Model     string `json:"model"`
+	}
+	if err := decodeBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	capID := r.PathValue("capability")
+	if err := s.app.Assign(capID, body.BackendID, body.Model); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	assignment := s.app.Config.Snapshot().Assignments[capID]
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "capability": capID, "assignment": assignment})
+}
+
+func (s *Server) clearAssignment(w http.ResponseWriter, r *http.Request) {
+	capID := r.PathValue("capability")
+	if err := s.app.ClearAssignment(capID); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "capability": capID})
+}
+
+func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
+	limit := 100
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			limit = n
+		}
+	}
+	if limit < 1 {
+		limit = 1
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "jobs": s.app.Jobs.List(r.URL.Query().Get("status"), limit)})
+}
+
+func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
+	j, ok := s.app.Jobs.Get(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "job not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": j})
+}
+
+func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.app.CancelJob(id); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	job, _ := s.app.Jobs.Get(id)
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "job": job})
+}
+
+func (s *Server) searchCatalog(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	results, err := s.app.SearchCatalog(ctx, r.URL.Query().Get("q"))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "source": "Ollama Library website (HTML catalog adapter)", "results": results})
+}
+
+func decodeBody(w http.ResponseWriter, r *http.Request, target any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, 1024*1024)
+	defer r.Body.Close()
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(target); err != nil {
+		if errors.Is(err, io.EOF) {
+			return fmt.Errorf("request body is required")
+		}
+		return err
+	}
+	if dec.Decode(&struct{}{}) != io.EOF {
+		return errors.New("request body must contain one JSON object")
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]any{"ok": false, "error": message})
+}
+
+func (s *Server) requestLog(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		next.ServeHTTP(w, r)
+		s.logger.Info("http request", "method", r.Method, "path", r.URL.Path, "duration_ms", time.Since(start).Milliseconds())
+	})
+}
+func (s *Server) recover(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				s.logger.Error("request panic", "panic", recovered, "path", r.URL.Path)
+				writeError(w, http.StatusInternalServerError, "internal server error")
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+var _ = strings.TrimSpace
