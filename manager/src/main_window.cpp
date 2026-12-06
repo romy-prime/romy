@@ -24,6 +24,8 @@
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
 #include <QScrollArea>
+#include <QSizePolicy>
+#include <QSplitter>
 #include <QSettings>
 #include <QStatusBar>
 #include <QTabWidget>
@@ -142,30 +144,39 @@ void MainWindow::buildUi()
     description->setWordWrap(true);
 
     auto *connectionGroup = new QGroupBox(tr("Romy Core connection"), centralWidget);
-    auto *connectionLayout = new QFormLayout(connectionGroup);
+    auto *connectionLayout = new QHBoxLayout(connectionGroup);
 
     apiBaseUrlEdit_ = new QLineEdit(connectionGroup);
     apiBaseUrlEdit_->setClearButtonEnabled(true);
     apiBaseUrlEdit_->setPlaceholderText(
         QStringLiteral("http://127.0.0.1:8092/api/v1"));
-    connectionLayout->addRow(tr("API base URL"), apiBaseUrlEdit_);
+    connectionLayout->addWidget(new QLabel(tr("API base URL"), connectionGroup));
+    connectionLayout->addWidget(apiBaseUrlEdit_, 1);
 
     checkConnectionButton_ = new QPushButton(tr("Check connection"), connectionGroup);
     checkConnectionButton_->setDefault(true);
-    connectionLayout->addRow(QString(), checkConnectionButton_);
+    connectionLayout->addWidget(checkConnectionButton_);
 
     auto *healthGroup = new QGroupBox(tr("Core status"), centralWidget);
-    auto *healthLayout = new QFormLayout(healthGroup);
+    auto *healthLayout = new QHBoxLayout(healthGroup);
 
     connectionStateLabel_ = new QLabel(tr("Not checked"), healthGroup);
     serviceLabel_ = new QLabel(tr("—"), healthGroup);
     apiVersionLabel_ = new QLabel(tr("—"), healthGroup);
     checkedAtLabel_ = new QLabel(tr("—"), healthGroup);
 
-    healthLayout->addRow(tr("Connection"), connectionStateLabel_);
-    healthLayout->addRow(tr("Service"), serviceLabel_);
-    healthLayout->addRow(tr("API version"), apiVersionLabel_);
-    healthLayout->addRow(tr("Last checked"), checkedAtLabel_);
+    healthLayout->addWidget(new QLabel(tr("Connection"), healthGroup));
+    healthLayout->addWidget(connectionStateLabel_);
+    healthLayout->addSpacing(12);
+    healthLayout->addWidget(new QLabel(tr("Service"), healthGroup));
+    healthLayout->addWidget(serviceLabel_);
+    healthLayout->addSpacing(12);
+    healthLayout->addWidget(new QLabel(tr("API version"), healthGroup));
+    healthLayout->addWidget(apiVersionLabel_);
+    healthLayout->addSpacing(12);
+    healthLayout->addWidget(new QLabel(tr("Last checked"), healthGroup));
+    healthLayout->addWidget(checkedAtLabel_);
+    healthLayout->addStretch(1);
 
     pages_ = new QTabWidget(centralWidget);
     pages_->addTab(buildOverviewPage(), tr("Overview"));
@@ -312,12 +323,9 @@ QWidget *MainWindow::buildStorageLocationsPage()
 {
     auto *page = new QWidget;
     auto *outerLayout = new QVBoxLayout(page);
-    auto *scroll = new QScrollArea(page);
-    scroll->setWidgetResizable(true);
-    auto *content = new QWidget(scroll);
-    auto *layout = new QVBoxLayout(content);
+    auto *layout = new QVBoxLayout;
 
-    auto *locationsGroup = new QGroupBox(tr("Application storage locations"), content);
+    auto *locationsGroup = new QGroupBox(tr("Application storage locations"), page);
     auto *form = new QFormLayout(locationsGroup);
 
     const auto addPathEditor = [this](QFormLayout *target, const QString &label,
@@ -392,7 +400,7 @@ QWidget *MainWindow::buildStorageLocationsPage()
     form->addRow(legacyNote);
     form->addRow(locationActions);
 
-    auto *diagnosticsGroup = new QGroupBox(tr("Storage diagnostics — checked by Core"), content);
+    auto *diagnosticsGroup = new QGroupBox(tr("Storage diagnostics — checked by Core"), page);
     auto *diagnosticsLayout = new QVBoxLayout(diagnosticsGroup);
     storageDiagnosticsTable_ = new QTableWidget(diagnosticsGroup);
     configureTable(storageDiagnosticsTable_, {
@@ -403,13 +411,17 @@ QWidget *MainWindow::buildStorageLocationsPage()
     storageDiagnosticsTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     storageDiagnosticsTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     storageDiagnosticsTable_->horizontalHeader()->setSectionResizeMode(9, QHeaderView::Stretch);
+    storageDiagnosticsTable_->setMinimumHeight(170);
+    storageDiagnosticsTable_->setMaximumHeight(260);
     diagnosticsLayout->addWidget(storageDiagnosticsTable_);
 
-    layout->addWidget(locationsGroup);
-    layout->addWidget(diagnosticsGroup);
-    layout->addStretch(1);
-    scroll->setWidget(content);
-    outerLayout->addWidget(scroll);
+    auto *sections = new QSplitter(Qt::Vertical, page);
+    sections->addWidget(locationsGroup);
+    sections->addWidget(diagnosticsGroup);
+    sections->setStretchFactor(0, 3);
+    sections->setStretchFactor(1, 2);
+    sections->setSizes({430, 230});
+    outerLayout->addWidget(sections, 1);
 
     connect(saveLocationsButton, &QPushButton::clicked,
             this, &MainWindow::saveStorageSettings);
@@ -451,6 +463,7 @@ QWidget *MainWindow::buildModelStoragePage()
     });
     modelStoresTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     modelStoresTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    modelStoresTable_->setMinimumHeight(120);
     storeLayout->addWidget(modelStoresTable_);
 
     auto *actions = new QHBoxLayout;
@@ -465,10 +478,16 @@ QWidget *MainWindow::buildModelStoragePage()
     auto *diagnosticTabs = new QTabWidget(page);
     modelStorageDiagnosticsView_ = new QPlainTextEdit(diagnosticTabs);
     modelStorageDiagnosticsView_->setReadOnly(true);
-    modelStorageDiagnosticsView_->setLineWrapMode(QPlainTextEdit::NoWrap);
+    modelStorageDiagnosticsView_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    modelStorageDiagnosticsView_->setMinimumHeight(220);
+    modelStorageDiagnosticsView_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     modelStoreDiscoveryView_ = new QPlainTextEdit(diagnosticTabs);
     modelStoreDiscoveryView_->setReadOnly(true);
-    modelStoreDiscoveryView_->setLineWrapMode(QPlainTextEdit::NoWrap);
+    modelStoreDiscoveryView_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    modelStoreDiscoveryView_->setMinimumHeight(220);
+    modelStoreDiscoveryView_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    diagnosticTabs->setMinimumHeight(260);
+    diagnosticTabs->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     diagnosticTabs->addTab(modelStorageDiagnosticsView_, tr("Path diagnostics"));
     diagnosticTabs->addTab(modelStoreDiscoveryView_, tr("Provider discovery"));
 
