@@ -21,7 +21,7 @@ Status date: 2026-12-06
 - XDG defaults are used for new installs. Detected mounts are advisory and are never silently assigned to a storage role.
 - Persistent configuration and job history, plus Linux hardware discovery with per-device DRM render-node mapping through sysfs. Local Ollama probes additionally attempt process-to-PCI-device correlation using NVIDIA per-process telemetry and Linux DRM fdinfo; Vulkan device type is used for conservative integrated/discrete classification.
 
-## Romy Manager foundation and first administration screens (2026-12-06)
+## Romy Manager foundation and administration screens (2026-12-06)
 
 - Added a separate C++17/Qt 6 Widgets + Network CMake application under `manager/`; the existing Go Core and Go module remain unchanged.
 - The client persists its API base URL, verifies the `romy-core` service identity and displays API version and check time.
