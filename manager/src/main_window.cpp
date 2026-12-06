@@ -358,9 +358,9 @@ QWidget *MainWindow::buildStorageLocationsPage()
     locationActions->addStretch(1);
     locationActions->addWidget(refreshDiagnosticsButton);
 
-    locationsGroup->layout()->addWidget(locationNote);
-    locationsGroup->layout()->addWidget(legacyNote);
-    locationsGroup->layout()->addItem(locationActions);
+    form->addRow(locationNote);
+    form->addRow(legacyNote);
+    form->addRow(locationActions);
 
     auto *diagnosticsGroup = new QGroupBox(tr("Storage diagnostics — checked by Core"), content);
     auto *diagnosticsLayout = new QVBoxLayout(diagnosticsGroup);
@@ -1146,7 +1146,8 @@ void MainWindow::setStorageFields(const QJsonObject &storage)
     knowledgeLegacyPathLabel_->setText(
         legacyPath.isEmpty()
             ? tr("Knowledge Library path: not set in the legacy Core field.")
-            : tr("Legacy Knowledge Library migration path: %1").arg(legacyPath));
+            : tr("Legacy Knowledge Library migration path: %1. The active Library store is configured separately.")
+                  .arg(legacyPath));
 }
 
 void MainWindow::populateStorageDiagnostics(const QJsonObject &response)
@@ -1209,18 +1210,4 @@ void MainWindow::populateModelStores()
         modelStoresTable_->setItem(row, 4, cell(tr("Not registered")));
         modelStoresTable_->setItem(row, 5, cell(tr("—")));
     }
-}
-
-void MainWindow::showConnectionFailure(const QString &message)
-{
-    checkConnectionButton_->setEnabled(true);
-    connectionStateLabel_->setText(tr("Unavailable"));
-    serviceLabel_->setText(tr("—"));
-    apiVersionLabel_->setText(tr("—"));
-    checkedAtLabel_->setText(tr("—"));
-    hardwareSummaryLabel_->setText(tr("Not available"));
-    backendsSummaryLabel_->setText(tr("Not available"));
-    runtimeSummaryLabel_->setText(tr("Not available"));
-    jobsSummaryLabel_->setText(tr("Not available"));
-    statusBar()->showMessage(message);
 }
