@@ -25,6 +25,7 @@ Status date: 2026-12-06
 
 - Added a separate C++17/Qt 6 Widgets + Network CMake application under `manager/`; the existing Go Core and Go module remain unchanged.
 - Initial client persists its API base URL, checks `GET /api/v1/health`, verifies the `romy-core` service identity and displays API version and check time.
+- The read-only Overview fetches hardware inventory, backend registrations, runtime status and recent jobs through their existing API endpoints.
 - Added a unit test target for API URL construction. It is optional and disabled in the default application build so Qt Test is not a runtime/build dependency for ordinary Manager installation.
 - Documented the Manager/Core/Studio boundary and made the existing health response explicit in the OpenAPI contract. The existing Go health handler already returns these fields; no Go service change was needed for this first slice.
 - This source change has not yet been compiled against Qt on the ZN2 Gentoo target.

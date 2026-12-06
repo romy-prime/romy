@@ -46,20 +46,19 @@ QUrl CoreApiClient::endpointUrl(const QUrl &baseUrl, const QString &endpoint)
     return result;
 }
 
-void CoreApiClient::checkHealth()
+void CoreApiClient::getJson(const QString &endpoint)
 {
     const QString scheme = baseUrl_.scheme().toLower();
     if (!baseUrl_.isValid()
         || baseUrl_.host().isEmpty()
         || (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))) {
-        emit healthCheckFailed(
-            tr("The Core API URL must be a valid HTTP or HTTPS URL."));
+        emit requestFailed(endpoint,
+                           tr("The Core API URL must be a valid HTTP or HTTPS URL."));
         return;
     }
 
-    QNetworkRequest request(endpointUrl(baseUrl_, QStringLiteral("health")));
-    request.setHeader(QNetworkRequest::UserAgentHeader,
-                      QStringLiteral("RomyManager"));
+    QNetworkRequest request(endpointUrl(baseUrl_, endpoint));
+    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("RomyManager"));
     request.setRawHeader(QByteArrayLiteral("Accept"), QByteArrayLiteral("application/json"));
 
     QNetworkReply *reply = network_.get(request);
@@ -71,12 +70,12 @@ void CoreApiClient::checkHealth()
     });
     timeout->start(10000);
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply, timeout]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, timeout, endpoint]() {
         timeout->stop();
         const QByteArray payload = reply->readAll();
 
         if (reply->property("romyRequestTimedOut").toBool()) {
-            emit healthCheckFailed(tr("The Core health check timed out."));
+            emit requestFailed(endpoint, tr("The request timed out."));
             reply->deleteLater();
             return;
         }
@@ -98,10 +97,10 @@ void CoreApiClient::checkHealth()
             const int statusCode = reply->attribute(
                 QNetworkRequest::HttpStatusCodeAttribute).toInt();
             if (statusCode > 0) {
-                emit healthCheckFailed(
-                    tr("Core returned HTTP %1: %2").arg(statusCode).arg(detail));
+                emit requestFailed(
+                    endpoint, tr("Core returned HTTP %1: %2").arg(statusCode).arg(detail));
             } else {
-                emit healthCheckFailed(detail);
+                emit requestFailed(endpoint, detail);
             }
 
             reply->deleteLater();
@@ -109,22 +108,21 @@ void CoreApiClient::checkHealth()
         }
 
         if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-            emit healthCheckFailed(tr("Core returned an invalid health response."));
+            emit requestFailed(endpoint, tr("Core returned an invalid JSON response."));
             reply->deleteLater();
             return;
         }
 
         const QJsonObject response = document.object();
-        if (!response.value(QStringLiteral("ok")).toBool()
-            || response.value(QStringLiteral("service")).toString()
-                != QStringLiteral("romy-core")) {
-            emit healthCheckFailed(
-                tr("The endpoint responded, but it is not a healthy Romy Core service."));
+        if (!response.value(QStringLiteral("ok")).toBool()) {
+            const QString detail = response.value(QStringLiteral("error")).toString(
+                tr("Core reported that the request was not successful."));
+            emit requestFailed(endpoint, detail);
             reply->deleteLater();
             return;
         }
 
-        emit healthCheckSucceeded(response);
+        emit requestSucceeded(endpoint, response);
         reply->deleteLater();
     });
 }

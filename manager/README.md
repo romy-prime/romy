@@ -16,6 +16,7 @@ The initial application foundation provides:
 - A configurable Core API base URL, persisted with Qt application settings.
 - A read-only connection check using `GET /api/v1/health`.
 - Display of the Core service identity, API version and health-check time.
+- A read-only Overview populated from Core hardware, backend, runtime and recent-job endpoints.
 - A small unit test for versioned API URL construction.
 
 Administrative pages and write operations are not implemented yet. They will

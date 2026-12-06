@@ -20,6 +20,10 @@ private:
     void loadSettings();
     void saveSettings();
     void checkCoreConnection();
+    void refreshOverview();
+
+    void handleApiResponse(const QString &endpoint, const QJsonObject &response);
+    void handleApiFailure(const QString &endpoint, const QString &message);
     void showHealth(const QJsonObject &response);
     void showConnectionFailure(const QString &message);
 
@@ -31,4 +35,8 @@ private:
     QLabel *serviceLabel_ = nullptr;
     QLabel *apiVersionLabel_ = nullptr;
     QLabel *checkedAtLabel_ = nullptr;
+    QLabel *hardwareSummaryLabel_ = nullptr;
+    QLabel *backendsSummaryLabel_ = nullptr;
+    QLabel *runtimeSummaryLabel_ = nullptr;
+    QLabel *jobsSummaryLabel_ = nullptr;
 };

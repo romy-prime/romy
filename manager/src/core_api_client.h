@@ -14,13 +14,13 @@ public:
 
     void setBaseUrl(const QUrl &url);
     QUrl baseUrl() const;
-    void checkHealth();
+    void getJson(const QString &endpoint);
 
     static QUrl endpointUrl(const QUrl &baseUrl, const QString &endpoint);
 
 signals:
-    void healthCheckSucceeded(const QJsonObject &response);
-    void healthCheckFailed(const QString &message);
+    void requestSucceeded(const QString &endpoint, const QJsonObject &response);
+    void requestFailed(const QString &endpoint, const QString &message);
 
 private:
     QNetworkAccessManager network_;
