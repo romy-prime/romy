@@ -56,10 +56,13 @@ The default API base URL is
 `http://127.0.0.1:8092/api/v1`. Manager uses the versioned API contract in
 `api/openapi.yaml` and treats Core responses as authoritative.
 
-The first implementation slice performs only the read-only
-`GET /api/v1/health` request. It verifies the returned service identity and
-displays the API version and health-check time. It does not attempt to start,
-repair or reconfigure Core when the service is unavailable.
+The initial implementation performs read-only requests to
+`GET /api/v1/health`, `GET /api/v1/system/hardware`,
+`GET /api/v1/backends`, `GET /api/v1/runtime` and `GET /api/v1/jobs`.
+It verifies the returned Core service identity and displays the API version,
+health-check time, hardware summary, backend counts, runtime registration
+counts and recent-job counts. It does not attempt to start, repair or
+reconfigure Core when the service is unavailable.
 
 Future screens are to be added against the real API operations:
 
@@ -74,7 +77,9 @@ Future screens are to be added against the real API operations:
   operations become available.
 
 The list describes the intended Manager surface, not a claim that every
-operation is currently implemented. The existing Core API and service
+operation is currently implemented. The API coverage and confirmed missing
+Core capabilities are recorded in
+[`manager-api-map.md`](manager-api-map.md). The existing Core API and service
 capabilities must be checked before each screen is built.
 
 ## Development sequence

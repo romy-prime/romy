@@ -19,10 +19,17 @@ The initial application foundation provides:
 - A read-only Overview populated from Core hardware, backend, runtime and recent-job endpoints.
 - A small unit test for versioned API URL construction.
 
-Administrative pages and write operations are not implemented yet. They will
-be added against existing Core API operations. Where a required user workflow
+The current Overview uses read-only Core requests for hardware inventory,
+backend registrations, runtime status and recent jobs. Administrative
+configuration pages, model lifecycle controls, subsystem tests, structured
+logs and backup/restore workflows are not implemented yet. They will be
+added against existing Core API operations. Where a required user workflow
 has no corresponding Core operation, the API and Go service will be extended
 before the Manager UI exposes it.
+
+See [`docs/manager-architecture.md`](../docs/manager-architecture.md) for
+the product boundary and [`docs/manager-api-map.md`](../docs/manager-api-map.md)
+for the inspected API surface and confirmed Core gaps.
 
 The default API base URL is:
 
