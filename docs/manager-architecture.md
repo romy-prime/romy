@@ -66,17 +66,26 @@ reported by Core; Manager does not offer adapters that are not installed.
 Core remains responsible for validation and refuses unsafe changes, including
 removing assigned/running backends or changing a running managed runtime.
 
-The Storage page edits the named application locations through Core, displays
+The Models page displays installed inventory by backend endpoint and the
+unified model catalogue. It can search the existing Ollama Library catalogue,
+then submit a model identifier to an enabled backend only after explicit user
+approval. Removal also requires explicit approval; Core enforces assignment,
+active-job and shared-store protections. Persistent model-install jobs are
+shown with progress/history, and active downloads can be cancelled through
+Core. The client does not write model files or manage provider-native layout.
+
+The Storage page edits named application locations through Core, displays
 Core-owned mount/filesystem/capacity/write-access diagnostics, and configures
-the top-level model-storage root. Provider-specific paths are displayed from
-Core's store registrations and provider-path suggestions. Model directory
-preparation is a separate approved operation. Saving paths never moves files.
-The independent Knowledge Library page documents its separate ownership and
-does not write the deprecated Core migration field.
+the single top-level model-storage root. Provider-native directories are
+organized beneath that root. Provider-store discovery reports physical-store
+identity and shared consumers. Directory preparation is a separate approved
+operation. Saving paths never moves files. The independent Knowledge Library
+page documents its separate ownership and does not write the deprecated Core
+migration field.
 
 Remaining screens are to be added against real API operations:
 
-- Model catalogue, installation, removal and capability assignments.
+- Capability model assignments.
 - Runtime registrations, lifecycle and service status.
 - Python runtime/virtual-environment root configuration when its Core-owned
   manager exists.
@@ -97,15 +106,17 @@ capabilities must be checked before each screen is built.
 1. Establish the native Qt application shell and a tested connection to the
    existing Core health endpoint.
 2. Map current OpenAPI operations to Manager views and identify actual gaps.
-3. Add model inventory/lifecycle, assignments and runtime administration using
-   the current Core operations.
-4. Add management actions only where Core already owns the operation and its
+3. Add model inventory, unified catalogue, approved install/removal and job
+   progress using the current Core operations.
+4. Add capability assignments and runtime administration using the current
+   Core operations.
+5. Add management actions only where Core already owns the operation and its
    safety/approval rules.
-5. Add repeatable subsystem tests and structured logs through Core-owned
+6. Add repeatable subsystem tests and structured logs through Core-owned
    diagnostics and job/event interfaces.
-6. Extend the Go Core API when a required operation or safe diagnostic surface
+7. Extend the Go Core API when a required operation or safe diagnostic surface
    is missing; update the OpenAPI contract and Go tests alongside it.
-7. Add backup, export, import and restore-test workflows only after their Core
+8. Add backup, export, import and restore-test workflows only after their Core
    operations and verification semantics exist.
-8. Keep Romy Studio focused on creative workflows and the capabilities Core
+9. Keep Romy Studio focused on creative workflows and the capabilities Core
    makes available.
