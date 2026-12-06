@@ -29,6 +29,7 @@ Status date: 2026-12-06
 - The Backends page uses the existing Core API to list, add, edit, remove and probe registered endpoints. Provider choices are driven by the adapters Core reports as available.
 - The Storage page edits named application paths and shows Core-owned mount, filesystem, capacity, available-space and write-access diagnostics.
 - The Model storage page retains one configurable top-level model root and displays provider-store registrations/suggestions and physical-store discovery beneath that root. Directory preparation requires explicit confirmation.
+- The Assignments page lists Core capabilities and current assignments, selects installed models from enabled backends, and assigns or clears models through the existing Core validation API.
 - The Models page displays installed inventory by backend and the unified provider-neutral catalogue, searches the existing Ollama Library endpoint, and submits explicitly approved installs/removals through Core.
 - Model installation jobs show persisted status, progress, transfer amounts and messages; active pulls can be cancelled through Core. Shared-store coordination and assigned-model protection remain Core-owned.
 - The independent Knowledge Library page documents the separate storage/API owner; it does not write the deprecated Core migration path. Python runtime-root configuration remains unavailable until Runtime Manager exposes that setting.

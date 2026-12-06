@@ -85,7 +85,6 @@ migration field.
 
 Remaining screens are to be added against real API operations:
 
-- Capability model assignments.
 - Runtime registrations, lifecycle and service status.
 - Python runtime/virtual-environment root configuration when its Core-owned
   manager exists.
