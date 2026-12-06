@@ -822,6 +822,16 @@ void MainWindow::saveModelStorageSettings()
 
 void MainWindow::prepareModelStorage()
 {
+    const QString configuredRoot = modelStorageSettings_.value(QStringLiteral("root"))
+                                       .toObject().value(QStringLiteral("path")).toString();
+    if (modelStorageRootEdit_->text().trimmed() != configuredRoot) {
+        QMessageBox::information(
+            this, tr("Save model root first"),
+            tr("The model-root field has unsaved changes. Save the model root and "
+               "review its diagnostics before preparing directories."));
+        return;
+    }
+
     const auto answer = QMessageBox::warning(
         this, tr("Prepare model directories"),
         tr("Romy Core will create the configured model root and enabled writable "
