@@ -27,12 +27,15 @@ Status date: 2026-12-06
 - The client persists its API base URL, verifies the `romy-core` service identity and displays API version and check time.
 - The Overview fetches hardware inventory, backend registrations, runtime status and recent jobs.
 - The Backends page uses the existing Core API to list, add, edit, remove and probe registered endpoints. Provider choices are driven by the adapters Core reports as available.
-- The Storage page edits named application paths and shows Core-owned mount, filesystem, available-space and write-access diagnostics.
-- The Model storage page edits the top-level model root, displays provider store registrations/suggestions and discovery, and exposes directory preparation only behind explicit confirmation.
+- The Storage page edits named application paths and shows Core-owned mount, filesystem, capacity, available-space and write-access diagnostics.
+- The Model storage page retains one configurable top-level model root and displays provider-store registrations/suggestions and physical-store discovery beneath that root. Directory preparation requires explicit confirmation.
+- The Models page displays installed inventory by backend and the unified provider-neutral catalogue, searches the existing Ollama Library endpoint, and submits explicitly approved installs/removals through Core.
+- Model installation jobs show persisted status, progress, transfer amounts and messages; active pulls can be cancelled through Core. Shared-store coordination and assigned-model protection remain Core-owned.
 - The independent Knowledge Library page documents the separate storage/API owner; it does not write the deprecated Core migration path. Python runtime-root configuration remains unavailable until Runtime Manager exposes that setting.
-- Extended the API client to issue JSON GET/POST/PUT/DELETE requests and expanded unit coverage for endpoint URL normalization. The unit-test target remains optional.
-- No Go Core endpoint changes were needed for this increment; the Manager uses operations already present in the versioned API.
-- The first Manager foundation was built and tested on the ZN2 Gentoo host. This next administration-screen increment still requires a fresh target build and interaction check.
+- Extended the API client for encoded query parameters and added a query-encoding unit test. The unit-test target remains optional.
+- No Go Core endpoint changes were needed; Manager uses operations already present in the versioned API.
+- The initial Manager foundation and first administration screens were built and tested on ZN2 Gentoo. The Models screen still requires a fresh build and interaction check on ZN2 Gentoo.
+- GitHub Actions Qt 6 workflow passed configure, build and CTest on Ubuntu 24.04 at Manager commit `3b69ca4`.
 
 ## Automated validation completed
 
