@@ -127,6 +127,10 @@ void CoreApiClient::sendJsonRequest(const QByteArray &method, const QString &end
         timeoutMs = 20000;
     } else if (endpoint == QStringLiteral("models/catalog")) {
         timeoutMs = 45000;
+    } else if (endpoint == QStringLiteral("models")) {
+        timeoutMs = 60000;
+    } else if (endpoint == QStringLiteral("catalog/ollama/search")) {
+        timeoutMs = 20000;
     } else if (endpoint == QStringLiteral("router/plan")) {
         timeoutMs = 105000;
     }
