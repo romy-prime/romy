@@ -367,11 +367,12 @@ QWidget *MainWindow::buildStorageLocationsPage()
     storageDiagnosticsTable_ = new QTableWidget(diagnosticsGroup);
     configureTable(storageDiagnosticsTable_, {
         tr("Location"), tr("Path"), tr("Enabled"), tr("Exists"),
-        tr("Writable"), tr("Mount"), tr("Filesystem"), tr("Available"), tr("Warning")
+        tr("Writable"), tr("Mount"), tr("Filesystem"), tr("Capacity"),
+        tr("Available"), tr("Warning")
     });
     storageDiagnosticsTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     storageDiagnosticsTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    storageDiagnosticsTable_->horizontalHeader()->setSectionResizeMode(8, QHeaderView::Stretch);
+    storageDiagnosticsTable_->horizontalHeader()->setSectionResizeMode(9, QHeaderView::Stretch);
     diagnosticsLayout->addWidget(storageDiagnosticsTable_);
 
     layout->addWidget(locationsGroup);
@@ -1074,7 +1075,7 @@ void MainWindow::handleApiFailure(const QString &endpoint, const QString &messag
     } else if (endpoint == QStringLiteral("settings/storage/diagnostics")) {
         storageDiagnosticsTable_->setRowCount(1);
         storageDiagnosticsTable_->setItem(0, 0, cell(tr("Diagnostics unavailable")));
-        storageDiagnosticsTable_->setItem(0, 8, cell(message));
+        storageDiagnosticsTable_->setItem(0, 9, cell(message));
     } else if (endpoint == QStringLiteral("settings/model-storage")) {
         QMessageBox::warning(this, tr("Model storage settings"), message);
     } else if (endpoint.startsWith(QStringLiteral("settings/model-storage/"))) {
@@ -1172,8 +1173,10 @@ void MainWindow::populateStorageDiagnostics(const QJsonObject &response)
         storageDiagnosticsTable_->setItem(row, 5, cell(item.value(QStringLiteral("mount_point")).toString()));
         storageDiagnosticsTable_->setItem(row, 6, cell(item.value(QStringLiteral("filesystem")).toString()));
         storageDiagnosticsTable_->setItem(row, 7, cell(
+            formatBytes(item.value(QStringLiteral("total_bytes")).toDouble())));
+        storageDiagnosticsTable_->setItem(row, 8, cell(
             formatBytes(item.value(QStringLiteral("available_bytes")).toDouble())));
-        storageDiagnosticsTable_->setItem(row, 8, cell(item.value(QStringLiteral("warning")).toString()));
+        storageDiagnosticsTable_->setItem(row, 9, cell(item.value(QStringLiteral("warning")).toString()));
     }
 }
 
