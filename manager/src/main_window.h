@@ -14,6 +14,7 @@ class QPlainTextEdit;
 class QPushButton;
 class QTabWidget;
 class QTableWidget;
+class QTimer;
 
 class MainWindow final : public QMainWindow
 {
@@ -26,6 +27,7 @@ private:
     void buildUi();
     QWidget *buildOverviewPage();
     QWidget *buildBackendsPage();
+    QWidget *buildModelsPage();
     QWidget *buildStoragePage();
     QWidget *buildStorageLocationsPage();
     QWidget *buildModelStoragePage();
@@ -36,6 +38,20 @@ private:
     void checkCoreConnection();
     void refreshOverview();
     void refreshStorage();
+    void refreshModels();
+    void refreshInstalledModels();
+    void refreshUnifiedModelCatalogue();
+    void refreshModelJobs();
+    void searchLibraryModels();
+    void populateModelTargetBackends();
+    void populateInstalledModels();
+    void populateUnifiedModelCatalogue();
+    void populateLibraryResults();
+    void populateModelJobs();
+    void installSelectedModel();
+    void deleteSelectedModel();
+    void cancelSelectedModelJob();
+    QString selectedModelJobId() const;
 
     void refreshBackendTable();
     QString selectedBackendId() const;
@@ -77,6 +93,20 @@ private:
     QPushButton *probeBackendButton_ = nullptr;
     QJsonArray backends_;
     QJsonArray providers_;
+
+    QTableWidget *installedModelsTable_ = nullptr;
+    QTableWidget *unifiedCatalogueTable_ = nullptr;
+    QTableWidget *libraryResultsTable_ = nullptr;
+    QTableWidget *modelJobsTable_ = nullptr;
+    QComboBox *modelTargetBackendCombo_ = nullptr;
+    QLineEdit *librarySearchEdit_ = nullptr;
+    QLineEdit *modelNameEdit_ = nullptr;
+    QPushButton *deleteSelectedModelButton_ = nullptr;
+    QPushButton *cancelModelJobButton_ = nullptr;
+    QJsonArray installedModelBackends_;
+    QJsonArray libraryResults_;
+    QJsonObject unifiedModelCatalogue_;
+    QTimer *modelJobsTimer_ = nullptr;
 
     QLineEdit *fastWorkspacePathEdit_ = nullptr;
     QLineEdit *renderStagingPathEdit_ = nullptr;
