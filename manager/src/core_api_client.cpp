@@ -82,16 +82,26 @@ void CoreApiClient::sendJsonRequest(const QByteArray &method, const QString &end
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("RomyManager"));
     request.setRawHeader(QByteArrayLiteral("Accept"), QByteArrayLiteral("application/json"));
 
+    const QByteArray payload = body.isEmpty()
+        ? QByteArray()
+        : QJsonDocument(body).toJson(QJsonDocument::Compact);
+
     QNetworkReply *reply = nullptr;
     if (method == QByteArrayLiteral("GET")) {
         reply = network_.get(request);
-    } else {
+    } else if (method == QByteArrayLiteral("POST")) {
         request.setHeader(QNetworkRequest::ContentTypeHeader,
                           QStringLiteral("application/json"));
-        const QByteArray payload = body.isEmpty()
-            ? QByteArray()
-            : QJsonDocument(body).toJson(QJsonDocument::Compact);
-        reply = network_.sendCustomRequest(request, method, payload);
+        reply = network_.post(request, payload);
+    } else if (method == QByteArrayLiteral("PUT")) {
+        request.setHeader(QNetworkRequest::ContentTypeHeader,
+                          QStringLiteral("application/json"));
+        reply = network_.put(request, payload);
+    } else if (method == QByteArrayLiteral("DELETE")) {
+        reply = network_.deleteResource(request);
+    } else {
+        emit requestFailed(endpoint, tr("Unsupported Core API request method."));
+        return;
     }
 
     auto *timeout = new QTimer(reply);
