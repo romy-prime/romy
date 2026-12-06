@@ -825,8 +825,11 @@ void MainWindow::populateUnifiedModelCatalogue()
             const int row = unifiedCatalogueTable_->rowCount();
             unifiedCatalogueTable_->insertRow(row);
             unifiedCatalogueTable_->setItem(row, 0, cell(entry.value(QStringLiteral("name")).toString()));
-            unifiedCatalogueTable_->setItem(row, 1, cell(
-                artifact.value(QStringLiteral("providers")).toArray().join(QStringLiteral(", "))));
+            QStringList providers;
+            for (const QJsonValue &providerValue : artifact.value(QStringLiteral("providers")).toArray()) {
+                providers.append(providerValue.toString());
+            }
+            unifiedCatalogueTable_->setItem(row, 1, cell(providers.join(QStringLiteral(", "))));
             unifiedCatalogueTable_->setItem(row, 2, cell(entry.value(QStringLiteral("family")).toString()));
             unifiedCatalogueTable_->setItem(row, 3, cell(artifact.value(QStringLiteral("parameter_size")).toString()));
             unifiedCatalogueTable_->setItem(row, 4, cell(artifact.value(QStringLiteral("quantization")).toString()));
