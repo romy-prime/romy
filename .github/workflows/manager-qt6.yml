@@ -1,0 +1,52 @@
+name: Romy Manager Qt 6
+
+on:
+  push:
+    branches:
+      - main
+      - feature/romy-manager-qt6-foundation
+    paths:
+      - "manager/**"
+      - ".github/workflows/manager-qt6.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "manager/**"
+      - ".github/workflows/manager-qt6.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manager-qt6-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build and test (Ubuntu 24.04, Qt 6)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Qt 6 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential \
+            cmake \
+            ninja-build \
+            qt6-base-dev
+
+      - name: Configure
+        run: |
+          cmake -S manager -B build/manager -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DROMY_MANAGER_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build/manager --parallel
+
+      - name: Run tests
+        run: ctest --test-dir build/manager --output-on-failure
