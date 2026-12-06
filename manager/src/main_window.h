@@ -101,6 +101,7 @@ private:
     QComboBox *modelTargetBackendCombo_ = nullptr;
     QLineEdit *librarySearchEdit_ = nullptr;
     QLineEdit *modelNameEdit_ = nullptr;
+    QPushButton *installModelButton_ = nullptr;
     QPushButton *deleteSelectedModelButton_ = nullptr;
     QPushButton *cancelModelJobButton_ = nullptr;
     QJsonArray installedModelBackends_;
