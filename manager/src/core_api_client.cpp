@@ -122,8 +122,16 @@ void CoreApiClient::sendJsonRequest(const QByteArray &method, const QString &end
         reply->abort();
     });
     int timeoutMs = 10000;
-    if (endpoint.endsWith(QStringLiteral("/probe"))
-        || endpoint.endsWith(QStringLiteral("/models"))) {
+    if (endpoint.endsWith(QStringLiteral("/models/delete"))) {
+        // Core verifies runtime residency, coordinates the shared-store lock,
+        // deletes through the provider, and verifies every configured consumer.
+        timeoutMs = 240000;
+    } else if (endpoint.endsWith(QStringLiteral("/models/install"))) {
+        // Core verifies the model is absent from every consumer before creating
+        // the asynchronous pull job.
+        timeoutMs = 35000;
+    } else if (endpoint.endsWith(QStringLiteral("/probe"))
+               || endpoint.endsWith(QStringLiteral("/models"))) {
         timeoutMs = 20000;
     } else if (endpoint == QStringLiteral("models/catalog")) {
         timeoutMs = 45000;
