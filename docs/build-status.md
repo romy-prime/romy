@@ -56,7 +56,7 @@ The OpenAPI 3.1 YAML parses successfully and includes the model-storage, provide
 
 ## Explicitly not complete
 
-- Romy Manager currently has only its initial Core-connection and health display; the administrative screens, maintenance operations, subsystem tests and diagnostics/log views are not implemented. Romy Studio's browser-based creative interface is also not implemented.
+- Romy Manager currently has its initial Core-connection screen and read-only overview of hardware, backends, runtime registrations and recent jobs. Administrative configuration, model lifecycle controls, maintenance operations, subsystem tests and diagnostics/log views are not implemented. Romy Studio's browser-based creative interface is also not implemented.
 - No general workflow engine for research/media/UE5/Godot/ComfyUI/Blender/FFmpeg jobs.
 - Execution verification is conservative and Linux/local-Ollama only. It requires visible provider process ancestry, device telemetry and an unambiguous Vulkan-to-PCI identity match. Attribution is backend-process-level rather than per-model. CPU-only verification, remote endpoints, other providers, full Vulkan PCI-bus correlation, scheduling and guided BIOS/kernel remediation remain incomplete. It has passed local automated tests but still requires validation on the target workstation.
 - The existing runtime supervisor supports explicitly managed local Ollama child processes only. v12 provisions the `romycore:romycore` identity and one Core systemd unit; reattaching to provider processes after an unclean Core crash and runtime adapters beyond Ollama remain unimplemented. The three ZN2 Ollama backends are migrated as managed registrations in that Core, not as separate systemd units.

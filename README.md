@@ -51,7 +51,7 @@ The versioned HTTP API is defined in [`api/openapi.yaml`](api/openapi.yaml). Rom
 
 ## Romy Manager
 
-The native C++/Qt 6 desktop client is a separate CMake project under [`manager/`](manager/). Its initial implementation connects to the existing Core health endpoint; see [`manager/README.md`](manager/README.md) and [`docs/manager-architecture.md`](docs/manager-architecture.md). It does not replace or launch the Go Core.
+The native C++/Qt 6 desktop client is a separate CMake project under [`manager/`](manager/). Its initial implementation connects to the existing Core API and displays a read-only overview of hardware, backends, runtime registrations and recent jobs; see [`manager/README.md`](manager/README.md) and [`docs/manager-architecture.md`](docs/manager-architecture.md). It does not replace or launch the Go Core.
 
 ## Build
 
