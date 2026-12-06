@@ -1014,6 +1014,7 @@ void MainWindow::handleApiResponse(const QString &endpoint,
         const QString message = response.value(QStringLiteral("message")).toString();
         if (!message.isEmpty()) {
             statusBar()->showMessage(message, 7000);
+            apiClient_.getJson(QStringLiteral("settings/model-storage"));
             refreshModelStorageDiagnostics();
         }
         return;
@@ -1157,7 +1158,10 @@ void MainWindow::populateStorageDiagnostics(const QJsonObject &response)
     storageDiagnosticsTable_->setRowCount(checked.size());
     for (int row = 0; row < checked.size(); ++row) {
         const QJsonObject item = checked.at(row).toObject();
-        storageDiagnosticsTable_->setItem(row, 0, cell(item.value(QStringLiteral("label")).toString()));
+        const QString locationLabel = row == 1
+            ? tr("Legacy Knowledge Base (migration only)")
+            : item.value(QStringLiteral("label")).toString();
+        storageDiagnosticsTable_->setItem(row, 0, cell(locationLabel));
         storageDiagnosticsTable_->setItem(row, 1, cell(item.value(QStringLiteral("path")).toString()));
         storageDiagnosticsTable_->setItem(row, 2, cell(
             item.value(QStringLiteral("enabled")).toBool() ? tr("Yes") : tr("No")));
