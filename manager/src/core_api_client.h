@@ -4,6 +4,7 @@
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QUrl>
+#include <QUrlQuery>
 
 class CoreApiClient final : public QObject
 {
@@ -16,11 +17,14 @@ public:
     QUrl baseUrl() const;
 
     void getJson(const QString &endpoint);
+    void getJson(const QString &endpoint, const QUrlQuery &query);
     void postJson(const QString &endpoint, const QJsonObject &body);
     void putJson(const QString &endpoint, const QJsonObject &body);
     void deleteJson(const QString &endpoint);
 
     static QUrl endpointUrl(const QUrl &baseUrl, const QString &endpoint);
+    static QUrl endpointUrl(const QUrl &baseUrl, const QString &endpoint,
+                            const QUrlQuery &query);
 
 signals:
     void requestSucceeded(const QString &endpoint, const QJsonObject &response);
@@ -28,7 +32,8 @@ signals:
 
 private:
     void sendJsonRequest(const QByteArray &method, const QString &endpoint,
-                         const QJsonObject &body = {});
+                         const QJsonObject &body = {},
+                         const QUrlQuery &query = {});
 
     QNetworkAccessManager network_;
     QUrl baseUrl_;
