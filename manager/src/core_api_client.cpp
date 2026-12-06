@@ -110,7 +110,16 @@ void CoreApiClient::sendJsonRequest(const QByteArray &method, const QString &end
         reply->setProperty("romyRequestTimedOut", true);
         reply->abort();
     });
-    timeout->start(10000);
+    int timeoutMs = 10000;
+    if (endpoint.endsWith(QStringLiteral("/probe"))
+        || endpoint.endsWith(QStringLiteral("/models"))) {
+        timeoutMs = 20000;
+    } else if (endpoint == QStringLiteral("models/catalog")) {
+        timeoutMs = 45000;
+    } else if (endpoint == QStringLiteral("router/plan")) {
+        timeoutMs = 105000;
+    }
+    timeout->start(timeoutMs);
 
     connect(reply, &QNetworkReply::finished, this, [this, reply, timeout, endpoint]() {
         timeout->stop();
