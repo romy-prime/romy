@@ -24,6 +24,12 @@ QUrl CoreApiClient::baseUrl() const
 
 QUrl CoreApiClient::endpointUrl(const QUrl &baseUrl, const QString &endpoint)
 {
+    return endpointUrl(baseUrl, endpoint, QUrlQuery{});
+}
+
+QUrl CoreApiClient::endpointUrl(const QUrl &baseUrl, const QString &endpoint,
+                                const QUrlQuery &query)
+{
     QUrl result = baseUrl;
 
     QString basePath = result.path();
@@ -41,7 +47,7 @@ QUrl CoreApiClient::endpointUrl(const QUrl &baseUrl, const QString &endpoint)
     }
 
     result.setPath(basePath + endpointPath);
-    result.setQuery(QString());
+    result.setQuery(query);
     result.setFragment(QString());
     return result;
 }
@@ -49,6 +55,11 @@ QUrl CoreApiClient::endpointUrl(const QUrl &baseUrl, const QString &endpoint)
 void CoreApiClient::getJson(const QString &endpoint)
 {
     sendJsonRequest(QByteArrayLiteral("GET"), endpoint);
+}
+
+void CoreApiClient::getJson(const QString &endpoint, const QUrlQuery &query)
+{
+    sendJsonRequest(QByteArrayLiteral("GET"), endpoint, {}, query);
 }
 
 void CoreApiClient::postJson(const QString &endpoint, const QJsonObject &body)
@@ -67,7 +78,7 @@ void CoreApiClient::deleteJson(const QString &endpoint)
 }
 
 void CoreApiClient::sendJsonRequest(const QByteArray &method, const QString &endpoint,
-                                    const QJsonObject &body)
+                                    const QJsonObject &body, const QUrlQuery &query)
 {
     const QString scheme = baseUrl_.scheme().toLower();
     if (!baseUrl_.isValid()
@@ -78,7 +89,7 @@ void CoreApiClient::sendJsonRequest(const QByteArray &method, const QString &end
         return;
     }
 
-    QNetworkRequest request(endpointUrl(baseUrl_, endpoint));
+    QNetworkRequest request(endpointUrl(baseUrl_, endpoint, query));
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("RomyManager"));
     request.setRawHeader(QByteArrayLiteral("Accept"), QByteArrayLiteral("application/json"));
 
