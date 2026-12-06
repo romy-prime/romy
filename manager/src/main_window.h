@@ -105,6 +105,7 @@ private:
     QPushButton *cancelModelJobButton_ = nullptr;
     QJsonArray installedModelBackends_;
     QJsonArray libraryResults_;
+    QJsonArray modelJobs_;
     QJsonObject unifiedModelCatalogue_;
     QTimer *modelJobsTimer_ = nullptr;
 
