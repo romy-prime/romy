@@ -19,9 +19,14 @@ provider processes independently.
   staging, Projects, document intake and optional asset archive. It saves
   paths through Core and displays Core-owned mount, filesystem, capacity and
   write-access diagnostics.
-- A Model storage page for the configurable top-level model root, provider
-  store paths suggested or registered by Core, store discovery and diagnostics.
-  Directory preparation is a separate action with an explicit confirmation.
+- A Models page with installed inventory by backend, a unified provider-neutral
+  catalogue, Ollama Library search, explicitly approved model installation and
+  removal, and persisted download-job progress/history with active-pull
+  cancellation. All model lifecycle actions go through Core.
+- A Model storage page for the single configurable top-level model root,
+  provider-native directories organized beneath that root, provider-store
+  discovery and diagnostics. Directory preparation is a separate action with
+  explicit confirmation.
 - A separate Knowledge Library information page that explains its storage
   ownership boundary. It does not write the deprecated Core migration field.
 
@@ -31,8 +36,7 @@ user. Provider-native model layouts remain owned by their Core adapters.
 
 The independent Knowledge Library data root and Python runtime/virtual-
 environment root still need their owning services and Core/API contracts before
-Manager can configure them. They are deliberately not represented by fake
-client-side settings or conflated with the model root.
+Manager can configure them. They remain separate from the model-storage root.
 
 See [the Manager architecture](../docs/manager-architecture.md) for the
 product boundary and [the API map](../docs/manager-api-map.md) for the
