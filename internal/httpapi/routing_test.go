@@ -13,6 +13,7 @@ import (
 
 	"romy/internal/app"
 	"romy/internal/config"
+	"romy/internal/connectors"
 	"romy/internal/providers"
 )
 
@@ -197,4 +198,103 @@ func TestConnectorInstanceAPISeparatesDeclarationFromObservation(t *testing.T) {
 		}
 	}
 	if !foundUnsupportedInstall { t.Fatalf("expected declared unsupported / observed unknown model install capability: %#v", capabilityResponse.Capabilities) }
+}
+
+
+func TestConnectorGenerateAPIUsesNativeOllamaAndLlamaCPPAdapters(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	nativeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if body["stream"] != false || body["model"] == nil || body["prompt"] == nil {
+			http.Error(w, "invalid common generation translation", http.StatusBadRequest)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/generate":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"response": "ollama result", "done": true, "prompt_eval_count": 2, "eval_count": 3,
+			})
+		case "/v1/completions":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{"text": "llama.cpp result", "finish_reason": "stop"}},
+				"usage": map[string]any{"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer nativeServer.Close()
+
+	root := t.TempDir()
+	configPath := filepath.Join(root, "config.json")
+	store, err := config.NewStore(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(c *config.Config) error {
+		c.Backends = []config.Backend{
+			{ID: "ollama-managed", Name: "Ollama", Provider: "ollama", BaseURL: nativeServer.URL, Enabled: true},
+			{ID: "llama-managed", Name: "llama.cpp", Provider: "llama.cpp", BaseURL: nativeServer.URL, Enabled: true},
+		}
+		c.Runtime.Providers = []config.ProviderRuntime{
+			{BackendID: "ollama-managed", Management: "managed", Executable: "/usr/bin/ollama"},
+			{BackendID: "llama-managed", Management: "managed", Executable: "/usr/bin/llama-server"},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	service, err := app.NewServiceWithProviders(configPath, filepath.Join(root, "jobs.json"), providers.OllamaAdapter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close(context.Background()) })
+	handler := New(service, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	request := map[string]any{
+		"model": "served-model", "prompt": "hello",
+		"temperature": 0.2, "top_p": 0.9, "max_tokens": 48, "stop": []string{"END"},
+	}
+	for _, test := range []struct {
+		id       string
+		wantText string
+	}{
+		{id: "ollama-managed", wantText: "ollama result"},
+		{id: "llama-managed", wantText: "llama.cpp result"},
+	} {
+		response := requestJSON(t, handler, http.MethodPost, "/api/v1/connectors/"+test.id+"/inference/generate", request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s generation status = %d, body=%s", test.id, response.Code, response.Body.String())
+		}
+		var result struct {
+			OK     bool                       `json:"ok"`
+			Result connectors.GenerateResponse `json:"result"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if !result.OK || result.Result.Text != test.wantText || !result.Result.Done {
+			t.Fatalf("%s normalized result = %#v", test.id, result)
+		}
+	}
+
+	invalid := requestJSON(t, handler, http.MethodPost, "/api/v1/connectors/ollama-managed/inference/generate", map[string]any{"model": "demo"})
+	if invalid.Code != http.StatusBadRequest {
+		t.Fatalf("invalid generation request status = %d, body=%s", invalid.Code, invalid.Body.String())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(paths) != 2 || paths[0] != "/api/generate" || paths[1] != "/v1/completions" {
+		t.Fatalf("native endpoint calls = %#v", paths)
+	}
 }
