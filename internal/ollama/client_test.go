@@ -86,6 +86,21 @@ func TestValidateModelName(t *testing.T) {
 	}
 }
 
+func TestNormalizeModelNameAddsDefaultLatestTag(t *testing.T) {
+	cases := map[string]string{
+		"dolphin-mixtral":          "dolphin-mixtral:latest",
+		"namespace/model":          "namespace/model:latest",
+		"dolphin-mixtral:latest":   "dolphin-mixtral:latest",
+		"namespace/model:q4_k_m":   "namespace/model:q4_k_m",
+		"model:latest/variant":     "model:latest/variant:latest",
+	}
+	for input, expected := range cases {
+		if got := NormalizeModelName(input); got != expected {
+			t.Errorf("NormalizeModelName(%q) = %q, want %q", input, got, expected)
+		}
+	}
+}
+
 func TestGenerateJSONUsesConstrainedNonStreamingRequest(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/generate" {
