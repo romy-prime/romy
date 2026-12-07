@@ -257,71 +257,6 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ConnectorTypeProfile' }
         '404': { $ref: '#/components/responses/Error' }
-  /connectors:
-    get:
-      operationId: listConnectorInstances
-      summary: List configured connector instances
-      description: >-
-        Returns configured instances and their lifecycle ownership separately
-        from API connectivity and capability verification. Listing instances
-        does not imply that Romy has probed them.
-      responses:
-        '200':
-          description: Configured connector instances
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [ok, connectors]
-                properties:
-                  ok: { type: boolean, const: true }
-                  connectors:
-                    type: array
-                    items: { $ref: '#/components/schemas/ConnectorInstanceSummary' }
-  /connectors/{id}:
-    parameters:
-      - name: id
-        in: path
-        required: true
-        schema: { type: string }
-    get:
-      operationId: getConnectorInstance
-      summary: Get a configured connector instance
-      responses:
-        '200':
-          description: Connector instance configuration and latest observations
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/ConnectorInstanceSummary' }
-        '404': { $ref: '#/components/responses/Error' }
-  /connectors/{id}/capabilities:
-    parameters:
-      - name: id
-        in: path
-        required: true
-        schema: { type: string }
-    get:
-      operationId: getConnectorCapabilities
-      summary: Get declared and observed capabilities for a connector instance
-      description: >-
-        Declared support is returned separately from detected and verified
-        instance state. Unknown or unverified capabilities must not be
-        represented as currently available.
-      responses:
-        '200':
-          description: Capability declarations and latest runtime observations
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [ok, connector_id, capabilities]
-                properties:
-                  ok: { type: boolean, const: true }
-                  connector_id: { type: string }
-                  capabilities:
-                    type: array
-                    items: { $ref: '#/components/schemas/ConnectorCapability' }
-        '404': { $ref: '#/components/responses/Error' }
   /providers:
     get:
       operationId: listRegisteredProviders
@@ -684,30 +619,6 @@ components:
         limitations:
           type: array
           items: { type: string }
-    ConnectorInstanceSummary:
-      type: object
-      required: [id, type_id, name, enabled, ownership, connectivity]
-      properties:
-        id: { type: string }
-        type_id: { type: string }
-        name: { type: string }
-        enabled: { type: boolean }
-        base_url: { type: string, format: uri }
-        ownership: { type: string, enum: [managed, external] }
-        connectivity: { type: string, enum: [unknown, reachable, unreachable] }
-        version: { type: string }
-        last_checked_at: { type: string, format: date-time }
-        detail: { type: string }
-    ConnectorCapability:
-      type: object
-      required: [operation_id, declared, observed]
-      properties:
-        operation_id: { type: string }
-        declared: { type: string, enum: [supported, unsupported, conditional] }
-        observed: { type: string, enum: [unknown, detected, verified, unavailable] }
-        checked_at: { type: string, format: date-time }
-        evidence: { type: string }
-        detail: { type: string }
     TaskRoutePlan:
       type: object
       required: [task, steps, feasible, ready_to_execute, requires_approval, confidence, dispatcher_backend_id, dispatcher_model, candidates, planned_at]
