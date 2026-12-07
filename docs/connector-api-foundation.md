@@ -155,7 +155,7 @@ Do not add llama.cpp by pretending it implements Ollama's full model lifecycle.
 
 The current branch now contains the first executable portion of this design:
 
-- `internal/connectors` provides a versioned connector definition model and an immutable, validated registry.
+- `internal/connectors` provides a versioned connector definition model and an immutable, validated registry. Connector facts live in separate embedded JSON profiles under `internal/connectors/profiles/`, with source-document references retained in each profile.
 - Built-in type profiles describe Ollama and llama.cpp native endpoint mappings, request/response translation labels, conditional support and known limitations.
 - The profiles do not claim that a service is reachable. Model-dependent image/audio/embedding support is not advertised as unconditional.
 - Core exposes `GET /api/v1/connector-types` and `GET /api/v1/connector-types/{type_id}`.
