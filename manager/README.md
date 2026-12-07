@@ -1,12 +1,13 @@
-# Romy Manager
+# RomyCore native system interface
 
-Romy Manager is the native desktop administration and maintenance client for
-Romy Core. It is a separate C++/Qt 6 application and communicates with the
-existing Go Core through its versioned HTTP API.
+This C++/Qt 6 application is the native system interface belonging to
+RomyCore, Romy's local system application and system-services manager/controller.
+It communicates with the Go Core service layer through its versioned HTTP API.
+It is not a separate product or a competing backend.
 
-Manager is a client, not another backend. It must not duplicate Core business
-logic, directly edit Core-owned configuration or model-store files, or start
-provider processes independently.
+The interface must not duplicate Core business logic, directly edit
+Core-owned configuration or model-store files, or start provider processes
+independently.
 
 ## Current implementation
 
@@ -47,8 +48,9 @@ The default API base URL is:
 
 http://127.0.0.1:8092/api/v1
 
-Manager does not start Core automatically. Core remains an independently
-managed service.
+RomyCore's native interface does not start a second Core service. The Go
+Core service remains part of RomyCore's system-services stack and is managed
+through the system service lifecycle.
 
 ## Build
 
