@@ -149,3 +149,19 @@ Do not add llama.cpp by pretending it implements Ollama's full model lifecycle.
 - Native-only features and response data remain accessible without contaminating common fields.
 - Connector health and capability observations do not imply lifecycle ownership.
 - A caller can ask Romy to perform a common operation without knowing the connector's native URL, route, payload or response format.
+
+
+## Implemented foundation slice
+
+The current branch now contains the first executable portion of this design:
+
+- `internal/connectors` provides a versioned connector definition model and an immutable, validated registry.
+- Built-in type profiles describe Ollama and llama.cpp native endpoint mappings, request/response translation labels, conditional support and known limitations.
+- The profiles do not claim that a service is reachable. Model-dependent image/audio/embedding support is not advertised as unconditional.
+- Core exposes `GET /api/v1/connector-types` and `GET /api/v1/connector-types/{type_id}`.
+- Core exposes read-only configured-instance views at `GET /api/v1/connectors` and `GET /api/v1/connectors/{id}`. These are projections of configured backend records, not a second instance database.
+- `GET /api/v1/connectors/{id}/capabilities` returns declared support separately from observed state. Until an operation is safely probed, observed state remains `unknown`.
+- Connector instance responses remove URL user information so credentials embedded in a configured URL are not returned by these endpoints.
+- The existing provider adapter and model lifecycle paths have not been replaced. The new registry currently describes connector facts; native request execution and runtime verification are the next implementation increments.
+
+The Go tests added with this slice cover definition validation, defensive copies, endpoint profile mapping, declared-versus-observed capability state and URL credential redaction. They have not yet been executed in this environment.
