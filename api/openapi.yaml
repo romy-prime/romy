@@ -239,7 +239,7 @@ paths:
       operationId: getUnifiedModelCatalogue
       responses:
         '200':
-          description: Provider-neutral inventory snapshot; exact artifacts are deduplicated by digest and format
+          description: Inventory collected only from Romy-managed provider runtimes; external services are not queried. Exact artifacts are deduplicated by digest and format.
           content:
             application/json:
               schema:
@@ -548,7 +548,7 @@ components:
       required: [backend_id, management]
       properties:
         backend_id: { type: string }
-        management: { type: string, enum: [managed, external], description: External registrations are awareness-only; Romy does not adopt, start, stop, probe, inventory, route to or otherwise manage their service. The only permitted external interaction is explicit model import into Romy's own store. }
+        management: { type: string, enum: [managed, external], description: "External registrations are awareness-only; Romy does not adopt, start, stop, probe, inventory, route to or otherwise manage their service. The only permitted external interaction is explicit model import into Romy's own store." }
         executable: { type: string, description: Required for managed runtimes; executable is launched directly without a shell }
         args: { type: array, items: { type: string } }
         environment: { type: object, additionalProperties: { type: string }, description: Managed Ollama runtimes allowlisted to provider and GPU visibility keys }

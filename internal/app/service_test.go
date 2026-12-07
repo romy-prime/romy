@@ -130,7 +130,17 @@ func setTestRuntimeManagement(t *testing.T, s *Service, backendID, management st
 	if err := s.Config.Update(func(c *config.Config) error {
 		for i := range c.Runtime.Providers {
 			if c.Runtime.Providers[i].BackendID == backendID {
-				c.Runtime.Providers[i].Management = management
+				runtime := &c.Runtime.Providers[i]
+				runtime.Management = management
+				if !strings.EqualFold(management, "managed") {
+					// An external registration carries no Romy launch configuration.
+					runtime.Executable = ""
+					runtime.Args = nil
+					runtime.Environment = nil
+					runtime.WorkingDirectory = ""
+					runtime.LogPath = ""
+					runtime.AutoStart = false
+				}
 				return nil
 			}
 		}
