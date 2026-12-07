@@ -571,9 +571,11 @@ QWidget *MainWindow::buildModelsPage()
     auto *installedPage = new QWidget(tabs);
     auto *installedLayout = new QVBoxLayout(installedPage);
     auto *installedIntro = new QLabel(
-        tr("Installed models are listed by backend endpoint. Endpoints that share a "
-           "physical provider store may show the same model; Core coordinates model "
-           "changes across those consumers."),
+        tr("Inventories are reported by each configured backend. A connector-only backend "
+           "may report the model it serves; that read-only inventory does not imply "
+           "model installation or deletion support. Endpoints that share a physical "
+           "provider store may show the same model; Core coordinates provider changes "
+           "across those consumers."),
         installedPage);
     installedIntro->setWordWrap(true);
     installedModelsTable_ = new QTableWidget(installedPage);
@@ -600,9 +602,9 @@ QWidget *MainWindow::buildModelsPage()
     auto *cataloguePage = new QWidget(tabs);
     auto *catalogueLayout = new QVBoxLayout(cataloguePage);
     auto *catalogueIntro = new QLabel(
-        tr("Unified catalogue of models currently visible through configured provider "
-           "backends. Romy only merges artifacts when the provider inventory exposes "
-           "an exact matching digest and format."),
+        tr("Unified catalogue of models visible through configured provider and connector "
+           "backends. Romy only merges artifacts when an inventory exposes an exact "
+           "matching digest and format."),
         cataloguePage);
     catalogueIntro->setWordWrap(true);
     unifiedCatalogueTable_ = new QTableWidget(cataloguePage);
@@ -715,7 +717,34 @@ QWidget *MainWindow::buildModelsPage()
     connect(cancelModelJobButton_, &QPushButton::clicked,
             this, &MainWindow::cancelSelectedModelJob);
     connect(installedModelsTable_, &QTableWidget::itemSelectionChanged, this, [this]() {
-        deleteSelectedModelButton_->setEnabled(installedModelsTable_->currentRow() >= 0);
+        const int row = installedModelsTable_->currentRow();
+        QString providerId;
+        if (row >= 0 && installedModelsTable_->item(row, 0)) {
+            const QString backendId = installedModelsTable_->item(row, 0)
+                                          ->data(Qt::UserRole).toString();
+            for (const QJsonValue &backendValue : backends_) {
+                const QJsonObject backend = backendValue.toObject();
+                if (backend.value(QStringLiteral("id")).toString() == backendId) {
+                    providerId = backend.value(QStringLiteral("provider")).toString();
+                    break;
+                }
+            }
+        }
+        bool lifecycleAvailable = false;
+        for (const QJsonValue &providerValue : providers_) {
+            const QJsonObject provider = providerValue.toObject();
+            if (provider.value(QStringLiteral("id")).toString() == providerId
+                && provider.value(QStringLiteral("status")).toString()
+                    == QStringLiteral("available")) {
+                lifecycleAvailable = true;
+                break;
+            }
+        }
+        deleteSelectedModelButton_->setEnabled(row >= 0 && lifecycleAvailable);
+        deleteSelectedModelButton_->setToolTip(
+            row >= 0 && !lifecycleAvailable
+                ? tr("This connector reports a read-only served-model inventory; model deletion is not supported.")
+                : QString());
     });
     connect(libraryResultsTable_, &QTableWidget::itemSelectionChanged, this, [this]() {
         const int row = libraryResultsTable_->currentRow();
