@@ -98,7 +98,10 @@ func (m *Manager) CreateModelPull(j Job) (Job, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, existing := range m.jobs {
-		if existing.Type != "model.install" || !strings.EqualFold(existing.Model, j.Model) || !isActive(existing.Status) {
+		if existing.Type != "model.install" || !isActive(existing.Status) {
+			continue
+		}
+		if !sameModelIdentifier(existing.Model, j.Model) {
 			continue
 		}
 		// When the store is known, backend identity is not sufficient: two
@@ -169,6 +172,31 @@ func (m *Manager) List(status string, limit int) []Job {
 		out = out[:limit]
 	}
 	return out
+}
+
+func sameModelIdentifier(left, right string) bool {
+	left = strings.TrimSpace(left)
+	right = strings.TrimSpace(right)
+	if strings.EqualFold(left, right) {
+		return true
+	}
+	// Ollama treats an omitted tag as :latest. Job history can contain either
+	// spelling, so duplicate protection must use the same provider identity.
+	return strings.EqualFold(
+		normalizeDefaultModelTag(left),
+		normalizeDefaultModelTag(right),
+	)
+}
+
+func normalizeDefaultModelTag(model string) string {
+	if model == "" {
+		return model
+	}
+	lastSlash := strings.LastIndex(model, "/")
+	if strings.LastIndex(model, ":") <= lastSlash {
+		return model + ":latest"
+	}
+	return model
 }
 
 func (m *Manager) HasActiveModelPull(backendID, model string) bool {
