@@ -29,7 +29,11 @@ paths:
   /runtime:
     get:
       operationId: getRuntimeStatus
-      description: Runtime mode, effective service identity and lifecycle state for each configured provider backend.
+      description: >-
+        Runtime mode and ownership status for configured provider records.
+        External means Romy does not query the service, inspect its process or
+        model store, route to it, or manage its lifecycle. Only managed runtimes
+        are used by normal model workflows.
       responses:
         '200':
           description: Runtime status snapshot
@@ -171,7 +175,10 @@ paths:
   /settings/model-storage/discovery:
     get:
       operationId: getModelStoreDiscovery
-      description: Read-only discovery of effective provider model directories, filesystem identity, shared endpoint consumers and Ollama provider-lock marker.
+      description: >-
+        Read-only discovery of model stores for Romy-managed provider runtimes.
+        External backend registrations are acknowledged as not-inspected and
+        are never assigned a path, queried or included as managed consumers.
       responses:
         '200':
           description: Read-only effective model-store mapping and diagnostics
@@ -246,10 +253,12 @@ paths:
       operationId: planTaskRoute
       summary: Propose and validate a pipeline using a small local dispatcher model
       description: >-
-        Read-only planning operation. Core supplies live capabilities, reachable backend endpoints,
-        installed models and runtime/resource observations to a local text model, then validates
-        every proposed step. It never starts an execution job; approval and workflow execution are
-        separate operations not yet implemented by this endpoint.
+        Read-only planning operation. Core supplies live capabilities,
+        Romy-managed backend endpoints, managed installed models and
+        runtime/resource observations to a local text model, then validates
+        every proposed step. External services are not queried or considered
+        candidates. It never starts an execution job; approval and workflow
+        execution are separate operations not yet implemented by this endpoint.
       requestBody:
         required: true
         content:
@@ -292,7 +301,7 @@ paths:
     get:
       operationId: listBackends
       responses:
-        '200': { description: Configured provider backends }
+        '200': { description: Configured backend records, including external awareness-only registrations; no provider requests are made }
     post:
       operationId: addBackend
       requestBody:
@@ -308,6 +317,7 @@ paths:
       - $ref: '#/components/parameters/BackendID'
     put:
       operationId: updateBackend
+      description: Updates Romy's backend registration only; it does not reconfigure the provider service.
       requestBody:
         required: true
         content:
@@ -318,6 +328,7 @@ paths:
         '400': { $ref: '#/components/responses/Error' }
     delete:
       operationId: removeBackend
+      description: Removes Romy's backend registration only; it does not stop, change or delete an external service or its models.
       responses:
         '200': { description: Backend removed }
         '409': { $ref: '#/components/responses/Error' }
@@ -326,6 +337,7 @@ paths:
       - $ref: '#/components/parameters/BackendID'
     get:
       operationId: probeBackend
+      description: Probes only a provider runtime explicitly managed by Romy. External registrations are not queried.
       responses:
         '200':
           description: Backend health, provider telemetry and conservative local execution evidence
@@ -340,21 +352,24 @@ paths:
                     properties:
                       execution_observation: { $ref: '#/components/schemas/ExecutionObservation' }
                       target_assessment: { $ref: '#/components/schemas/TargetAssessment' }
+        '409': { $ref: '#/components/responses/Error' }
         '502': { $ref: '#/components/responses/Error' }
   /backends/{id}/models:
     parameters:
       - $ref: '#/components/parameters/BackendID'
     get:
       operationId: listBackendModels
+      description: Lists models only from a Romy-managed provider runtime; external model inventory is not queried.
       responses:
-        '200': { description: Models installed in this backend's own model store }
+        '200': { description: Models installed in this Romy-managed backend's own model store }
+        '409': { $ref: '#/components/responses/Error' }
         '502': { $ref: '#/components/responses/Error' }
   /backends/{id}/models/install:
     parameters:
       - $ref: '#/components/parameters/BackendID'
     post:
       operationId: installBackendModel
-      description: User-approved asynchronous pull. The provider adapter controls its native model store.
+      description: User-approved asynchronous pull through a Romy-managed provider runtime only. External model import is a separate workflow and is not provided by this operation.
       requestBody:
         required: true
         content:
@@ -374,7 +389,7 @@ paths:
       - $ref: '#/components/parameters/BackendID'
     post:
       operationId: deleteBackendModel
-      description: User-approved provider-mediated deletion; assigned or actively downloading models are protected.
+      description: User-approved deletion through a Romy-managed provider runtime only; assigned or actively downloading managed models are protected. External models are never deleted through this operation.
       requestBody:
         required: true
         content:
@@ -392,7 +407,7 @@ paths:
     get:
       operationId: listAllModels
       responses:
-        '200': { description: Per-backend installed model inventory and errors }
+        '200': { description: Installed model inventory for Romy-managed backends only; external backend records are omitted }
   /models/assignments:
     get:
       operationId: listModelAssignments
@@ -417,7 +432,7 @@ paths:
                 backend_id: { type: string }
                 model: { type: string }
       responses:
-        '200': { description: Assignment saved after backend inventory validation }
+        '200': { description: Assignment saved after managed-backend inventory validation }
         '409': { $ref: '#/components/responses/Error' }
     delete:
       operationId: clearModelAssignment
@@ -533,7 +548,7 @@ components:
       required: [backend_id, management]
       properties:
         backend_id: { type: string }
-        management: { type: string, enum: [managed, external] }
+        management: { type: string, enum: [managed, external], description: External registrations are awareness-only; Romy does not adopt, start, stop, probe, inventory, route to or otherwise manage their service. The only permitted external interaction is explicit model import into Romy's own store. }
         executable: { type: string, description: Required for managed runtimes; executable is launched directly without a shell }
         args: { type: array, items: { type: string } }
         environment: { type: object, additionalProperties: { type: string }, description: Managed Ollama runtimes allowlisted to provider and GPU visibility keys }
@@ -568,7 +583,7 @@ components:
               detail: { type: string }
     ExecutionObservation:
       type: object
-      description: Local provider process to physical-device correlation. Visibility overrides are hints, not proof.
+      description: Local process-to-device correlation for a Romy-managed provider runtime only. External services are not inspected. Visibility overrides are hints, not proof.
       properties:
         status: { type: string, enum: [observed, no-device-activity, unavailable, not-local] }
         detail: { type: string }
@@ -596,7 +611,7 @@ components:
         limitations: { type: array, items: { type: string } }
     RuntimeIdentity:
       type: object
-      description: Linux UID relationship between Romy Core and the backend listener socket.
+      description: Linux UID relationship between Romy Core and a Romy-managed backend listener socket; external listeners are not inspected.
       properties:
         core_uid: { type: integer, minimum: 0 }
         listener_uids: { type: array, items: { type: integer, minimum: 0 } }
@@ -716,6 +731,7 @@ components:
         device: { type: integer, minimum: 0 }
         inode: { type: integer, minimum: 0 }
     BackendStoreDiscovery:
+      description: External registrations have path_source not-inspected and no process/path/consumer information; only managed runtimes have effective store details.
       type: object
       required: [backend_id, provider, base_url, management, runtime_state, path_source, shared]
       properties:
