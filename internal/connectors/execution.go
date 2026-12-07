@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"net"
 	"sort"
 	"strings"
 )
@@ -171,13 +172,26 @@ func (r *ExecutionRegistry) TypeIDs() []string {
 	return out
 }
 
-func validateInstanceBaseURL(raw string) error {
-	parsed, err := url.Parse(raw)
+// ValidateLocalBaseURL validates a local service endpoint. Remote URLs belong
+// to acquisition/source adapters, never to local inference or tool execution.
+func ValidateLocalBaseURL(raw string) error {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return errors.New("connector instance base URL must be an absolute HTTP or HTTPS URL")
+		return errors.New("local connector base URL must be an absolute HTTP or HTTPS URL")
 	}
 	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return errors.New("connector instance base URL cannot contain credentials, a query or a fragment")
+		return errors.New("local connector base URL cannot contain credentials, a query or a fragment")
+	}
+	host := strings.Trim(parsed.Hostname(), "[]")
+	if !strings.EqualFold(host, "localhost") {
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsLoopback() {
+			return errors.New("connector service endpoints must be local loopback addresses; remote URLs are reserved for model and software acquisition")
+		}
 	}
 	return nil
+}
+
+func validateInstanceBaseURL(raw string) error {
+	return ValidateLocalBaseURL(raw)
 }
