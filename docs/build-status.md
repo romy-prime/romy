@@ -147,3 +147,31 @@ design rules. The authoritative design is recorded in
 - `gofmt`, `git diff --check` and `go test ./...` passed on the isolated
   `feature/connector-api-foundation` worktree. The full suite reported
   18 package results. No commit or push was performed.
+
+## Connector API / inference.chat increment — 2026-12-07
+
+- Added the versioned `inference.chat` v1 common request/response contract.
+  The contract is synchronous and text-only, with ordered `system`, `user`
+  and `assistant` messages plus the shared sampling fields.
+- Registered the Ollama `POST /api/chat` mapping and llama.cpp
+  `POST /v1/chat/completions` mapping in the existing endpoint translation
+  registry. Both adapters send `stream: false` and return one normalized
+  assistant message with completion state and optional token usage.
+- Exposed `POST /api/v1/connectors/{id}/inference/chat` through Core and
+  `romyctl connectors chat` through that same Core API. The OpenAPI contract
+  and connector handoff document were updated.
+- Enabled, configured external Ollama and llama.cpp instances are covered by
+  Core REST tests and can execute this implemented operation without Romy
+  taking process, model-store or lifecycle ownership.
+- The v1 contract intentionally excludes streaming, tool calls and tool-role
+  messages, image/audio content, structured output and native extension fields.
+- Automated coverage includes common schema validation, both request/response
+  translations, native adapter execution, external Level 3 HTTP API execution
+  and the CLI request path.
+- **GitHub Actions Go tests: PASS** on workbench commit
+  `a40fc84e30d439674fa09d0a10ef589272f16dbe` (run #7). This is the full
+  repository `go test ./...` workflow. ZN2/Gentoo-local validation of this
+  new chat increment remains pending.
+- Production `romy` remains at its pre-workbench baseline commit
+  `81cd68dbc8dac3c2c9da8a68332a26e0313a0c61`; no production repository was
+  changed.
