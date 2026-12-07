@@ -202,7 +202,7 @@ Resume by inspecting the current implementations—not by redesigning the contra
 
 1. Inspect `internal/providers/ollama.go`, `internal/ollama/client.go`, `internal/app/service.go`, and the backend configuration types/migrations.
 2. Implement the connector adapter/execution boundary and central operation routing in Core. Keep native endpoint translation inside connector integrations; REST, MCP, CLI, Manager and Studio should call the same Core operations.
-3. Preserve the separation between API capability and lifecycle ownership. Do not assume external ownership forbids API use, and do not silently grant API access merely because an instance is configured or enabled. If explicit API-use authorization is needed, model it independently and keep existing configurations safe by default.
+3. Apply the accepted Level 1–4 protection model. API capability and lifecycle ownership are separate: Level 3 resources can be detected and utilized through their available connector interfaces without Romy taking lifecycle ownership. Do not silently adopt or modify external processes, databases, stores or workflows; do not invent a second ownership classification or permission system beyond the agreed protection model and operation requirements.
 4. Start with operations genuinely supported by both profiles, then add connector-specific/conditional operations without inventing equivalence. In particular, do not give llama.cpp Ollama-style model pull/delete semantics.
 5. Add execution, routing, authorization, error/timeout and capability-verification tests. Keep declared capability separate from detected/verified instance state.
 
