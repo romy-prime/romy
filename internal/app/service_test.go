@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"romy/internal/config"
+	"romy/internal/connectors"
 	"romy/internal/hardware"
 	"romy/internal/jobs"
 	"romy/internal/ollama"
@@ -752,5 +753,63 @@ func TestExternalBackendIsRecordedButNeverInspectedOrUsed(t *testing.T) {
 	defer mu.Unlock()
 	if requests != 0 {
 		t.Fatalf("Romy made %d requests to the external service", requests)
+	}
+}
+
+
+type recordingConnectorAdapter struct {
+	calls int
+}
+
+func (a *recordingConnectorAdapter) TypeID() string { return "ollama" }
+
+func (a *recordingConnectorAdapter) Execute(_ context.Context, _ connectors.Instance, operation connectors.Operation, input json.RawMessage) (json.RawMessage, error) {
+	a.calls++
+	if operation.ID != "inference.generate" {
+		return nil, fmt.Errorf("unexpected operation %q", operation.ID)
+	}
+	if !json.Valid(input) {
+		return nil, fmt.Errorf("invalid input")
+	}
+	return json.RawMessage(`{"text":"test response"}`), nil
+}
+
+func TestCoreConnectorDispatchRequiresEnabledManagedInstance(t *testing.T) {
+	s := newTestService(t, "http://127.0.0.1:11434")
+	adapter := &recordingConnectorAdapter{}
+	execution, err := connectors.NewExecutionRegistry(connectors.BuiltinRegistry(), adapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ConnectorExecution = execution
+
+	output, err := s.ExecuteConnectorOperation(context.Background(), "ollama-test", "inference.generate", json.RawMessage(`{"model":"demo","prompt":"hello"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(output) != `{"text":"test response"}` || adapter.calls != 1 {
+		t.Fatalf("unexpected connector dispatch result=%s calls=%d", output, adapter.calls)
+	}
+
+	setTestRuntimeManagement(t, s, "ollama-test", "external")
+	if _, err := s.ExecuteConnectorOperation(context.Background(), "ollama-test", "inference.generate", nil); err == nil || !strings.Contains(err.Error(), "external") {
+		t.Fatalf("expected external connector execution to be refused, got %v", err)
+	}
+	if adapter.calls != 1 {
+		t.Fatalf("external connector reached adapter: calls=%d", adapter.calls)
+	}
+
+	setTestRuntimeManagement(t, s, "ollama-test", "managed")
+	if err := s.Config.Update(func(c *config.Config) error {
+		c.Backends[0].Enabled = false
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ExecuteConnectorOperation(context.Background(), "ollama-test", "inference.generate", nil); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("expected disabled connector execution to be refused, got %v", err)
+	}
+	if adapter.calls != 1 {
+		t.Fatalf("disabled connector reached adapter: calls=%d", adapter.calls)
 	}
 }
