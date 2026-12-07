@@ -10,14 +10,14 @@ This repository is the first isolated backend rebuild of Romy. It is a developme
 - Persistent, versioned configuration under XDG configuration paths.
 - Persistent job history under XDG state paths, including user cancellation for active model pulls and per-layer aggregate download progress.
 - Provider adapter registry and provider-neutral model lifecycle contract; Ollama is the first implemented adapter.
-- Live model catalogue that deduplicates only exact artifacts (matching digest and format) while retaining every provider/backend installation reference.
-- Configurable top-level model-storage root, provider-specific store registrations, read-only diagnostics, filesystem-object store identity, live Ollama process-environment discovery and explicitly approved directory preparation.
+- Live model catalogue built only from Romy-managed provider inventories; it deduplicates exact artifacts (matching digest and format) while retaining every managed provider/backend installation reference.
+- Configurable top-level model-storage root, managed provider-store registrations, read-only diagnostics, filesystem-object store identity, managed-runtime store discovery and explicitly approved directory preparation.
 - `romyctl`, an API-only command-line client for providers, model catalogue, model-storage settings, backend lifecycle, runtime management, model lifecycle, capability assignments and jobs.
 - Provider runtime ownership and supervision: explicit managed/external registrations, single-user/system modes, local Ollama start/stop/status, readiness checks, auto-start and Core shutdown cleanup.
-- User approval required for model downloads and deletion; Core coordinates shared-store mutations across compatible endpoints using a cancellable per-store exclusive lock, persistent advisory locks for Core processes sharing state, duplicate-pull prevention and cross-consumer inventory checks. v12.5 adds read-only physical-store discovery and a hash-verified, resumable Ollama store migration utility that never deletes the source.
-- Tiny-model task router that proposes pipelines from live capability, endpoint, installed-model and runtime inventories; Core corrects explicit high-signal capability mismatches, requests schema-constrained output, retries malformed responses with a compact endpoint-selection prompt and transparently falls back to deterministic resource ranking only for explicit supported tasks. Exposed via `romyctl router plan` and the versioned API (proposal-only in this build).
-- Legacy Ollama ports can be discovered/imported, but their old CPU/iGPU/GPU labels are explicitly unverified.
-- Linux CPU/GPU/runtime inventory, with DRM render nodes mapped individually to PCI devices; local Ollama probes correlate runner-process GPU activity to PCI devices using DRM fdinfo and NVIDIA process telemetry, classify integrated/discrete roles from unambiguous Vulkan identities, and report the Linux UID relationship between Romy Core and the provider listener.
+- User approval required for model downloads and deletion through Romy-managed runtimes only; Core coordinates managed shared-store mutations using a cancellable per-store exclusive lock, persistent advisory locks for Core processes sharing state, duplicate-pull prevention and managed-consumer inventory checks. v12.5 adds managed-store discovery and a hash-verified, resumable whole-store Ollama migration utility that never deletes the source.
+- Tiny-model task router that proposes pipelines from Romy capabilities, Romy-managed endpoints, managed model inventories and runtime state. External service records are not candidates or queried. Exposed via `romyctl router plan` and the versioned API (proposal-only in this build).
+- Legacy configuration can be imported. Romy does not scan or probe conventional Ollama ports to discover external services; external endpoint records are awareness-only and are not used in Romy workflows.
+- Linux CPU/GPU/runtime inventory, with DRM render nodes mapped individually to PCI devices; probes correlate process activity only for Romy-managed local Ollama runtimes using DRM fdinfo, NVIDIA telemetry and Vulkan device identities.
 - Configurable storage locations for fast workspace, render staging, Projects, document intake and optional asset archive. Storage discovery is advisory: new installations use per-user XDG defaults and never silently claim a detected mount.
 - Read-only storage diagnostics for path existence, nearest existing parent, write access, mount, filesystem and free space.
 
@@ -51,7 +51,7 @@ The versioned HTTP API is defined in [`api/openapi.yaml`](api/openapi.yaml). Rom
 
 ## Romy Manager
 
-The native C++/Qt 6 desktop client is a separate CMake project under [`manager/`](manager/). It connects to the existing Core API, displays the hardware/runtime/job overview, manages backend registrations and probes, and configures named application-storage locations and the model-storage root. See [`manager/README.md`](manager/README.md) and [`docs/manager-architecture.md`](docs/manager-architecture.md). It does not replace or launch the Go Core.
+The native C++/Qt 6 desktop client is a separate CMake project under [`manager/`](manager/). It connects to the existing Core API, displays the hardware/runtime/job overview, shows backend ownership, exposes actions only for Romy-managed backends, and configures named application-storage locations and the managed model-storage root. See [`manager/README.md`](manager/README.md) and [`docs/manager-architecture.md`](docs/manager-architecture.md). It does not replace or launch the Go Core.
 
 ## Build
 
@@ -116,7 +116,7 @@ Saving path settings does not move existing content or create directories. Model
 - `POST /api/v1/runtime/providers/{id}/stop`
 - `DELETE /api/v1/runtime/providers/{id}`
 
-Existing backends are external by default. Runtime supervision currently supports explicitly managed local Ollama instances only; package-managed services are never silently adopted or stopped. See [`docs/runtime-management.md`](docs/runtime-management.md) for examples and boundaries.
+Existing backends are external by default. External registrations are awareness-only and are never probed, inventoried, routed, assigned or managed. Romy-managed local Ollama instances are the only current provider lifecycle targets. The only permitted external interaction is explicit model import; the per-model import API/UI is not yet implemented. Package-managed services are never silently adopted or stopped. See [`docs/runtime-management.md`](docs/runtime-management.md) for examples and boundaries.
 
 ## Model/provider API
 
@@ -127,8 +127,8 @@ Existing backends are external by default. Runtime supervision currently support
 - `POST /api/v1/backends`
 - `PUT /api/v1/backends/{id}`
 - `DELETE /api/v1/backends/{id}`
-- `GET /api/v1/backends/{id}/probe`
-- `GET /api/v1/backends/{id}/models`
+- `GET /api/v1/backends/{id}/probe` (managed runtimes only; external returns 409)
+- `GET /api/v1/backends/{id}/models` (managed runtimes only; external returns 409)
 - `POST /api/v1/backends/{id}/models/install` (`approved: true` required)
 - `POST /api/v1/backends/{id}/models/delete` (`approved: true` required)
 - `GET /api/v1/models/assignments`
@@ -138,7 +138,7 @@ Existing backends are external by default. Runtime supervision currently support
 - `GET /api/v1/jobs/{id}`
 - `POST /api/v1/jobs/{id}/cancel` (currently supported for active model pulls)
 
-Provider adapters own model installation and native store layout. The model-storage root is configurable per installation; managed provider stores are derived beneath it, while discovered/external stores can be registered separately. Romy does not copy provider-owned files during settings updates or directory preparation. The current adapter set contains Ollama only; other provider adapters are not yet implemented. Shared-store coordination protects mutations submitted through this Core. v12.5 includes the tested Ollama 0.40.18 directory-inode provider patch, which is active on the three production ZN2 endpoints and is packaged in the Romy-maintained `sci-ml/romy-ollama` ebuild in the separate `romycore` repository. Fresh Portage resolution/build validation of the renamed provider package and virtual dependencies remains pending. The internal router is proposal-only and the single-window chat UI/workflow executor remain future work.
+Provider adapters own model installation and native store layout. The model-storage root is configurable per installation; Romy resolves and mutates only stores used by explicitly managed runtimes. External backend services are not queried or treated as store consumers. The only allowed interaction with an external source is a separate explicit per-model import into Romy's store; that API/UI is not yet implemented. The current adapter set contains Ollama only; other provider adapters are not yet implemented. Shared-store coordination protects mutations submitted through this Core. v12.5 includes the tested Ollama 0.40.18 directory-inode provider patch, which is active on the three production ZN2 endpoints and is packaged in the Romy-maintained `sci-ml/romy-ollama` ebuild in the separate `romycore` repository. Fresh Portage resolution/build validation of the renamed provider package and virtual dependencies remains pending. The internal router is proposal-only and the single-window chat UI/workflow executor remain future work.
 
 ## Current limitations
 
