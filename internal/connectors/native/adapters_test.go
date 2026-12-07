@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sync"
 	"testing"
 
 	"romy/internal/connectors"
@@ -13,6 +14,7 @@ import (
 
 func TestOllamaGenerateTranslatesCommonRequestAndResponse(t *testing.T) {
 	temperature, topP, maxTokens := 0.25, 0.8, 128
+	var gotMu sync.Mutex
 	var got struct {
 		Model  string `json:"model"`
 		Prompt string `json:"prompt"`
@@ -30,7 +32,10 @@ func TestOllamaGenerateTranslatesCommonRequestAndResponse(t *testing.T) {
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
 		}
-		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+		gotMu.Lock()
+		err := json.NewDecoder(r.Body).Decode(&got)
+		gotMu.Unlock()
+		if err != nil {
 			t.Errorf("decode native request: %v", err)
 			return
 		}
@@ -59,11 +64,14 @@ func TestOllamaGenerateTranslatesCommonRequestAndResponse(t *testing.T) {
 	if err := json.Unmarshal(output, &response); err != nil {
 		t.Fatal(err)
 	}
-	if got.Model != "qwen2.5:0.5b" || got.Prompt != "say hello" || got.Stream {
+	gotMu.Lock()
+	ollamaRequest := got
+	gotMu.Unlock()
+	if ollamaRequest.Model != "qwen2.5:0.5b" || ollamaRequest.Prompt != "say hello" || ollamaRequest.Stream {
 		t.Fatalf("unexpected Ollama request core fields: %#v", got)
 	}
-	if got.Options.Temperature != temperature || got.Options.TopP != topP || got.Options.NumPredict != maxTokens || !reflect.DeepEqual(got.Options.Stop, []string{"END"}) {
-		t.Fatalf("unexpected Ollama options: %#v", got.Options)
+	if ollamaRequest.Options.Temperature != temperature || ollamaRequest.Options.TopP != topP || ollamaRequest.Options.NumPredict != maxTokens || !reflect.DeepEqual(ollamaRequest.Options.Stop, []string{"END"}) {
+		t.Fatalf("unexpected Ollama options: %#v", ollamaRequest.Options)
 	}
 	if response.Text != "hello from Ollama" || !response.Done || response.FinishReason != "stop" ||
 		response.Usage == nil || response.Usage.PromptTokens != 11 || response.Usage.CompletionTokens != 7 || response.Usage.TotalTokens != 18 {
@@ -73,6 +81,7 @@ func TestOllamaGenerateTranslatesCommonRequestAndResponse(t *testing.T) {
 
 func TestLlamaCPPGenerateTranslatesCommonRequestAndResponse(t *testing.T) {
 	temperature, topP, maxTokens := 0.4, 0.9, 64
+	var gotMu sync.Mutex
 	var got struct {
 		Model       string   `json:"model"`
 		Prompt      string   `json:"prompt"`
@@ -88,7 +97,10 @@ func TestLlamaCPPGenerateTranslatesCommonRequestAndResponse(t *testing.T) {
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
 		}
-		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+		gotMu.Lock()
+		err := json.NewDecoder(r.Body).Decode(&got)
+		gotMu.Unlock()
+		if err != nil {
 			t.Errorf("decode native request: %v", err)
 			return
 		}
@@ -117,11 +129,14 @@ func TestLlamaCPPGenerateTranslatesCommonRequestAndResponse(t *testing.T) {
 	if err := json.Unmarshal(output, &response); err != nil {
 		t.Fatal(err)
 	}
-	if got.Model != "served-model" || got.Prompt != "say hello" || got.Stream {
+	gotMu.Lock()
+	llamaRequest := got
+	gotMu.Unlock()
+	if llamaRequest.Model != "served-model" || llamaRequest.Prompt != "say hello" || llamaRequest.Stream {
 		t.Fatalf("unexpected llama.cpp request core fields: %#v", got)
 	}
-	if got.Temperature != temperature || got.TopP != topP || got.MaxTokens != maxTokens || !reflect.DeepEqual(got.Stop, []string{"END"}) {
-		t.Fatalf("unexpected llama.cpp options: %#v", got)
+	if llamaRequest.Temperature != temperature || llamaRequest.TopP != topP || llamaRequest.MaxTokens != maxTokens || !reflect.DeepEqual(llamaRequest.Stop, []string{"END"}) {
+		t.Fatalf("unexpected llama.cpp options: %#v", llamaRequest)
 	}
 	if response.Text != "hello from llama.cpp" || !response.Done || response.FinishReason != "stop" ||
 		response.Usage == nil || response.Usage.PromptTokens != 13 || response.Usage.CompletionTokens != 9 || response.Usage.TotalTokens != 22 {
