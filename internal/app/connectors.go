@@ -47,3 +47,25 @@ func (s *Service) ExecuteConnectorOperation(
 		BaseURL: backend.BaseURL,
 	}, operationID, input)
 }
+
+
+// GenerateText executes the versioned, non-streaming inference.generate contract
+// and returns a connector-neutral response to Core clients.
+func (s *Service) GenerateText(ctx context.Context, backendID string, request connectors.GenerateRequest) (connectors.GenerateResponse, error) {
+	if err := request.Validate(); err != nil {
+		return connectors.GenerateResponse{}, err
+	}
+	input, err := json.Marshal(request)
+	if err != nil {
+		return connectors.GenerateResponse{}, fmt.Errorf("encode Romy generation request: %w", err)
+	}
+	output, err := s.ExecuteConnectorOperation(ctx, backendID, "inference.generate", input)
+	if err != nil {
+		return connectors.GenerateResponse{}, err
+	}
+	var response connectors.GenerateResponse
+	if err := json.Unmarshal(output, &response); err != nil {
+		return connectors.GenerateResponse{}, fmt.Errorf("decode Romy generation response: %w", err)
+	}
+	return response, nil
+}
