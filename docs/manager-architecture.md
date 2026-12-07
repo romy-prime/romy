@@ -20,26 +20,26 @@ The API is the boundary between these clients and RomyCore's service layer.
 
 ## Non-negotiable implementation rules
 
-1. Keep the existing Go Core. Do not port or rewrite it to match the Manager
+1. Keep the existing Go Core. Do not port or rewrite it to match the native-interface
    language.
-2. Manager is a client of Core. It must not reproduce provider management,
+2. RomyCore's native interface uses Core operations; it must not reproduce provider management,
    model lifecycle, runtime supervision, storage mutation, job execution or
    other Core business logic.
-3. Manager must not directly edit Core-owned configuration, state databases or
+3. The native interface must not directly edit Core-owned configuration, state databases or
    provider model stores, and must not start provider processes itself.
 4. When a user-facing operation is missing, extend the versioned API and the
    Go Core service, including validation and tests. Then expose that operation
-   through Manager. Do not create a GUI-only workaround.
+   through the native interface. Do not create a GUI-only workaround.
 5. Keep administrative configuration, model lifecycle operations, maintenance,
-   subsystem tests and diagnostic logs in Manager. Studio may display relevant
+   subsystem tests and diagnostic logs in RomyCore's native interface. Romy-Face may display relevant
    availability and job progress, but does not become an administration UI.
-6. Manager must not launch a second Core process. It connects to the already
+6. RomyCore's native interface must not launch a second Core process. It connects to the already
    installed user-mode or system-mode Core service.
 7. Do not run the full desktop application as root to obtain individual
    administrative permissions. Privileged operations must be authorized and
    performed by the Core service through narrowly scoped service operations.
 
-## Manager technology and build
+## Native interface technology and build
 
 - Language: C++17.
 - UI: Qt 6 Widgets.
@@ -53,7 +53,7 @@ The API is the boundary between these clients and RomyCore's service layer.
 ## Core API integration
 
 The default API base URL is
-`http://127.0.0.1:8092/api/v1`. Manager uses the versioned API contract in
+`http://127.0.0.1:8092/api/v1`. RomyCore's native interface uses the versioned API contract in
 `api/openapi.yaml` and treats Core responses as authoritative.
 
 The initial implementation verifies the Core service identity and displays
@@ -106,7 +106,7 @@ Remaining screens are to be added against real API operations:
 - Backup, export, import and restore verification as the relevant Core
   operations become available.
 
-The list describes the intended Manager surface, not a claim that every
+The list describes the intended native-interface surface, not a claim that every
 operation is currently implemented. The API coverage and confirmed missing
 Core capabilities are recorded in
 [`manager-api-map.md`](manager-api-map.md). The existing Core API and service
@@ -116,7 +116,7 @@ capabilities must be checked before each screen is built.
 
 1. Establish the native Qt application shell and a tested connection to the
    existing Core health endpoint.
-2. Map current OpenAPI operations to Manager views and identify actual gaps.
+2. Map current OpenAPI operations to native-interface views and identify actual gaps.
 3. Continue Core-backed resource inventory and model catalogue integration,
    preserving the current managed-provider install/removal safeguards while
    extending discovery and authorized use according to the four protection
@@ -133,5 +133,5 @@ capabilities must be checked before each screen is built.
    is missing; update the OpenAPI contract and Go tests alongside it.
 8. Add backup, export, import and restore-test workflows only after their Core
    operations and verification semantics exist.
-9. Keep Romy-Face focused on creative workflows and the capabilities Core
+9. Keep Romy-Face focused on its browser-based creative workflows and the capabilities Core
    makes available.
