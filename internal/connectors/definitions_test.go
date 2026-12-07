@@ -6,8 +6,10 @@ func TestBuiltinRegistryDescribesOllamaAndLlamaCPP(t *testing.T) {
 	registry := BuiltinRegistry()
 	ollama, ok := registry.Get("OLLAMA")
 	if !ok { t.Fatal("Ollama definition missing") }
+	if len(ollama.Sources) == 0 { t.Fatal("Ollama profile must identify its fact sources") }
 	llama, ok := registry.Get("llama.cpp")
 	if !ok { t.Fatal("llama.cpp definition missing") }
+	if len(llama.Sources) == 0 { t.Fatal("llama.cpp profile must identify its fact sources") }
 	if len(registry.List()) != 2 { t.Fatalf("expected two built-in definitions, got %d", len(registry.List())) }
 	if findOperation(ollama, "resource.models.install").Support != SupportNative { t.Fatal("Ollama install should be native") }
 	if findOperation(llama, "resource.models.install").Support != SupportUnsupported { t.Fatal("llama.cpp install must not be represented as Ollama pull") }
