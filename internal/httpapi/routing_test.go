@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"romy/internal/app"
@@ -140,4 +141,60 @@ func TestConnectorTypeAPIListsProfilesAndReturnsNativeMappings(t *testing.T) {
 
 	response = requestJSON(t, handler, http.MethodGet, "/api/v1/connector-types/not-installed", nil)
 	if response.Code != http.StatusNotFound { t.Fatalf("unknown connector type status = %d, want 404", response.Code) }
+}
+
+
+func TestConnectorInstanceAPISeparatesDeclarationFromObservation(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "config.json")
+	store, err := config.NewStore(configPath)
+	if err != nil { t.Fatal(err) }
+	if err := store.Update(func(c *config.Config) error {
+		c.Backends = []config.Backend{{
+			ID: "llama-local", Name: "llama.cpp local", Provider: "llama.cpp",
+			BaseURL: "http://user:secret@127.0.0.1:8080", Enabled: true,
+		}}
+		return nil
+	}); err != nil { t.Fatal(err) }
+	service, err := app.NewServiceWithProviders(configPath, filepath.Join(root, "jobs.json"), providers.OllamaAdapter{})
+	if err != nil { t.Fatal(err) }
+	t.Cleanup(func() { _ = service.Close(context.Background()) })
+	handler := New(service, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	listed := requestJSON(t, handler, http.MethodGet, "/api/v1/connectors", nil)
+	if listed.Code != http.StatusOK { t.Fatalf("list connectors status = %d, body=%s", listed.Code, listed.Body.String()) }
+	var response struct {
+		Connectors []struct {
+			ID string `json:"id"`
+			TypeID string `json:"type_id"`
+			Ownership string `json:"ownership"`
+			Connectivity string `json:"connectivity"`
+			BaseURL string `json:"base_url"`
+		} `json:"connectors"`
+	}
+	if err := json.Unmarshal(listed.Body.Bytes(), &response); err != nil { t.Fatal(err) }
+	if len(response.Connectors) != 1 { t.Fatalf("unexpected connector instances: %#v", response.Connectors) }
+	instance := response.Connectors[0]
+	if instance.ID != "llama-local" || instance.TypeID != "llama.cpp" || instance.Ownership != "external" || instance.Connectivity != "unknown" {
+		t.Fatalf("instance state conflated ownership or verification: %#v", instance)
+	}
+	if strings.Contains(instance.BaseURL, "secret") { t.Fatalf("connector response leaked URL credentials: %q", instance.BaseURL) }
+
+	capabilities := requestJSON(t, handler, http.MethodGet, "/api/v1/connectors/llama-local/capabilities", nil)
+	if capabilities.Code != http.StatusOK { t.Fatalf("connector capabilities status = %d, body=%s", capabilities.Code, capabilities.Body.String()) }
+	var capabilityResponse struct {
+		Capabilities []struct {
+			OperationID string `json:"operation_id"`
+			Declared string `json:"declared"`
+			Observed string `json:"observed"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(capabilities.Body.Bytes(), &capabilityResponse); err != nil { t.Fatal(err) }
+	foundUnsupportedInstall := false
+	for _, capability := range capabilityResponse.Capabilities {
+		if capability.OperationID == "resource.models.install" {
+			foundUnsupportedInstall = capability.Declared == "unsupported" && capability.Observed == "unknown"
+		}
+	}
+	if !foundUnsupportedInstall { t.Fatalf("expected declared unsupported / observed unknown model install capability: %#v", capabilityResponse.Capabilities) }
 }
