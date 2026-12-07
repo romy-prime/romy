@@ -304,6 +304,8 @@ func (s *Server) connectorInstances() []connectorInstanceResponse {
 		baseURL := backend.BaseURL
 		if parsed, err := url.Parse(baseURL); err == nil {
 			parsed.User = nil
+			parsed.RawQuery = ""
+			parsed.Fragment = ""
 			baseURL = parsed.String()
 		}
 		out = append(out, connectorInstanceResponse{
