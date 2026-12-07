@@ -488,7 +488,6 @@ func (s *Service) InstallModel(id, model string, approved bool) (jobs.Job, error
 	if err := adapter.ValidateModelID(model); err != nil {
 		return jobs.Job{}, err
 	}
-	model = normalizeProviderModelID(adapter, model)
 	binding, err := resolveModelStore(s.Config.Snapshot(), b)
 	if err != nil {
 		return jobs.Job{}, err
@@ -742,7 +741,6 @@ func (s *Service) DeleteModelContext(ctx context.Context, id, model string, appr
 	if err := adapter.ValidateModelID(model); err != nil {
 		return err
 	}
-	model = normalizeProviderModelID(adapter, model)
 	binding, err := resolveModelStore(s.Config.Snapshot(), b)
 	if err != nil {
 		return err
@@ -851,7 +849,6 @@ func (s *Service) Assign(capabilityID, backendID, model string) error {
 	if err := adapter.ValidateModelID(model); err != nil {
 		return err
 	}
-	model = normalizeProviderModelID(adapter, model)
 	binding, err := resolveModelStore(s.Config.Snapshot(), b)
 	if err != nil {
 		return err
