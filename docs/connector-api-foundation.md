@@ -199,3 +199,11 @@ Resume by inspecting the current implementations—not by redesigning the contra
 5. Add execution, routing, authorization, error/timeout and capability-verification tests. Keep declared capability separate from detected/verified instance state.
 
 **Resume from this branch and this checkpoint.** The GitHub repository is authoritative; inspect the branch's current files and status before making further changes. Do not infer that this note means the unimplemented steps above are complete.
+
+## Scope clarification — 2026-12-07
+
+The connector API is being designed for the full selected Romy AI ecosystem, not only Ollama and llama.cpp. The two existing profiles are the initial contract-validation slice. The selected Yes/Maybe resources and their per-family API requirements are recorded in [`docs/ai-ecosystem-api-scope.md`](ai-ecosystem-api-scope.md).
+
+The shared API must cover inference, media generation, speech/audio, embeddings and retrieval, model-source discovery, artifact inspection/conversion/quantization, and application/workflow/agent frameworks. Integration mechanisms include service APIs, CLI tools, libraries, isolated runtimes, repositories and artifact handlers; not every resource is a network server.
+
+Continue with one common Romy operation contract and connector facts/adapters that declare the supported subset and translate native differences. Build integrations incrementally, starting with the existing proof slice and then adding resources that expand inventory coverage. Do not treat the first two profiles as the whole intended API, and do not attempt to implement every selected resource in one step.
