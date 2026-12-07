@@ -72,15 +72,19 @@ func (a Ollama) Execute(ctx context.Context, instance connectors.Instance, opera
 	if finishReason == "" && nativeResponse.Done {
 		finishReason = "stop"
 	}
+	var usage *connectors.GenerateUsage
+	if nativeResponse.PromptEvalCount > 0 || nativeResponse.EvalCount > 0 {
+		usage = &connectors.GenerateUsage{
+			PromptTokens:     nativeResponse.PromptEvalCount,
+			CompletionTokens: nativeResponse.EvalCount,
+			TotalTokens:      nativeResponse.PromptEvalCount + nativeResponse.EvalCount,
+		}
+	}
 	return json.Marshal(connectors.GenerateResponse{
 		Text:         nativeResponse.Response,
 		Done:         nativeResponse.Done,
 		FinishReason: finishReason,
-		Usage: connectors.GenerateUsage{
-			PromptTokens:     nativeResponse.PromptEvalCount,
-			CompletionTokens: nativeResponse.EvalCount,
-			TotalTokens:      nativeResponse.PromptEvalCount + nativeResponse.EvalCount,
-		},
+		Usage:        usage,
 	})
 }
 
@@ -138,15 +142,23 @@ func (a LlamaCPP) Execute(ctx context.Context, instance connectors.Instance, ope
 		return nil, errors.New("llama.cpp completion response contains no choices")
 	}
 	choice := nativeResponse.Choices[0]
+	var usage *connectors.GenerateUsage
+	if nativeResponse.Usage.PromptTokens > 0 || nativeResponse.Usage.CompletionTokens > 0 || nativeResponse.Usage.TotalTokens > 0 {
+		totalTokens := nativeResponse.Usage.TotalTokens
+		if totalTokens == 0 {
+			totalTokens = nativeResponse.Usage.PromptTokens + nativeResponse.Usage.CompletionTokens
+		}
+		usage = &connectors.GenerateUsage{
+			PromptTokens:     nativeResponse.Usage.PromptTokens,
+			CompletionTokens: nativeResponse.Usage.CompletionTokens,
+			TotalTokens:      totalTokens,
+		}
+	}
 	return json.Marshal(connectors.GenerateResponse{
 		Text:         choice.Text,
 		Done:         true,
 		FinishReason: choice.FinishReason,
-		Usage: connectors.GenerateUsage{
-			PromptTokens:     nativeResponse.Usage.PromptTokens,
-			CompletionTokens: nativeResponse.Usage.CompletionTokens,
-			TotalTokens:      nativeResponse.Usage.TotalTokens,
-		},
+		Usage:        usage,
 	})
 }
 
