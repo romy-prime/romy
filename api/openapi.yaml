@@ -718,11 +718,19 @@ components:
               conditions:
                 type: array
                 items: { type: string }
-        input_schema: { type: object, additionalProperties: true }
-        output_schema: { type: object, additionalProperties: true }
+        request_schema: { $ref: '#/components/schemas/OperationSchemaReference' }
+        response_schema: { $ref: '#/components/schemas/OperationSchemaReference' }
         limitations:
           type: array
           items: { type: string }
+    OperationSchemaReference:
+      type: object
+      additionalProperties: false
+      required: [id, version]
+      properties:
+        id: { type: string, minLength: 1, description: Stable Romy common request or response schema identifier }
+        version: { type: string, minLength: 1, description: Version of the referenced typed schema }
+
     GenerateRequest:
       type: object
       additionalProperties: false

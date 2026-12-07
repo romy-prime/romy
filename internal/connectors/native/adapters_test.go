@@ -12,13 +12,26 @@ import (
 	"romy/internal/connectors"
 )
 
+func resolveBuiltinOperation(t *testing.T, connectorID, operationID string) connectors.Operation {
+	t.Helper()
+	registry, err := connectors.NewEndpointRegistry(connectors.BuiltinRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation, err := registry.Resolve(connectorID, operationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return operation
+}
+
 func TestOllamaGenerateTranslatesCommonRequestAndResponse(t *testing.T) {
 	temperature, topP, maxTokens := 0.25, 0.8, 128
 	var gotMu sync.Mutex
 	var got struct {
-		Model  string `json:"model"`
-		Prompt string `json:"prompt"`
-		Stream bool   `json:"stream"`
+		Model   string `json:"model"`
+		Prompt  string `json:"prompt"`
+		Stream  bool   `json:"stream"`
 		Options struct {
 			Temperature float64  `json:"temperature"`
 			TopP        float64  `json:"top_p"`
@@ -56,7 +69,7 @@ func TestOllamaGenerateTranslatesCommonRequestAndResponse(t *testing.T) {
 	}
 	output, err := (Ollama{}).Execute(context.Background(),
 		connectors.Instance{ID: "ollama-test", TypeID: "ollama", BaseURL: server.URL},
-		connectors.Operation{ID: "inference.generate"}, input)
+		resolveBuiltinOperation(t, "ollama", "inference.generate"), input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +119,7 @@ func TestLlamaCPPGenerateTranslatesCommonRequestAndResponse(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []any{map[string]any{"text": "hello from llama.cpp", "finish_reason": "stop"}},
-			"usage": map[string]any{"prompt_tokens": 13, "completion_tokens": 9, "total_tokens": 22},
+			"usage":   map[string]any{"prompt_tokens": 13, "completion_tokens": 9, "total_tokens": 22},
 		})
 	}))
 	defer server.Close()
@@ -121,7 +134,7 @@ func TestLlamaCPPGenerateTranslatesCommonRequestAndResponse(t *testing.T) {
 	}
 	output, err := (LlamaCPP{}).Execute(context.Background(),
 		connectors.Instance{ID: "llama-local", TypeID: "llama.cpp", BaseURL: server.URL},
-		connectors.Operation{ID: "inference.generate"}, input)
+		resolveBuiltinOperation(t, "llama.cpp", "inference.generate"), input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,12 +165,11 @@ func TestLlamaCPPRejectsCompletionWithoutChoices(t *testing.T) {
 	input := json.RawMessage(`{"model":"served-model","prompt":"say hello"}`)
 	_, err := (LlamaCPP{}).Execute(context.Background(),
 		connectors.Instance{ID: "llama-local", TypeID: "llama.cpp", BaseURL: server.URL},
-		connectors.Operation{ID: "inference.generate"}, input)
+		resolveBuiltinOperation(t, "llama.cpp", "inference.generate"), input)
 	if err == nil {
 		t.Fatal("expected an empty choices response to fail")
 	}
 }
-
 
 func TestLlamaCPPListsServedModelAndAvailableMetadata(t *testing.T) {
 	var calledPath string
@@ -171,17 +183,17 @@ func TestLlamaCPPListsServedModelAndAvailableMetadata(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"object": "list",
 			"data": []any{map[string]any{
-				"id": "../models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
-				"object": "model",
+				"id":       "../models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
+				"object":   "model",
 				"owned_by": "llamacpp",
-				"meta": map[string]any{"size": 4912898304, "n_params": 8030261312},
+				"meta":     map[string]any{"size": 4912898304, "n_params": 8030261312},
 			}},
 		})
 	}))
 	defer server.Close()
 
 	resources, err := (LlamaCPP{}).ListModelResources(context.Background(),
-		connectors.Instance{ID: "llama-local", TypeID: "llama.cpp", BaseURL: server.URL})
+		connectors.Instance{ID: "llama-local", TypeID: "llama.cpp", BaseURL: server.URL}, resolveBuiltinOperation(t, "llama.cpp", "resource.models.list"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,13 +215,13 @@ func TestLlamaCPPInventoryAllowsNullMetadataWhileModelLoads(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"object": "list",
-			"data": []any{map[string]any{"id": "my-served-alias", "meta": nil}},
+			"data":   []any{map[string]any{"id": "my-served-alias", "meta": nil}},
 		})
 	}))
 	defer server.Close()
 
 	resources, err := (LlamaCPP{}).ListModelResources(context.Background(),
-		connectors.Instance{ID: "llama-local", TypeID: "llama.cpp", BaseURL: server.URL})
+		connectors.Instance{ID: "llama-local", TypeID: "llama.cpp", BaseURL: server.URL}, resolveBuiltinOperation(t, "llama.cpp", "resource.models.list"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +237,7 @@ func TestLlamaCPPInventoryRejectsMissingDataArray(t *testing.T) {
 	}))
 	defer server.Close()
 	_, err := (LlamaCPP{}).ListModelResources(context.Background(),
-		connectors.Instance{ID: "llama-local", TypeID: "llama.cpp", BaseURL: server.URL})
+		connectors.Instance{ID: "llama-local", TypeID: "llama.cpp", BaseURL: server.URL}, resolveBuiltinOperation(t, "llama.cpp", "resource.models.list"))
 	if err == nil {
 		t.Fatal("expected missing data array to fail")
 	}

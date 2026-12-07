@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"romy/internal/connectors"
 	"sort"
 	"strconv"
 	"strings"
@@ -568,7 +569,21 @@ func (m *Manager) statusFor(backend config.Backend, runtime config.ProviderRunti
 }
 
 func (m *Manager) providerResponds(ctx context.Context, baseURL string) bool {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/api/version", nil)
+	operation, err := connectors.BuiltinEndpointRegistry().Resolve(
+		"ollama", "connector.version",
+	)
+	if err != nil || len(operation.Bindings) != 1 {
+		return false
+	}
+	binding := operation.Bindings[0]
+	if binding.Protocol != "http-json" || binding.Method != http.MethodGet {
+		return false
+	}
+	target, err := connectors.ResolveBindingURL(baseURL, binding)
+	if err != nil {
+		return false
+	}
+	req, err := http.NewRequestWithContext(ctx, binding.Method, target, nil)
 	if err != nil {
 		return false
 	}

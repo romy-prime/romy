@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
+	"romy/internal/connectors"
 	"sort"
 	"strings"
 	"time"
@@ -202,18 +202,27 @@ func (s *Service) DiscoverModelStores(ctx context.Context) ModelStoreDiscovery {
 }
 
 func inspectOllamaProviderLock(parent context.Context, rawBaseURL string) (status, version string, err error) {
-	base, err := url.Parse(strings.TrimSpace(rawBaseURL))
-	if err != nil || base.Host == "" || (base.Scheme != "http" && base.Scheme != "https") {
-		return "unavailable", "", fmt.Errorf("invalid Ollama endpoint URL")
+	operation, err := connectors.BuiltinEndpointRegistry().Resolve(
+		"ollama", "connector.version",
+	)
+	if err != nil || len(operation.Bindings) != 1 {
+		return "unavailable", "", fmt.Errorf("Ollama version endpoint binding is unavailable")
 	}
-	base.Path = strings.TrimRight(base.Path, "/") + "/api/version"
-	base.RawQuery, base.Fragment = "", ""
-	ctx, cancel := context.WithTimeout(parent, 1500*time.Millisecond)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), nil)
+	binding := operation.Bindings[0]
+	if binding.Protocol != "http-json" || binding.Method != http.MethodGet {
+		return "unavailable", "", fmt.Errorf("unsupported Ollama version endpoint binding")
+	}
+	target, err := connectors.ResolveBindingURL(rawBaseURL, binding)
 	if err != nil {
 		return "unavailable", "", err
 	}
+	ctx, cancel := context.WithTimeout(parent, 1500*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, binding.Method, target, nil)
+	if err != nil {
+		return "unavailable", "", err
+	}
+
 	client := &http.Client{Timeout: 1500 * time.Millisecond}
 	response, err := client.Do(req)
 	if err != nil {

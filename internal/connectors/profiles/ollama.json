@@ -4,70 +4,157 @@
   "category": "inference",
   "definition_version": "1",
   "description": "Ollama native HTTP API for model inventory, lifecycle and inference.",
-  "protocols": ["http-json"],
-  "modalities": ["text"],
-  "resources": ["models", "running-models"],
+  "protocols": [
+    "http-json"
+  ],
+  "modalities": [
+    "text"
+  ],
+  "resources": [
+    "models",
+    "running-models"
+  ],
   "operations": [
     {
       "id": "connector.version",
       "support": "native",
       "modality": "metadata",
-      "native_bindings": [{"protocol": "http-json", "method": "GET", "path": "/api/version"}]
+      "native_bindings": [
+        {
+          "protocol": "http-json",
+          "method": "GET",
+          "path": "/api/version"
+        }
+      ]
     },
     {
       "id": "connector.health",
       "support": "conditional",
       "modality": "health",
-      "native_bindings": [{
-        "protocol": "http-json",
-        "method": "GET",
-        "path": "/api/version",
-        "response_transform": "version-response-as-connectivity",
-        "conditions": ["API responds; this is not a dedicated readiness endpoint"]
-      }]
+      "native_bindings": [
+        {
+          "protocol": "http-json",
+          "method": "GET",
+          "path": "/api/version",
+          "response_transform": "version-response-as-connectivity",
+          "conditions": [
+            "API responds; this is not a dedicated readiness endpoint"
+          ]
+        }
+      ]
     },
     {
       "id": "resource.models.list",
       "support": "native",
       "modality": "models",
-      "native_bindings": [{"protocol": "http-json", "method": "GET", "path": "/api/tags"}]
+      "native_bindings": [
+        {
+          "protocol": "http-json",
+          "method": "GET",
+          "path": "/api/tags"
+        }
+      ]
+    },
+    {
+      "id": "resource.models.show",
+      "support": "native",
+      "modality": "text",
+      "description": "Read details for a model exposed by Ollama.",
+      "native_bindings": [
+        {
+          "protocol": "http-json",
+          "method": "POST",
+          "path": "/api/show"
+        }
+      ]
     },
     {
       "id": "resource.models.running",
       "support": "native",
       "modality": "models",
-      "native_bindings": [{"protocol": "http-json", "method": "GET", "path": "/api/ps"}]
+      "native_bindings": [
+        {
+          "protocol": "http-json",
+          "method": "GET",
+          "path": "/api/ps"
+        }
+      ]
     },
     {
       "id": "inference.generate",
       "support": "native",
       "modality": "text",
-      "native_bindings": [{"protocol": "http-json", "method": "POST", "path": "/api/generate", "streaming": true}]
+      "request_schema": {
+        "id": "romy.inference.generate.request",
+        "version": "1"
+      },
+      "response_schema": {
+        "id": "romy.inference.generate.response",
+        "version": "1"
+      },
+      "native_bindings": [
+        {
+          "protocol": "http-json",
+          "method": "POST",
+          "path": "/api/generate",
+          "streaming": true,
+          "request_transform": "romy-generation-to-ollama-generate",
+          "response_transform": "ollama-generate-to-romy-generation"
+        }
+      ]
     },
     {
       "id": "inference.chat",
       "support": "native",
       "modality": "text",
-      "native_bindings": [{"protocol": "http-json", "method": "POST", "path": "/api/chat", "streaming": true}]
+      "native_bindings": [
+        {
+          "protocol": "http-json",
+          "method": "POST",
+          "path": "/api/chat",
+          "streaming": true
+        }
+      ]
     },
     {
       "id": "inference.embed",
       "support": "conditional",
       "modality": "embeddings",
-      "native_bindings": [{"protocol": "http-json", "method": "POST", "path": "/api/embed"}],
-      "limitations": ["Requires an embedding-capable model."]
+      "native_bindings": [
+        {
+          "protocol": "http-json",
+          "method": "POST",
+          "path": "/api/embed"
+        }
+      ],
+      "limitations": [
+        "Requires an embedding-capable model."
+      ]
     },
     {
       "id": "resource.models.install",
       "support": "native",
       "modality": "models",
-      "native_bindings": [{"protocol": "http-json", "method": "POST", "path": "/api/pull", "streaming": true}]
+      "native_bindings": [
+        {
+          "protocol": "http-json",
+          "method": "POST",
+          "path": "/api/pull",
+          "streaming": true
+        }
+      ]
     },
     {
       "id": "resource.models.delete",
       "support": "native",
       "modality": "models",
-      "native_bindings": [{"protocol": "http-json", "method": "DELETE", "path": "/api/delete"}]
+      "native_bindings": [
+        {
+          "protocol": "http-json",
+          "method": "DELETE",
+          "path": "/api/delete"
+        }
+      ]
     }
   ],
   "limitations": [
@@ -78,5 +165,10 @@
     "https://docs.ollama.com/api",
     "https://github.com/ollama/ollama/blob/main/docs/api.md"
   ],
-  "lifecycle": {"start": false, "stop": false, "install": true, "update": false}
+  "lifecycle": {
+    "start": false,
+    "stop": false,
+    "install": true,
+    "update": false
+  }
 }

@@ -129,3 +129,21 @@ router is proposal-only. Those are outstanding implementation gaps, not
 design rules. The authoritative design is recorded in
 `docs/project-governance.md`, `docs/architecture-status.md`,
 `docs/ai-ecosystem-api-scope.md` and `docs/connector-api-foundation.md`.
+
+## Connector API / Level 3 Core increment — 2026-12-07
+
+- The common `inference.generate` v1 request/response contract is versioned,
+  registered against its operation ID and validated at connector dispatch.
+- Configured, enabled external Ollama and llama.cpp endpoints support
+  read-only model inventory through the existing provider or connector
+  inventory interface. Their results enter the existing unified catalogue.
+- Configured, enabled external endpoints can execute the implemented typed
+  `inference.generate` operation through Core without Romy taking lifecycle
+  ownership.
+- External process/device diagnostics, model-store/process discovery,
+  install/delete, assignments and the legacy internal task-router candidate
+  path remain owner-gated. The endpoint registry and broader connector-backed
+  routing are still pending.
+- `gofmt`, `git diff --check` and `go test ./...` passed on the isolated
+  `feature/connector-api-foundation` worktree. The full suite reported
+  18 package results. No commit or push was performed.

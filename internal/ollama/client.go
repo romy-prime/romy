@@ -12,29 +12,65 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"romy/internal/connectors"
 )
 
 type Client struct {
 	BaseURL    string
 	HTTPClient *http.Client
+	endpoints  *connectors.EndpointRegistry
 }
 
 func New(baseURL string) *Client {
-	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), HTTPClient: &http.Client{Timeout: 12 * time.Second}}
+	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), HTTPClient: &http.Client{Timeout: 12 * time.Second}, endpoints: connectors.BuiltinEndpointRegistry()}
 }
 
-func (c *Client) endpoint(path string) string { return c.BaseURL + path }
+// resolveBinding obtains the HTTP method and endpoint path from the
+// shared connector profile. The Ollama client does not maintain its own map.
+func (c *Client) resolveBinding(operationID string) (connectors.NativeBinding, string, error) {
+	if c.endpoints == nil {
+		return connectors.NativeBinding{}, "", errors.New("Ollama endpoint registry is not initialized")
+	}
+	operation, err := c.endpoints.Resolve("ollama", operationID)
+	if err != nil {
+		return connectors.NativeBinding{}, "", err
+	}
+	if len(operation.Bindings) != 1 {
+		return connectors.NativeBinding{}, "", fmt.Errorf(
+			"Ollama operation %q must have exactly one endpoint binding", operationID,
+		)
+	}
 
-func (c *Client) doJSON(ctx context.Context, method, path string, body any, out any) error {
-	var r io.Reader
+	binding := operation.Bindings[0]
+	if binding.Protocol != "http-json" {
+		return connectors.NativeBinding{}, "", fmt.Errorf(
+			"Ollama operation %q has unsupported protocol %q",
+			operationID, binding.Protocol,
+		)
+	}
+	target, err := connectors.ResolveBindingURL(c.BaseURL, binding)
+	if err != nil {
+		return connectors.NativeBinding{}, "", err
+	}
+	return binding, target, nil
+}
+
+func (c *Client) doJSON(ctx context.Context, operationID string, body any, out any) error {
+	binding, target, err := c.resolveBinding(operationID)
+	if err != nil {
+		return err
+	}
+
+	var requestBody io.Reader
 	if body != nil {
-		b, err := json.Marshal(body)
+		encoded, err := json.Marshal(body)
 		if err != nil {
 			return err
 		}
-		r = bytes.NewReader(b)
+		requestBody = bytes.NewReader(encoded)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.endpoint(path), r)
+	req, err := http.NewRequestWithContext(ctx, binding.Method, target, requestBody)
 	if err != nil {
 		return err
 	}
@@ -66,7 +102,7 @@ type Version struct {
 
 func (c *Client) Version(ctx context.Context) (Version, error) {
 	var out Version
-	err := c.doJSON(ctx, http.MethodGet, "/api/version", nil, &out)
+	err := c.doJSON(ctx, "connector.version", nil, &out)
 	return out, err
 }
 
@@ -94,7 +130,7 @@ type modelList struct {
 
 func (c *Client) ListModels(ctx context.Context) ([]Model, error) {
 	var out modelList
-	if err := c.doJSON(ctx, http.MethodGet, "/api/tags", nil, &out); err != nil {
+	if err := c.doJSON(ctx, "resource.models.list", nil, &out); err != nil {
 		return nil, err
 	}
 	return out.Models, nil
@@ -113,7 +149,7 @@ type runningList struct {
 
 func (c *Client) RunningModels(ctx context.Context) ([]RunningModel, error) {
 	var out runningList
-	if err := c.doJSON(ctx, http.MethodGet, "/api/ps", nil, &out); err != nil {
+	if err := c.doJSON(ctx, "resource.models.running", nil, &out); err != nil {
 		return nil, err
 	}
 	return out.Models, nil
@@ -148,7 +184,7 @@ func (c *Client) GenerateJSON(ctx context.Context, model, prompt string) (string
 		var out struct {
 			Response string `json:"response"`
 		}
-		if err := request.doJSON(ctx, http.MethodPost, "/api/generate", body, &out); err != nil {
+		if err := request.doJSON(ctx, "inference.generate", body, &out); err != nil {
 			return "", err
 		}
 		return out.Response, nil
@@ -212,7 +248,7 @@ func routingProposalSchema() map[string]any {
 
 func (c *Client) ShowModel(ctx context.Context, name string) (ShowResponse, error) {
 	var out ShowResponse
-	err := c.doJSON(ctx, http.MethodPost, "/api/show", map[string]any{"model": name}, &out)
+	err := c.doJSON(ctx, "resource.models.show", map[string]any{"model": name}, &out)
 	return out, err
 }
 
@@ -228,7 +264,11 @@ type PullEvent struct {
 // storage location; this client never copies model blobs itself.
 func (c *Client) Pull(ctx context.Context, model string, onProgress func(PullEvent)) error {
 	body, _ := json.Marshal(map[string]any{"model": model, "stream": true})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint("/api/pull"), bytes.NewReader(body))
+	binding, target, err := c.resolveBinding("resource.models.install")
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, binding.Method, target, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -276,7 +316,7 @@ func (c *Client) Pull(ctx context.Context, model string, onProgress func(PullEve
 }
 
 func (c *Client) DeleteModel(ctx context.Context, name string) error {
-	return c.doJSON(ctx, http.MethodDelete, "/api/delete", map[string]any{"model": name}, nil)
+	return c.doJSON(ctx, "resource.models.delete", map[string]any{"model": name}, nil)
 }
 
 func ValidateModelName(name string) error {
@@ -307,7 +347,6 @@ func ValidateModelName(name string) error {
 	}
 	return nil
 }
-
 
 // NormalizeModelName returns Ollama's canonical model identifier. Ollama treats
 // an omitted tag as the default "latest" tag; making that implicit tag explicit

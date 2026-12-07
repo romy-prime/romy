@@ -26,66 +26,55 @@ type Ollama struct {
 func (Ollama) TypeID() string { return "ollama" }
 
 func (a Ollama) Execute(ctx context.Context, instance connectors.Instance, operation connectors.Operation, input json.RawMessage) (json.RawMessage, error) {
-	if operation.ID != "inference.generate" {
+	if operation.ID != connectors.GenerateOperationID {
 		return nil, fmt.Errorf("Ollama adapter does not implement operation %q", operation.ID)
 	}
-	var common connectors.GenerateRequest
-	if err := json.Unmarshal(input, &common); err != nil {
-		return nil, fmt.Errorf("decode Romy generation request: %w", err)
+	if len(operation.Bindings) != 1 {
+		return nil, fmt.Errorf("Ollama inference.generate requires one resolved endpoint binding")
 	}
-	if err := common.Validate(); err != nil {
+
+	binding := operation.Bindings[0]
+	if binding.Protocol != "http-json" || binding.Method != http.MethodPost {
+		return nil, fmt.Errorf("Ollama inference.generate has an unsupported endpoint binding")
+	}
+
+	response, err := executeTranslatedJSON(
+		ctx, a.client(), instance.BaseURL, binding, input,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("Ollama inference.generate: %w", err)
+	}
+	return response, nil
+}
+
+// executeTranslatedJSON applies the endpoint registry's request and response
+// mappings around the shared native JSON transport.
+func executeTranslatedJSON(
+	ctx context.Context,
+	client *http.Client,
+	baseURL string,
+	binding connectors.NativeBinding,
+	input json.RawMessage,
+) (json.RawMessage, error) {
+	registry := connectors.BuiltinEndpointRegistry()
+
+	nativeRequest, err := registry.TransformRequest(binding, input)
+	if err != nil {
+		return nil, fmt.Errorf("translate common request: %w", err)
+	}
+
+	var nativeResponse json.RawMessage
+	if err := requestJSON(
+		ctx, client, baseURL, binding, nativeRequest, &nativeResponse,
+	); err != nil {
 		return nil, err
 	}
 
-	options := make(map[string]any)
-	if common.Temperature != nil {
-		options["temperature"] = *common.Temperature
+	normalized, err := registry.TransformResponse(binding, nativeResponse)
+	if err != nil {
+		return nil, fmt.Errorf("translate native response: %w", err)
 	}
-	if common.TopP != nil {
-		options["top_p"] = *common.TopP
-	}
-	if common.MaxTokens != nil {
-		options["num_predict"] = *common.MaxTokens
-	}
-	if len(common.Stop) > 0 {
-		options["stop"] = common.Stop
-	}
-	nativeRequest := map[string]any{
-		"model":  common.Model,
-		"prompt": common.Prompt,
-		"stream": false,
-	}
-	if len(options) > 0 {
-		nativeRequest["options"] = options
-	}
-	var nativeResponse struct {
-		Response          string `json:"response"`
-		Done              bool   `json:"done"`
-		DoneReason        string `json:"done_reason"`
-		PromptEvalCount   int64  `json:"prompt_eval_count"`
-		EvalCount         int64  `json:"eval_count"`
-	}
-	if err := postJSON(ctx, a.client(), instance.BaseURL, "/api/generate", nativeRequest, &nativeResponse); err != nil {
-		return nil, fmt.Errorf("Ollama inference.generate: %w", err)
-	}
-	finishReason := nativeResponse.DoneReason
-	if finishReason == "" && nativeResponse.Done {
-		finishReason = "stop"
-	}
-	var usage *connectors.GenerateUsage
-	if nativeResponse.PromptEvalCount > 0 || nativeResponse.EvalCount > 0 {
-		usage = &connectors.GenerateUsage{
-			PromptTokens:     nativeResponse.PromptEvalCount,
-			CompletionTokens: nativeResponse.EvalCount,
-			TotalTokens:      nativeResponse.PromptEvalCount + nativeResponse.EvalCount,
-		}
-	}
-	return json.Marshal(connectors.GenerateResponse{
-		Text:         nativeResponse.Response,
-		Done:         nativeResponse.Done,
-		FinishReason: finishReason,
-		Usage:        usage,
-	})
+	return normalized, nil
 }
 
 func (a Ollama) client() *http.Client { return clientOrDefault(a.HTTPClient) }
@@ -97,103 +86,58 @@ type LlamaCPP struct {
 func (LlamaCPP) TypeID() string { return "llama.cpp" }
 
 func (a LlamaCPP) Execute(ctx context.Context, instance connectors.Instance, operation connectors.Operation, input json.RawMessage) (json.RawMessage, error) {
-	if operation.ID != "inference.generate" {
+	if operation.ID != connectors.GenerateOperationID {
 		return nil, fmt.Errorf("llama.cpp adapter does not implement operation %q", operation.ID)
 	}
-	var common connectors.GenerateRequest
-	if err := json.Unmarshal(input, &common); err != nil {
-		return nil, fmt.Errorf("decode Romy generation request: %w", err)
+	if len(operation.Bindings) != 1 {
+		return nil, fmt.Errorf("llama.cpp inference.generate requires one resolved endpoint binding")
 	}
-	if err := common.Validate(); err != nil {
-		return nil, err
+
+	binding := operation.Bindings[0]
+	if binding.Protocol != "openai-compatible" || binding.Method != http.MethodPost {
+		return nil, fmt.Errorf("llama.cpp inference.generate has an unsupported endpoint binding")
 	}
-	nativeRequest := map[string]any{
-		"model":  common.Model,
-		"prompt": common.Prompt,
-		"stream": false,
-	}
-	if common.Temperature != nil {
-		nativeRequest["temperature"] = *common.Temperature
-	}
-	if common.TopP != nil {
-		nativeRequest["top_p"] = *common.TopP
-	}
-	if common.MaxTokens != nil {
-		nativeRequest["max_tokens"] = *common.MaxTokens
-	}
-	if len(common.Stop) > 0 {
-		nativeRequest["stop"] = common.Stop
-	}
-	var nativeResponse struct {
-		Choices []struct {
-			Text         string `json:"text"`
-			FinishReason string `json:"finish_reason"`
-		} `json:"choices"`
-		Usage struct {
-			PromptTokens     int64 `json:"prompt_tokens"`
-			CompletionTokens int64 `json:"completion_tokens"`
-			TotalTokens      int64 `json:"total_tokens"`
-		} `json:"usage"`
-	}
-	if err := postJSON(ctx, a.client(), instance.BaseURL, "/v1/completions", nativeRequest, &nativeResponse); err != nil {
+
+	response, err := executeTranslatedJSON(
+		ctx, a.client(), instance.BaseURL, binding, input,
+	)
+	if err != nil {
 		return nil, fmt.Errorf("llama.cpp inference.generate: %w", err)
 	}
-	if len(nativeResponse.Choices) == 0 {
-		return nil, errors.New("llama.cpp completion response contains no choices")
-	}
-	choice := nativeResponse.Choices[0]
-	var usage *connectors.GenerateUsage
-	if nativeResponse.Usage.PromptTokens > 0 || nativeResponse.Usage.CompletionTokens > 0 || nativeResponse.Usage.TotalTokens > 0 {
-		totalTokens := nativeResponse.Usage.TotalTokens
-		if totalTokens == 0 {
-			totalTokens = nativeResponse.Usage.PromptTokens + nativeResponse.Usage.CompletionTokens
-		}
-		usage = &connectors.GenerateUsage{
-			PromptTokens:     nativeResponse.Usage.PromptTokens,
-			CompletionTokens: nativeResponse.Usage.CompletionTokens,
-			TotalTokens:      totalTokens,
-		}
-	}
-	return json.Marshal(connectors.GenerateResponse{
-		Text:         choice.Text,
-		Done:         true,
-		FinishReason: choice.FinishReason,
-		Usage:        usage,
-	})
+	return response, nil
 }
 
 // ListModelResources reads the model or models served by this llama.cpp
 // endpoint. Standard llama-server /v1/models reports the served model, not a
 // filesystem-wide inventory; metadata may be absent while the model loads.
-func (a LlamaCPP) ListModelResources(ctx context.Context, instance connectors.Instance) ([]connectors.ModelResource, error) {
-	var response struct {
-		Object string `json:"object"`
-		Data   []struct {
-			ID   string `json:"id"`
-			Meta *struct {
-				Size   int64 `json:"size"`
-				NParams int64 `json:"n_params"`
-			} `json:"meta"`
-		} `json:"data"`
+
+func (a LlamaCPP) ListModelResources(ctx context.Context, instance connectors.Instance, operation connectors.Operation) ([]connectors.ModelResource, error) {
+	if len(operation.Bindings) != 1 {
+		return nil, fmt.Errorf("llama.cpp model inventory requires one resolved endpoint binding")
 	}
-	if err := getJSON(ctx, a.client(), instance.BaseURL, "/v1/models", &response); err != nil {
+
+	binding := operation.Bindings[0]
+	if binding.Protocol != "openai-compatible" || binding.Method != http.MethodGet {
+		return nil, fmt.Errorf("llama.cpp model inventory has an unsupported endpoint binding")
+	}
+
+	var nativeResponse json.RawMessage
+	if err := requestJSON(
+		ctx, a.client(), instance.BaseURL, binding, nil, &nativeResponse,
+	); err != nil {
 		return nil, fmt.Errorf("llama.cpp model inventory: %w", err)
 	}
-	if response.Data == nil {
-		return nil, errors.New("llama.cpp model inventory response has no data array")
+
+	normalized, err := connectors.BuiltinEndpointRegistry().TransformResponse(
+		binding, nativeResponse,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("llama.cpp model inventory translation: %w", err)
 	}
-	resources := make([]connectors.ModelResource, 0, len(response.Data))
-	for _, model := range response.Data {
-		id := strings.TrimSpace(model.ID)
-		if id == "" {
-			continue
-		}
-		resource := connectors.ModelResource{ID: id, Name: id}
-		if model.Meta != nil {
-			resource.SizeBytes = model.Meta.Size
-			resource.ParameterCount = model.Meta.NParams
-		}
-		resources = append(resources, resource)
+
+	var resources []connectors.ModelResource
+	if err := json.Unmarshal(normalized, &resources); err != nil {
+		return nil, fmt.Errorf("decode normalized llama.cpp model inventory: %w", err)
 	}
 	return resources, nil
 }
@@ -283,4 +227,60 @@ func endpointURL(baseURL, endpoint string) (string, error) {
 	parsed.RawQuery = ""
 	parsed.Fragment = ""
 	return parsed.String(), nil
+}
+
+// requestJSON sends JSON through a connector profile's resolved endpoint binding.
+func requestJSON(
+	ctx context.Context,
+	client *http.Client,
+	baseURL string,
+	binding connectors.NativeBinding,
+	input any,
+	output any,
+) error {
+	target, err := connectors.ResolveBindingURL(baseURL, binding)
+	if err != nil {
+		return err
+	}
+
+	var body io.Reader
+	if input != nil {
+		encoded, err := json.Marshal(input)
+		if err != nil {
+			return fmt.Errorf("encode native request: %w", err)
+		}
+		body = bytes.NewReader(encoded)
+	}
+
+	request, err := http.NewRequestWithContext(ctx, binding.Method, target, body)
+	if err != nil {
+		return fmt.Errorf("create native request: %w", err)
+	}
+	if input != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	request.Header.Set("Accept", "application/json")
+
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("send native request: %w", err)
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		message, _ := io.ReadAll(io.LimitReader(response.Body, maxErrorBytes))
+		return fmt.Errorf(
+			"native API returned HTTP %d: %s",
+			response.StatusCode, strings.TrimSpace(string(message)),
+		)
+	}
+
+	if output == nil {
+		return nil
+	}
+	decoder := json.NewDecoder(io.LimitReader(response.Body, maxResponseBytes))
+	if err := decoder.Decode(output); err != nil {
+		return fmt.Errorf("decode native response: %w", err)
+	}
+	return nil
 }

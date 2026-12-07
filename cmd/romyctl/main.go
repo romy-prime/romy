@@ -185,6 +185,8 @@ func dispatch(c *apiClient, args []string, jsonOutput bool) error {
 		return runtimeCommand(c, args[1:], jsonOutput)
 	case "capabilities":
 		return capabilitiesCommand(c, args[1:], jsonOutput)
+	case "connectors":
+		return connectorsCommand(c, args[1:], jsonOutput)
 	case "models":
 		return modelsCommand(c, args[1:], jsonOutput)
 	case "router":
@@ -919,6 +921,11 @@ Commands:
   backends update <backend-id> [--target auto|cpu|igpu|gpu|unverified]
   backends add --id <id> --name <name> --url <url> [--provider <registered-provider>] [--target unverified]
   capabilities list
+  connectors types
+  connectors list
+  connectors show <connector-id>
+  connectors capabilities <connector-id>
+  connectors generate --backend <id> --model <name> --prompt <text> [--temperature n] [--top-p n] [--max-tokens n] [--stop sequence]
   models list [--backend <backend-id>]
   models catalog
   router plan --task <description>

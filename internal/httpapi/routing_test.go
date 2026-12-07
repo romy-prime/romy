@@ -101,106 +101,164 @@ func TestRouterPlanAPIIsReadOnlyAndReportsDispatcher(t *testing.T) {
 	}
 }
 
-
 func TestConnectorTypeAPIListsProfilesAndReturnsNativeMappings(t *testing.T) {
 	root := t.TempDir()
 	configPath := filepath.Join(root, "config.json")
 	service, err := app.NewServiceWithProviders(configPath, filepath.Join(root, "jobs.json"), providers.OllamaAdapter{})
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = service.Close(context.Background()) })
 	handler := New(service, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	response := requestJSON(t, handler, http.MethodGet, "/api/v1/connector-types", nil)
-	if response.Code != http.StatusOK { t.Fatalf("list connector types status = %d, body=%s", response.Code, response.Body.String()) }
-	var listing struct {
-		OK bool `json:"ok"`
-		Types []struct { ID string `json:"id"` } `json:"connector_types"`
+	if response.Code != http.StatusOK {
+		t.Fatalf("list connector types status = %d, body=%s", response.Code, response.Body.String())
 	}
-	if err := json.Unmarshal(response.Body.Bytes(), &listing); err != nil { t.Fatal(err) }
+	var listing struct {
+		OK    bool `json:"ok"`
+		Types []struct {
+			ID string `json:"id"`
+		} `json:"connector_types"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &listing); err != nil {
+		t.Fatal(err)
+	}
 	if !listing.OK || len(listing.Types) != 2 || listing.Types[0].ID != "llama.cpp" || listing.Types[1].ID != "ollama" {
 		t.Fatalf("unexpected connector type list: %#v", listing)
 	}
 
 	response = requestJSON(t, handler, http.MethodGet, "/api/v1/connector-types/llama.cpp", nil)
-	if response.Code != http.StatusOK { t.Fatalf("get llama.cpp type status = %d, body=%s", response.Code, response.Body.String()) }
+	if response.Code != http.StatusOK {
+		t.Fatalf("get llama.cpp type status = %d, body=%s", response.Code, response.Body.String())
+	}
 	var profile struct {
-		ID string `json:"id"`
+		ID         string `json:"id"`
 		Operations []struct {
-			ID string `json:"id"`
-			Support string `json:"support"`
-			Bindings []struct { Path string `json:"path"` } `json:"native_bindings"`
+			ID            string `json:"id"`
+			Support       string `json:"support"`
+			RequestSchema *struct {
+				ID      string `json:"id"`
+				Version string `json:"version"`
+			} `json:"request_schema"`
+			ResponseSchema *struct {
+				ID      string `json:"id"`
+				Version string `json:"version"`
+			} `json:"response_schema"`
+			Bindings []struct {
+				Path string `json:"path"`
+			} `json:"native_bindings"`
 		} `json:"operations"`
 	}
-	if err := json.Unmarshal(response.Body.Bytes(), &profile); err != nil { t.Fatal(err) }
-	if profile.ID != "llama.cpp" { t.Fatalf("unexpected connector profile: %#v", profile) }
+	if err := json.Unmarshal(response.Body.Bytes(), &profile); err != nil {
+		t.Fatal(err)
+	}
+	if profile.ID != "llama.cpp" {
+		t.Fatalf("unexpected connector profile: %#v", profile)
+	}
 	foundChat := false
 	foundUnsupportedInstall := false
+	foundGenerateContract := false
 	for _, operation := range profile.Operations {
-		if operation.ID == "inference.chat" && len(operation.Bindings) == 1 && operation.Bindings[0].Path == "/v1/chat/completions" { foundChat = true }
-		if operation.ID == "resource.models.install" && operation.Support == "unsupported" { foundUnsupportedInstall = true }
+		if operation.ID == "inference.chat" && len(operation.Bindings) == 1 && operation.Bindings[0].Path == "/v1/chat/completions" {
+			foundChat = true
+		}
+		if operation.ID == "resource.models.install" && operation.Support == "unsupported" {
+			foundUnsupportedInstall = true
+		}
+		if operation.ID == "inference.generate" &&
+			operation.RequestSchema != nil && operation.ResponseSchema != nil &&
+			operation.RequestSchema.ID == "romy.inference.generate.request" &&
+			operation.RequestSchema.Version == "1" &&
+			operation.ResponseSchema.ID == "romy.inference.generate.response" &&
+			operation.ResponseSchema.Version == "1" {
+			foundGenerateContract = true
+		}
 	}
-	if !foundChat || !foundUnsupportedInstall { t.Fatalf("llama.cpp profile omitted native mapping or unsupported lifecycle fact: %#v", profile.Operations) }
+	if !foundChat || !foundUnsupportedInstall || !foundGenerateContract {
+		t.Fatalf("llama.cpp profile omitted a native mapping, unsupported lifecycle fact, or typed common contract: %#v", profile.Operations)
+	}
 
 	response = requestJSON(t, handler, http.MethodGet, "/api/v1/connector-types/not-installed", nil)
-	if response.Code != http.StatusNotFound { t.Fatalf("unknown connector type status = %d, want 404", response.Code) }
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("unknown connector type status = %d, want 404", response.Code)
+	}
 }
-
 
 func TestConnectorInstanceAPISeparatesDeclarationFromObservation(t *testing.T) {
 	root := t.TempDir()
 	configPath := filepath.Join(root, "config.json")
 	store, err := config.NewStore(configPath)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := store.Update(func(c *config.Config) error {
 		c.Backends = []config.Backend{{
 			ID: "llama-local", Name: "llama.cpp local", Provider: "llama.cpp",
 			BaseURL: "http://user:secret@127.0.0.1:8080", Enabled: true,
 		}}
 		return nil
-	}); err != nil { t.Fatal(err) }
+	}); err != nil {
+		t.Fatal(err)
+	}
 	service, err := app.NewServiceWithProviders(configPath, filepath.Join(root, "jobs.json"), providers.OllamaAdapter{})
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = service.Close(context.Background()) })
 	handler := New(service, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	listed := requestJSON(t, handler, http.MethodGet, "/api/v1/connectors", nil)
-	if listed.Code != http.StatusOK { t.Fatalf("list connectors status = %d, body=%s", listed.Code, listed.Body.String()) }
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list connectors status = %d, body=%s", listed.Code, listed.Body.String())
+	}
 	var response struct {
 		Connectors []struct {
-			ID string `json:"id"`
-			TypeID string `json:"type_id"`
-			Ownership string `json:"ownership"`
+			ID           string `json:"id"`
+			TypeID       string `json:"type_id"`
+			Ownership    string `json:"ownership"`
 			Connectivity string `json:"connectivity"`
-			BaseURL string `json:"base_url"`
+			BaseURL      string `json:"base_url"`
 		} `json:"connectors"`
 	}
-	if err := json.Unmarshal(listed.Body.Bytes(), &response); err != nil { t.Fatal(err) }
-	if len(response.Connectors) != 1 { t.Fatalf("unexpected connector instances: %#v", response.Connectors) }
+	if err := json.Unmarshal(listed.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Connectors) != 1 {
+		t.Fatalf("unexpected connector instances: %#v", response.Connectors)
+	}
 	instance := response.Connectors[0]
 	if instance.ID != "llama-local" || instance.TypeID != "llama.cpp" || instance.Ownership != "external" || instance.Connectivity != "unknown" {
 		t.Fatalf("instance state conflated ownership or verification: %#v", instance)
 	}
-	if strings.Contains(instance.BaseURL, "secret") { t.Fatalf("connector response leaked URL credentials: %q", instance.BaseURL) }
+	if strings.Contains(instance.BaseURL, "secret") {
+		t.Fatalf("connector response leaked URL credentials: %q", instance.BaseURL)
+	}
 
 	capabilities := requestJSON(t, handler, http.MethodGet, "/api/v1/connectors/llama-local/capabilities", nil)
-	if capabilities.Code != http.StatusOK { t.Fatalf("connector capabilities status = %d, body=%s", capabilities.Code, capabilities.Body.String()) }
+	if capabilities.Code != http.StatusOK {
+		t.Fatalf("connector capabilities status = %d, body=%s", capabilities.Code, capabilities.Body.String())
+	}
 	var capabilityResponse struct {
 		Capabilities []struct {
 			OperationID string `json:"operation_id"`
-			Declared string `json:"declared"`
-			Observed string `json:"observed"`
+			Declared    string `json:"declared"`
+			Observed    string `json:"observed"`
 		} `json:"capabilities"`
 	}
-	if err := json.Unmarshal(capabilities.Body.Bytes(), &capabilityResponse); err != nil { t.Fatal(err) }
+	if err := json.Unmarshal(capabilities.Body.Bytes(), &capabilityResponse); err != nil {
+		t.Fatal(err)
+	}
 	foundUnsupportedInstall := false
 	for _, capability := range capabilityResponse.Capabilities {
 		if capability.OperationID == "resource.models.install" {
 			foundUnsupportedInstall = capability.Declared == "unsupported" && capability.Observed == "unknown"
 		}
 	}
-	if !foundUnsupportedInstall { t.Fatalf("expected declared unsupported / observed unknown model install capability: %#v", capabilityResponse.Capabilities) }
+	if !foundUnsupportedInstall {
+		t.Fatalf("expected declared unsupported / observed unknown model install capability: %#v", capabilityResponse.Capabilities)
+	}
 }
-
 
 func TestConnectorGenerateAPIUsesNativeOllamaAndLlamaCPPAdapters(t *testing.T) {
 	var mu sync.Mutex
@@ -226,7 +284,7 @@ func TestConnectorGenerateAPIUsesNativeOllamaAndLlamaCPPAdapters(t *testing.T) {
 		case "/v1/completions":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"choices": []any{map[string]any{"text": "llama.cpp result", "finish_reason": "stop"}},
-				"usage": map[string]any{"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
+				"usage":   map[string]any{"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
 			})
 		default:
 			http.NotFound(w, r)
@@ -277,7 +335,7 @@ func TestConnectorGenerateAPIUsesNativeOllamaAndLlamaCPPAdapters(t *testing.T) {
 			t.Fatalf("%s generation status = %d, body=%s", test.id, response.Code, response.Body.String())
 		}
 		var result struct {
-			OK     bool                       `json:"ok"`
+			OK     bool                        `json:"ok"`
 			Result connectors.GenerateResponse `json:"result"`
 		}
 		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
@@ -300,7 +358,6 @@ func TestConnectorGenerateAPIUsesNativeOllamaAndLlamaCPPAdapters(t *testing.T) {
 	}
 }
 
-
 func TestUnifiedCatalogueAPIIncludesConnectorOnlyLlamaCPPInventory(t *testing.T) {
 	nativeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
@@ -310,7 +367,7 @@ func TestUnifiedCatalogueAPIIncludesConnectorOnlyLlamaCPPInventory(t *testing.T)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"object": "list",
 			"data": []any{map[string]any{
-				"id": "served-alias",
+				"id":   "served-alias",
 				"meta": map[string]any{"size": 2_000_000_000, "n_params": 7_000_000_000},
 			}},
 		})
@@ -347,16 +404,16 @@ func TestUnifiedCatalogueAPIIncludesConnectorOnlyLlamaCPPInventory(t *testing.T)
 		t.Fatalf("unified catalogue status = %d, body=%s", response.Code, response.Body.String())
 	}
 	var payload struct {
-		OK bool `json:"ok"`
+		OK        bool `json:"ok"`
 		Catalogue struct {
 			Entries []struct {
-				Name string `json:"name"`
+				Name      string `json:"name"`
 				Artifacts []struct {
-					Providers []string `json:"providers"`
-					ParameterSize string `json:"parameter_size"`
+					Providers     []string `json:"providers"`
+					ParameterSize string   `json:"parameter_size"`
 					Installations []struct {
 						BackendID string `json:"backend_id"`
-						ModelID string `json:"model_id"`
+						ModelID   string `json:"model_id"`
 					} `json:"installations"`
 				} `json:"artifacts"`
 			} `json:"entries"`

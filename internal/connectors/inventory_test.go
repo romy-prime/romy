@@ -8,9 +8,10 @@ import (
 )
 
 type inventoryTestAdapter struct {
-	resources []ModelResource
-	err       error
-	calls     int
+	resources     []ModelResource
+	err           error
+	calls         int
+	lastOperation Operation
 }
 
 func (a *inventoryTestAdapter) TypeID() string { return "inventory-test" }
@@ -19,8 +20,9 @@ func (a *inventoryTestAdapter) Execute(context.Context, Instance, Operation, jso
 	return json.RawMessage(`{}`), nil
 }
 
-func (a *inventoryTestAdapter) ListModelResources(context.Context, Instance) ([]ModelResource, error) {
+func (a *inventoryTestAdapter) ListModelResources(_ context.Context, _ Instance, operation Operation) ([]ModelResource, error) {
 	a.calls++
+	a.lastOperation = operation
 	if a.err != nil {
 		return nil, a.err
 	}
@@ -59,6 +61,11 @@ func TestExecutionRegistryListsReadOnlyModelResources(t *testing.T) {
 	}
 	if adapter.calls != 1 || len(resources) != 2 {
 		t.Fatalf("inventory calls=%d resources=%#v", adapter.calls, resources)
+	}
+	if adapter.lastOperation.ID != "resource.models.list" ||
+		len(adapter.lastOperation.Bindings) != 1 ||
+		adapter.lastOperation.Bindings[0].Path != "/models" {
+		t.Fatalf("adapter did not receive the resolved inventory binding: %#v", adapter.lastOperation)
 	}
 	if resources[0].ID != "a-model" || resources[0].Name != "A model" ||
 		resources[1].ID != "z-model" || resources[1].Name != "z-model" {

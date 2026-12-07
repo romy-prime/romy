@@ -36,6 +36,14 @@
       "id": "inference.generate",
       "support": "translated",
       "modality": "text",
+      "request_schema": {
+        "id": "romy.inference.generate.request",
+        "version": "1"
+      },
+      "response_schema": {
+        "id": "romy.inference.generate.response",
+        "version": "1"
+      },
       "native_bindings": [{
         "protocol": "openai-compatible",
         "method": "POST",

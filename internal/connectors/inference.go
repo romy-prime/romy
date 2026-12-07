@@ -1,7 +1,11 @@
 package connectors
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"math"
 	"strings"
 )
@@ -28,10 +32,113 @@ type GenerateUsage struct {
 
 // GenerateResponse is the normalized non-streaming completion result.
 type GenerateResponse struct {
-	Text         string        `json:"text"`
-	Done         bool          `json:"done"`
-	FinishReason string        `json:"finish_reason,omitempty"`
+	Text         string         `json:"text"`
+	Done         bool           `json:"done"`
+	FinishReason string         `json:"finish_reason,omitempty"`
 	Usage        *GenerateUsage `json:"usage,omitempty"`
+}
+
+const (
+	GenerateOperationID      = "inference.generate"
+	GenerateSchemaVersion    = "1"
+	GenerateRequestSchemaID  = "romy.inference.generate.request"
+	GenerateResponseSchemaID = "romy.inference.generate.response"
+)
+
+type operationSchemaContract struct {
+	Request  SchemaReference
+	Response SchemaReference
+}
+
+var operationSchemaContracts = map[string]operationSchemaContract{
+	GenerateOperationID: {
+		Request:  SchemaReference{ID: GenerateRequestSchemaID, Version: GenerateSchemaVersion},
+		Response: SchemaReference{ID: GenerateResponseSchemaID, Version: GenerateSchemaVersion},
+	},
+}
+
+func validateOperationSchemaContract(operationID string, request, response SchemaReference) error {
+	contract, ok := operationSchemaContracts[operationID]
+	if !ok {
+		return fmt.Errorf("operation %q has no registered versioned schema contract", operationID)
+	}
+	if request != contract.Request {
+		return fmt.Errorf("operation %q request schema does not match its registered contract", operationID)
+	}
+	if response != contract.Response {
+		return fmt.Errorf("operation %q response schema does not match its registered contract", operationID)
+	}
+	return nil
+}
+
+func validateRequestSchemaReference(reference SchemaReference) error {
+	if reference.ID != GenerateRequestSchemaID || reference.Version != GenerateSchemaVersion {
+		return fmt.Errorf("unknown request schema %q version %q", reference.ID, reference.Version)
+	}
+	return nil
+}
+
+func validateResponseSchemaReference(reference SchemaReference) error {
+	if reference.ID != GenerateResponseSchemaID || reference.Version != GenerateSchemaVersion {
+		return fmt.Errorf("unknown response schema %q version %q", reference.ID, reference.Version)
+	}
+	return nil
+}
+
+func validateRequestPayload(reference SchemaReference, payload json.RawMessage) error {
+	if err := validateRequestSchemaReference(reference); err != nil {
+		return err
+	}
+
+	var request GenerateRequest
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
+		return fmt.Errorf("decode %s v%s: %w", reference.ID, reference.Version, err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return errors.New("request must contain exactly one JSON value")
+		}
+		return fmt.Errorf("decode trailing request data: %w", err)
+	}
+	if err := request.Validate(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateResponsePayload(reference SchemaReference, payload json.RawMessage) error {
+	if err := validateResponseSchemaReference(reference); err != nil {
+		return err
+	}
+
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		return fmt.Errorf("decode %s v%s: %w", reference.ID, reference.Version, err)
+	}
+	if fields == nil {
+		return errors.New("generation response must be a JSON object")
+	}
+
+	for _, required := range []string{"text", "done"} {
+		value, ok := fields[required]
+		if !ok || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return fmt.Errorf("generation response is missing required field %q", required)
+		}
+	}
+
+	var response GenerateResponse
+	if err := json.Unmarshal(payload, &response); err != nil {
+		return fmt.Errorf("decode normalized generation response: %w", err)
+	}
+	if response.Usage != nil &&
+		(response.Usage.PromptTokens < 0 ||
+			response.Usage.CompletionTokens < 0 ||
+			response.Usage.TotalTokens < 0) {
+		return errors.New("generation response token usage cannot be negative")
+	}
+	return nil
 }
 
 // Validate checks only common contract invariants. Connector-specific limits

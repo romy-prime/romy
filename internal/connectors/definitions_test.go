@@ -5,48 +5,143 @@ import "testing"
 func TestBuiltinRegistryDescribesOllamaAndLlamaCPP(t *testing.T) {
 	registry := BuiltinRegistry()
 	ollama, ok := registry.Get("OLLAMA")
-	if !ok { t.Fatal("Ollama definition missing") }
-	if len(ollama.Sources) == 0 { t.Fatal("Ollama profile must identify its fact sources") }
+	if !ok {
+		t.Fatal("Ollama definition missing")
+	}
+	if len(ollama.Sources) == 0 {
+		t.Fatal("Ollama profile must identify its fact sources")
+	}
 	llama, ok := registry.Get("llama.cpp")
-	if !ok { t.Fatal("llama.cpp definition missing") }
-	if len(llama.Sources) == 0 { t.Fatal("llama.cpp profile must identify its fact sources") }
-	if len(registry.List()) != 2 { t.Fatalf("expected two built-in definitions, got %d", len(registry.List())) }
-	if findOperation(ollama, "resource.models.install").Support != SupportNative { t.Fatal("Ollama install should be native") }
-	if findOperation(llama, "resource.models.install").Support != SupportUnsupported { t.Fatal("llama.cpp install must not be represented as Ollama pull") }
-	if findOperation(llama, "inference.chat").Bindings[0].Path != "/v1/chat/completions" { t.Fatal("llama.cpp chat mapping missing") }
+	if !ok {
+		t.Fatal("llama.cpp definition missing")
+	}
+	if len(llama.Sources) == 0 {
+		t.Fatal("llama.cpp profile must identify its fact sources")
+	}
+	if len(registry.List()) != 2 {
+		t.Fatalf("expected two built-in definitions, got %d", len(registry.List()))
+	}
+	if findOperation(ollama, "resource.models.install").Support != SupportNative {
+		t.Fatal("Ollama install should be native")
+	}
+	if findOperation(llama, "resource.models.install").Support != SupportUnsupported {
+		t.Fatal("llama.cpp install must not be represented as Ollama pull")
+	}
+	if findOperation(llama, "inference.chat").Bindings[0].Path != "/v1/chat/completions" {
+		t.Fatal("llama.cpp chat mapping missing")
+	}
 	inventory := findOperation(llama, "resource.models.list")
-	if inventory.Support != SupportNative { t.Fatal("llama.cpp served-model inventory should be native") }
+	if inventory.Support != SupportNative {
+		t.Fatal("llama.cpp served-model inventory should be native")
+	}
+
+	ollamaGenerate := findOperation(ollama, "inference.generate")
+	llamaGenerate := findOperation(llama, "inference.generate")
+	if ollamaGenerate.RequestSchema == nil || ollamaGenerate.ResponseSchema == nil ||
+		llamaGenerate.RequestSchema == nil || llamaGenerate.ResponseSchema == nil {
+		t.Fatal("both connectors must bind inference.generate to typed request and response schemas")
+	}
+	if *ollamaGenerate.RequestSchema != *llamaGenerate.RequestSchema ||
+		*ollamaGenerate.ResponseSchema != *llamaGenerate.ResponseSchema {
+		t.Fatal("both connectors must use the same common inference.generate schema versions")
+	}
 	if len(inventory.Bindings) != 1 || inventory.Bindings[0].Method != "GET" || inventory.Bindings[0].Path != "/v1/models" {
 		t.Fatalf("llama.cpp inventory should use only GET /v1/models: %#v", inventory.Bindings)
 	}
 }
 
+func TestRegistryValidatesPairedKnownVersionedOperationSchemas(t *testing.T) {
+	base := Definition{
+		ID:                "schema-test",
+		DefinitionVersion: "1",
+		Operations: []Operation{{
+			ID:       "inference.generate",
+			Support:  SupportNative,
+			Bindings: []NativeBinding{{Protocol: "http-json", Method: "POST", Path: "/generate"}},
+		}},
+	}
+
+	// Native declaration alone is valid metadata, but is not an executable
+	// common Romy operation contract.
+	if _, err := NewRegistry(base); err != nil {
+		t.Fatalf("native declaration without a common contract should remain valid: %v", err)
+	}
+
+	base.Operations[0].RequestSchema = &SchemaReference{
+		ID: GenerateRequestSchemaID, Version: GenerateSchemaVersion,
+	}
+	if _, err := NewRegistry(base); err == nil {
+		t.Fatal("request and response schemas must be declared together")
+	}
+
+	base.Operations[0].ResponseSchema = &SchemaReference{
+		ID: GenerateResponseSchemaID, Version: GenerateSchemaVersion,
+	}
+	if _, err := NewRegistry(base); err != nil {
+		t.Fatalf("registered schema pair rejected: %v", err)
+	}
+
+	originalOperationID := base.Operations[0].ID
+	base.Operations[0].ID = "resource.models.list"
+	if _, err := NewRegistry(base); err == nil {
+		t.Fatal("generate schemas must not be accepted for a different operation")
+	}
+	base.Operations[0].ID = originalOperationID
+
+	base.Operations[0].ResponseSchema.Version = "99"
+	if _, err := NewRegistry(base); err == nil {
+		t.Fatal("unknown response schema version must be rejected")
+	}
+}
+
 func TestRegistryRejectsInvalidAndDuplicateDefinitions(t *testing.T) {
-	base := Definition{ID:"example", DefinitionVersion:"1", Operations:[]Operation{{ID:"x", Support:SupportNative, Bindings:[]NativeBinding{{Protocol:"http", Method:"GET", Path:"/health"}}}}}
-	if _, err := NewRegistry(base, base); err == nil { t.Fatal("expected duplicate definition error") }
-	invalid := Definition{ID:"bad", DefinitionVersion:"1", Operations:[]Operation{{ID:"x", Support:SupportNative}}}
-	if _, err := NewRegistry(invalid); err == nil { t.Fatal("expected missing endpoint binding error") }
-	invalid = Definition{ID:"bad", DefinitionVersion:"1", Operations:[]Operation{{ID:"x", Support:SupportUnsupported, Bindings:[]NativeBinding{{Protocol:"http",Method:"GET",Path:"/"}}}}}
-	if _, err := NewRegistry(invalid); err == nil { t.Fatal("expected unsupported operation binding error") }
+	base := Definition{ID: "example", DefinitionVersion: "1", Operations: []Operation{{ID: "x", Support: SupportNative, Bindings: []NativeBinding{{Protocol: "http", Method: "GET", Path: "/health"}}}}}
+	if _, err := NewRegistry(base, base); err == nil {
+		t.Fatal("expected duplicate definition error")
+	}
+	invalid := Definition{ID: "bad", DefinitionVersion: "1", Operations: []Operation{{ID: "x", Support: SupportNative}}}
+	if _, err := NewRegistry(invalid); err == nil {
+		t.Fatal("expected missing endpoint binding error")
+	}
+	invalid = Definition{ID: "bad", DefinitionVersion: "1", Operations: []Operation{{ID: "x", Support: SupportUnsupported, Bindings: []NativeBinding{{Protocol: "http", Method: "GET", Path: "/"}}}}}
+	if _, err := NewRegistry(invalid); err == nil {
+		t.Fatal("expected unsupported operation binding error")
+	}
 }
 
 func TestRegistryReturnsDefensiveCopies(t *testing.T) {
 	registry := BuiltinRegistry()
 	d, ok := registry.Get("ollama")
-	if !ok { t.Fatal("Ollama definition missing") }
+	if !ok {
+		t.Fatal("Ollama definition missing")
+	}
 	d.Operations[0].Bindings[0].Path = "/mutated"
 	d.Modalities[0] = "mutated"
+	for i := range d.Operations {
+		if d.Operations[i].ID == "inference.generate" && d.Operations[i].RequestSchema != nil {
+			d.Operations[i].RequestSchema.ID = "mutated"
+		}
+	}
 	again, _ := registry.Get("ollama")
-	if again.Operations[0].Bindings[0].Path == "/mutated" || again.Modalities[0] == "mutated" {
+	generateSchemaMutated := false
+	for _, operation := range again.Operations {
+		if operation.ID == "inference.generate" && operation.RequestSchema != nil {
+			generateSchemaMutated = operation.RequestSchema.ID == "mutated"
+		}
+	}
+	if generateSchemaMutated || again.Operations[0].Bindings[0].Path == "/mutated" || again.Modalities[0] == "mutated" {
 		t.Fatal("registry returned mutable internal definition data")
 	}
 }
 
 func findOperation(d Definition, id string) Operation {
-	for _, op := range d.Operations { if op.ID == id { return op } }
+	for _, op := range d.Operations {
+		if op.ID == id {
+			return op
+		}
+	}
 	return Operation{}
 }
-
 
 func TestDefinitionCatalogsMultipleLocalIntegrationMethodsAndSeparateAcquisition(t *testing.T) {
 	definition := Definition{

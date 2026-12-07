@@ -16,9 +16,9 @@ import (
 	"time"
 
 	"romy/internal/capabilities"
+	"romy/internal/config"
 	"romy/internal/connectors"
 	"romy/internal/connectors/native"
-	"romy/internal/config"
 	"romy/internal/hardware"
 	"romy/internal/jobs"
 	"romy/internal/modelcatalog"
@@ -67,7 +67,7 @@ func NewServiceWithAdapters(configPath, jobsPath string, providerAdapters []prov
 	if err != nil {
 		return nil, fmt.Errorf("initialize provider registry: %w", err)
 	}
-	connectorExecution, err := connectors.NewExecutionRegistry(connectors.BuiltinRegistry(), connectorAdapters...)
+	connectorExecution, err := connectors.NewExecutionRegistryWithEndpoints(connectors.BuiltinEndpointRegistry(), connectorAdapters...)
 	if err != nil {
 		return nil, fmt.Errorf("initialize connector execution registry: %w", err)
 	}
@@ -450,12 +450,11 @@ func (s *Service) ListModels(ctx context.Context, id string) ([]providers.ModelA
 	if !ok {
 		return nil, fmt.Errorf("backend %q not found", id)
 	}
-	if err := requireManagedBackend(s.Config.Snapshot(), id); err != nil {
-		return nil, err
-	}
 	if !b.Enabled {
 		return nil, fmt.Errorf("backend %q is disabled", id)
 	}
+	// Inventory is read-only. A configured, enabled external endpoint may
+	// expose its resources without transferring lifecycle ownership to Romy.
 	adapter, ok := s.providerAdapter(b.Provider)
 	if ok {
 		return adapter.ListModels(ctx, b)
@@ -471,10 +470,9 @@ func (s *Service) ModelCatalogue(ctx context.Context) modelcatalog.Snapshot {
 	backends := cfg.Backends
 	inventories := make(map[string][]providers.ModelArtifact)
 	failures := make(map[string]error)
+	// Include configured external endpoints in the read-only catalogue.
+	// ListModels selects the provider or connector inventory interface.
 	for _, backend := range backends {
-		if !hasManagedRuntime(cfg, backend.ID) {
-			continue
-		}
 		if !backend.Enabled {
 			failures[backend.ID] = errors.New("backend is disabled")
 			continue

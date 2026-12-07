@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"net"
+	"net/url"
 	"sort"
 	"strings"
 )
@@ -33,6 +33,7 @@ type Adapter interface {
 // instances, authorize callers, or change process/model ownership.
 type ExecutionRegistry struct {
 	definitions *Registry
+	endpoints   *EndpointRegistry
 	adapters    map[string]Adapter
 }
 
@@ -40,11 +41,21 @@ type ExecutionRegistry struct {
 // registry. An adapter may implement only a subset of a connector's declared
 // operations; unsupported execution is reported at dispatch time.
 func NewExecutionRegistry(definitions *Registry, adapters ...Adapter) (*ExecutionRegistry, error) {
-	if definitions == nil {
-		return nil, errors.New("connector definition registry is required")
+	endpoints, err := NewEndpointRegistry(definitions)
+	if err != nil {
+		return nil, err
+	}
+	return NewExecutionRegistryWithEndpoints(endpoints, adapters...)
+}
+
+// NewExecutionRegistryWithEndpoints uses the supplied shared endpoint resolver.
+func NewExecutionRegistryWithEndpoints(endpoints *EndpointRegistry, adapters ...Adapter) (*ExecutionRegistry, error) {
+	if endpoints == nil || endpoints.definitions == nil {
+		return nil, errors.New("connector endpoint registry is required")
 	}
 	registry := &ExecutionRegistry{
-		definitions: definitions,
+		definitions: endpoints.definitions,
+		endpoints:   endpoints,
 		adapters:    make(map[string]Adapter, len(adapters)),
 	}
 	for _, adapter := range adapters {
@@ -58,7 +69,7 @@ func NewExecutionRegistry(definitions *Registry, adapters ...Adapter) (*Executio
 		if _, exists := registry.adapters[typeID]; exists {
 			return nil, fmt.Errorf("connector adapter %q is registered more than once", typeID)
 		}
-		if _, exists := definitions.Get(typeID); !exists {
+		if _, exists := endpoints.definitions.Get(typeID); !exists {
 			return nil, fmt.Errorf("connector adapter %q has no registered definition", typeID)
 		}
 		registry.adapters[typeID] = adapter
@@ -66,16 +77,13 @@ func NewExecutionRegistry(definitions *Registry, adapters ...Adapter) (*Executio
 	return registry, nil
 }
 
-// Execute dispatches a declared native or translated operation. Conditional
-// operations are intentionally blocked until Core supplies instance-specific
-// verification; declaration alone is not proof that the operation is usable.
 func (r *ExecutionRegistry) Execute(
 	ctx context.Context,
 	instance Instance,
 	operationID string,
 	input json.RawMessage,
 ) (json.RawMessage, error) {
-	if r == nil || r.definitions == nil {
+	if r == nil || r.definitions == nil || r.endpoints == nil {
 		return nil, errors.New("connector execution registry is not initialized")
 	}
 	if ctx == nil {
@@ -97,31 +105,16 @@ func (r *ExecutionRegistry) Execute(
 		return nil, err
 	}
 
-	definition, ok := r.definitions.Get(instance.TypeID)
-	if !ok {
-		return nil, fmt.Errorf("connector type %q is not registered", instance.TypeID)
+	operation, err := r.endpoints.Resolve(instance.TypeID, operationID)
+	if err != nil {
+		return nil, err
 	}
-	var operation Operation
-	found := false
-	for _, candidate := range definition.Operations {
-		if candidate.ID == strings.TrimSpace(operationID) {
-			operation = candidate
-			found = true
-			break
-		}
-	}
-	if !found {
-		return nil, fmt.Errorf("operation %q is not declared by connector %q", operationID, instance.TypeID)
-	}
-	switch operation.Support {
-	case SupportUnsupported:
-		return nil, fmt.Errorf("connector %q does not support operation %q", instance.TypeID, operation.ID)
-	case SupportConditional:
-		return nil, fmt.Errorf("operation %q requires instance-specific capability verification", operation.ID)
-	case SupportNative, SupportTranslated:
-		// Dispatch below.
-	default:
-		return nil, fmt.Errorf("operation %q has invalid support declaration %q", operation.ID, operation.Support)
+
+	if operation.RequestSchema == nil || operation.ResponseSchema == nil {
+		return nil, fmt.Errorf(
+			"connector %q declares operation %q without a versioned Romy request/response contract",
+			instance.TypeID, operation.ID,
+		)
 	}
 
 	adapter, ok := r.adapters[instance.TypeID]
@@ -134,6 +127,9 @@ func (r *ExecutionRegistry) Execute(
 	if len(input) == 0 {
 		input = json.RawMessage("{}")
 	}
+	if err := validateRequestPayload(*operation.RequestSchema, input); err != nil {
+		return nil, fmt.Errorf("validate connector request: %w", err)
+	}
 
 	output, err := adapter.Execute(ctx, instance, operation, append(json.RawMessage(nil), input...))
 	if err != nil {
@@ -141,6 +137,9 @@ func (r *ExecutionRegistry) Execute(
 	}
 	if !json.Valid(output) {
 		return nil, fmt.Errorf("connector %q returned an invalid JSON response for %q", instance.TypeID, operation.ID)
+	}
+	if err := validateResponsePayload(*operation.ResponseSchema, output); err != nil {
+		return nil, fmt.Errorf("validate connector response: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

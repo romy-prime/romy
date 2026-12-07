@@ -32,11 +32,8 @@ func (s *Service) ExecuteConnectorOperation(
 		return nil, fmt.Errorf("connector instance %q is disabled", backendID)
 	}
 
-	// External endpoints remain awareness-only until API-use authorization is
-	// represented independently from process/model lifecycle ownership.
-	if err := requireManagedBackend(s.Config.Snapshot(), backend.ID); err != nil {
-		return nil, err
-	}
+	// A configured, enabled endpoint authorizes use of its declared and
+	// implemented connector operations. Runtime lifecycle ownership is separate.
 	if s.ConnectorExecution == nil {
 		return nil, errors.New("connector execution is not configured")
 	}
@@ -47,7 +44,6 @@ func (s *Service) ExecuteConnectorOperation(
 		BaseURL: backend.BaseURL,
 	}, operationID, input)
 }
-
 
 // GenerateText executes the versioned, non-streaming inference.generate contract
 // and returns a connector-neutral response to Core clients.

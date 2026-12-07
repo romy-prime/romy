@@ -28,7 +28,7 @@ func (a *testExecutionAdapter) Execute(_ context.Context, _ Instance, operation 
 	if a.output != nil {
 		return append(json.RawMessage(nil), a.output...), nil
 	}
-	return json.RawMessage(`{"accepted":true}`), nil
+	return json.RawMessage(`{"text":"accepted","done":true}`), nil
 }
 
 func executionTestDefinitions(t *testing.T) *Registry {
@@ -37,7 +37,14 @@ func executionTestDefinitions(t *testing.T) *Registry {
 		Definition{
 			ID: "example", DefinitionVersion: "1",
 			Operations: []Operation{
-				{ID: "inference.generate", Support: SupportNative, Bindings: []NativeBinding{{Protocol: "http-json", Method: "POST", Path: "/generate"}}},
+				{
+					ID:             "inference.generate",
+					Support:        SupportNative,
+					RequestSchema:  &SchemaReference{ID: GenerateRequestSchemaID, Version: GenerateSchemaVersion},
+					ResponseSchema: &SchemaReference{ID: GenerateResponseSchemaID, Version: GenerateSchemaVersion},
+					Bindings:       []NativeBinding{{Protocol: "http-json", Method: "POST", Path: "/generate"}},
+				},
+				{ID: "inference.chat", Support: SupportNative, Bindings: []NativeBinding{{Protocol: "http-json", Method: "POST", Path: "/chat"}}},
 				{ID: "inference.embed", Support: SupportConditional, Bindings: []NativeBinding{{Protocol: "http-json", Method: "POST", Path: "/embed"}}},
 				{ID: "resource.models.install", Support: SupportUnsupported},
 			},
@@ -72,7 +79,7 @@ func TestExecutionRegistryDispatchesDeclaredOperations(t *testing.T) {
 	if adapter.op.ID != "inference.generate" {
 		t.Fatalf("adapter operation = %q", adapter.op.ID)
 	}
-	if string(output) != `{"accepted":true}` {
+	if string(output) != `{"text":"accepted","done":true}` {
 		t.Fatalf("output = %s", output)
 	}
 	if got := registry.TypeIDs(); len(got) != 1 || got[0] != "example" {
@@ -94,8 +101,44 @@ func TestExecutionRegistryDoesNotAssumeConditionalOrUnsupportedSupport(t *testin
 	if _, err := registry.Execute(context.Background(), instance, "resource.models.install", nil); err == nil {
 		t.Fatal("unsupported operation must not be dispatched")
 	}
+	if _, err := registry.Execute(context.Background(), instance, "inference.chat", nil); err == nil {
+		t.Fatal("native declaration without a common request/response contract must not be dispatched")
+	}
 	if adapter.called {
 		t.Fatal("adapter was called for an operation that was not eligible for dispatch")
+	}
+}
+
+func TestExecutionRegistryValidatesTypedGenerateRequestAndResponse(t *testing.T) {
+	instance := Instance{ID: "local", TypeID: "example", BaseURL: "http://127.0.0.1:8080"}
+
+	requestAdapter := &testExecutionAdapter{typeID: "example"}
+	requestRegistry, err := NewExecutionRegistry(executionTestDefinitions(t), requestAdapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalidRequest := json.RawMessage(`{"model":"demo","prompt":"hello","unexpected":true}`)
+	if _, err := requestRegistry.Execute(context.Background(), instance, "inference.generate", invalidRequest); err == nil {
+		t.Fatal("request fields outside the typed common schema must be rejected")
+	}
+	if requestAdapter.called {
+		t.Fatal("adapter was called with a request that failed schema validation")
+	}
+
+	responseAdapter := &testExecutionAdapter{
+		typeID: "example",
+		output: json.RawMessage(`{"text":"missing required done field"}`),
+	}
+	responseRegistry, err := NewExecutionRegistry(executionTestDefinitions(t), responseAdapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	validRequest := json.RawMessage(`{"model":"demo","prompt":"hello"}`)
+	if _, err := responseRegistry.Execute(context.Background(), instance, "inference.generate", validRequest); err == nil {
+		t.Fatal("response missing a required schema field must be rejected")
+	}
+	if !responseAdapter.called {
+		t.Fatal("valid request was not dispatched to the adapter")
 	}
 }
 
@@ -175,7 +218,6 @@ func TestExecutionRegistryRejectsDuplicateAndUnknownAdapters(t *testing.T) {
 	}
 }
 
-
 func TestExecutionRegistryRejectsInvalidAdapterOutputAndPropagatesErrors(t *testing.T) {
 	instance := Instance{ID: "local", TypeID: "example", BaseURL: "http://127.0.0.1:8080"}
 
@@ -184,7 +226,7 @@ func TestExecutionRegistryRejectsInvalidAdapterOutputAndPropagatesErrors(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registry.Execute(context.Background(), instance, "inference.generate", nil); err == nil {
+	if _, err := registry.Execute(context.Background(), instance, "inference.generate", json.RawMessage(`{"model":"demo","prompt":"hello"}`)); err == nil {
 		t.Fatal("expected invalid adapter response error")
 	}
 
@@ -194,7 +236,7 @@ func TestExecutionRegistryRejectsInvalidAdapterOutputAndPropagatesErrors(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registry.Execute(context.Background(), instance, "inference.generate", nil); !errors.Is(err, wantErr) {
+	if _, err := registry.Execute(context.Background(), instance, "inference.generate", json.RawMessage(`{"model":"demo","prompt":"hello"}`)); !errors.Is(err, wantErr) {
 		t.Fatalf("adapter error = %v, want %v", err, wantErr)
 	}
 }

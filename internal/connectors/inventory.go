@@ -21,13 +21,13 @@ type ModelResource struct {
 // ModelInventoryAdapter is an optional connector capability. It is separate
 // from providers.Adapter, whose contract includes model lifecycle mutations.
 type ModelInventoryAdapter interface {
-	ListModelResources(context.Context, Instance) ([]ModelResource, error)
+	ListModelResources(context.Context, Instance, Operation) ([]ModelResource, error)
 }
 
 // ListModelResources executes the connector's declared native/translated
 // resource.models.list operation through its read-only inventory capability.
 func (r *ExecutionRegistry) ListModelResources(ctx context.Context, instance Instance) ([]ModelResource, error) {
-	if r == nil || r.definitions == nil {
+	if r == nil || r.definitions == nil || r.endpoints == nil {
 		return nil, errors.New("connector execution registry is not initialized")
 	}
 	if ctx == nil {
@@ -49,31 +49,10 @@ func (r *ExecutionRegistry) ListModelResources(ctx context.Context, instance Ins
 		return nil, err
 	}
 
-	definition, ok := r.definitions.Get(instance.TypeID)
-	if !ok {
-		return nil, fmt.Errorf("connector type %q is not registered", instance.TypeID)
+	operation, err := r.endpoints.Resolve(instance.TypeID, "resource.models.list")
+	if err != nil {
+		return nil, err
 	}
-	declared := false
-	for _, operation := range definition.Operations {
-		if operation.ID != "resource.models.list" {
-			continue
-		}
-		switch operation.Support {
-		case SupportNative, SupportTranslated:
-			declared = true
-		case SupportConditional:
-			return nil, errors.New("model inventory requires instance-specific capability verification")
-		case SupportUnsupported:
-			return nil, fmt.Errorf("connector %q does not support model inventory", instance.TypeID)
-		default:
-			return nil, fmt.Errorf("connector %q has an invalid model inventory support declaration", instance.TypeID)
-		}
-		break
-	}
-	if !declared {
-		return nil, fmt.Errorf("connector %q does not declare resource.models.list", instance.TypeID)
-	}
-
 	adapter, ok := r.adapters[instance.TypeID]
 	if !ok {
 		return nil, fmt.Errorf("connector %q has no executable adapter installed", instance.TypeID)
@@ -82,7 +61,7 @@ func (r *ExecutionRegistry) ListModelResources(ctx context.Context, instance Ins
 	if !ok {
 		return nil, fmt.Errorf("connector %q has no read-only model inventory adapter", instance.TypeID)
 	}
-	resources, err := inventory.ListModelResources(ctx, instance)
+	resources, err := inventory.ListModelResources(ctx, instance, operation)
 	if err != nil {
 		return nil, err
 	}

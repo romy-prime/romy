@@ -108,7 +108,7 @@ The accepted operational protection levels apply to every resource represented b
 - **Level 3 — Detected and utilized:** Romy discovers a resource and can use its available API, CLI, library or hardware interface, but does not own its installation or lifecycle.
 - **Level 4 — Catalogued / unsupported:** Romy records the resource and its facts, but cannot currently use or manage it.
 
-These are protection/operational classifications, not inventory filters and not a fixed menu. Romy maintains the resource inventory and uses the connector facts to determine what she can do. A resource described as externally managed is not automatically forbidden from API use, probing or inventory. Its interface can be used when the connection is configured or discovered through an authorized mechanism and the declared/verified operation permits it. External status means Romy does not silently take over that owner's process lifecycle, application database, model store or workflow.
+These are protection/operational classifications, not inventory filters and not a fixed menu. Romy maintains the resource inventory and uses connector facts to determine what she can do. A configured, enabled external resource can be used through its implemented read-only inventory and declared common API operations without Romy owning its lifecycle. Process/device inspection, conditional operations and lifecycle mutations remain subject to their own verification and ownership safeguards. External status means Romy does not silently take over that owner's process lifecycle, application database, model store or workflow.
 
 Romy operates the ecosystem on the user's request. She may acquire, install, configure, launch, invoke, monitor, update or remove a resource only where its protection level and operation-specific ownership/authorization allow it. Discovery alone does not trigger a mutation. No static provider/tool menu is the authority for resource selection.
 
@@ -224,8 +224,9 @@ The current implementation adds an executable boundary without replacing the pro
 - `internal/connectors/execution.go` defines a connector `Adapter` and `ExecutionRegistry`. The adapter is not required to implement model pull, deletion or process management.
 - The registry resolves an instance's connector definition, checks that the requested operation is declared, and dispatches to the matching adapter.
 - Unsupported operations are rejected. Conditional operations are also rejected until Core has instance-specific verification; a profile declaration alone does not authorize execution.
-- `internal/app/connectors.go` adds Core-side instance resolution and dispatch. In this implementation increment it rejects unknown and disabled instances and currently requires Romy-managed ownership.
-- **This managed-only execution gate is a current implementation limitation, not Romy's target resource policy.** The agreed target keeps inventory, safe interface use and lifecycle ownership separate and applies the four protection levels above. The Core authorization/configuration path still needs to represent API-use permission separately from lifecycle ownership so Level 3 resources can be detected and utilized without Romy adopting their processes or assets.
+- `internal/app/connectors.go` resolves configured connector instances and dispatches implemented operations when the instance is enabled. API use does not require Romy lifecycle ownership; the configured connection and operation contract define the available interface.
+- `ListModels` and `ModelCatalogue` include read-only inventory from enabled external endpoints. Existing provider adapters supply inventory where available; connector-only integrations use `ModelInventoryAdapter`. This does not grant process start/stop, model install/delete, model-store adoption or assignment rights.
+- The hardware/process-oriented `ProbeBackend`, model-store/process discovery, lifecycle mutations, assignments and the legacy managed-only task-router candidate path remain owner-gated. They are distinct from read-only connector inventory and typed API execution.
 - `NewServiceWithAdapters` allows provider lifecycle adapters and connector operation adapters to be supplied independently.
 
 This is an internal execution boundary only. No connector-native request adapter, public operation route, or instance capability-verification workflow is implemented by this increment. The REST operation surface should be added with the first concrete typed common operation contract, rather than exposing an untyped arbitrary-operation endpoint.
@@ -249,9 +250,9 @@ Native translations:
 
 Both mappings are based on the connector's documented native surfaces; see the Ollama API documentation and llama.cpp server README in the respective profile source references. The operation does not yet include chat messages, system prompts, streaming events, image/audio input, structured output, or arbitrary native extensions. Those need separate typed contracts and tests rather than implicit fields in this request.
 
-Core exposes the typed operation at `POST /api/v1/connectors/{id}/inference/generate`. In this implementation it applies the existing enabled/managed boundary before adapter dispatch; that is a current gap against the accepted protection-level model, not a rule that external resources are never usable. Connector-only types such as llama.cpp must expose only the inventory, inference and other operations their real profile and verified instance state support. Model inventory, model installation/deletion and model-to-pipeline suitability remain distinct capabilities; connector support for one does not imply the others.
+Core exposes the typed operation at `POST /api/v1/connectors/{id}/inference/generate`. Dispatch requires a configured, enabled instance, a declared native/translated operation, an installed adapter and its registered versioned request/response contract; runtime lifecycle ownership is not an API-use gate. Conditional capabilities remain blocked until instance-specific verification. Model inventory, inference, model installation/deletion and model-to-pipeline suitability remain distinct capabilities; connector support for one does not imply the others.
 
-The OpenAPI contract is updated in `api/openapi.yaml`. Mock HTTP tests cover both request translations, normalized responses, invalid request rejection and the Core route. They have been added but **not executed** in this environment.
+The OpenAPI contract is updated in `api/openapi.yaml`. Mock HTTP tests cover both request translations, normalized responses, invalid request rejection and the Core route. The full Go test suite was executed successfully on the isolated development worktree on 2026-12-07.
 
 
 ## Connector model inventory in the existing catalogue
@@ -264,7 +265,7 @@ The server's `/props` endpoint is not used as a model inventory endpoint. Standa
 
 Core adapts connector resources into the existing `providers.ModelArtifact` input only at the `ListModels`/catalogue boundary. The existing `internal/modelcatalog.Build` rules remain authoritative: without a digest, the llama.cpp artifact remains scoped to its provider and backend installation. Connector-only backends do not acquire provider lifecycle semantics; install and delete still fail because no lifecycle provider adapter is registered.
 
-RomyCore's native interface continues to call `GET /api/v1/models/catalog` and render `catalogue.entries` through its existing catalogue view. That catalogue was not replaced or redesigned. The current implementation still limits model-install targets and delete actions to lifecycle-capable providers; that limitation must not be confused with the target design, where Romy inventories all resources allowed by their protection level and selects usable models dynamically according to the requested pipeline. A model can be visible in the resource inventory without being installable through that connector, and can be executable without granting Romy ownership of the external process/store. Pipeline availability is evaluated for each model and requested workflow from verified compatibility facts. Tests cover native inventory translation, nullable load-time metadata, registry authorization of the declared read-only inventory operation, Core catalogue adaptation, lifecycle separation, and the native-interface catalogue API response.
+RomyCore's native interface continues to call `GET /api/v1/models/catalog` and render `catalogue.entries` through its existing catalogue view. That catalogue was not replaced or redesigned. Configured, enabled external Ollama and llama.cpp endpoints now contribute read-only inventory to the same catalogue; llama.cpp inventory remains limited to the model served by its `/v1/models` endpoint. Model install/delete and assignments remain lifecycle-protected. A model can be visible in the resource inventory without being installable through that connector, and can be called through an implemented API operation without Romy owning the external process/store. The legacy internal task-router candidate path remains managed-only until connector-backed routing is integrated. Tests cover the external inventory boundary, typed external API dispatch, inventory metadata, and lifecycle separation.
 
 The llama.cpp API mapping follows the current upstream server documentation: `/v1/models` reports the loaded/served model, including its `id` and optional `meta.size` / `meta.n_params`; the list is not a filesystem-wide inventory. See the llama.cpp server README: https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md
 
@@ -289,20 +290,21 @@ branch head and inspect the current source before continuing.
 
 ### Connector work position
 
-The contract/profile proof slice, Core connector-instance and capability views,
-initial execution boundary, typed `inference.generate` operation, and the
-llama.cpp served-model inventory integration are described in the sections
-above. Their tests were added but the connector tests described above have not
-been run in this environment. Do not report them as passing.
+The initial common connector contract is implemented and tested for
+`inference.generate` v1, including operation-bound request/response schema
+references. The first Level 3 Core slice now supports read-only inventory and
+typed generation through configured, enabled external Ollama and llama.cpp
+endpoints without granting lifecycle ownership. The full Go test suite passed
+on the isolated development worktree on 2026-12-07.
 
-Resume by inspecting the live implementations and tests, then continue the
-agreed connector sequence without reopening settled design:
+Continue the agreed connector sequence without reopening settled design:
 
-1. Finish and test the common connector definition/operation contract.
-2. Integrate the selected connectors into Romy's unified resource inventory
-   and Core operations using that contract, including the accepted Level 1–4
-   protection model. Level 3 API/CLI/library use is distinct from lifecycle
-   ownership; the existing managed-only gate is an implementation gap.
+1. Expand the common operation contract incrementally to the next required
+   operations; do not infer support for operations without typed contracts.
+2. Extend Level 1–4 inventory and Core operation integration across the
+   selected ecosystem. Keep process/device inspection, lifecycle mutations,
+   assignments and the legacy task-router path within their existing
+   safeguards until their connector-backed equivalents are implemented.
 3. Centralize native endpoint mappings, operation access and translation in
    the endpoint registry. Clients and Romy subsystems use Core operations,
    never connector-specific native routes.

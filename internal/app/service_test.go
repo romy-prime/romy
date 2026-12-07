@@ -695,14 +695,24 @@ func TestModelAssignmentWaitsForSharedStoreCoordinator(t *testing.T) {
 	}
 }
 
-func TestExternalBackendIsRecordedButNeverInspectedOrUsed(t *testing.T) {
+func TestExternalBackendSupportsReadOnlyInventoryWithoutLifecycleOwnership(t *testing.T) {
 	var mu sync.Mutex
 	requests := 0
+	requestPaths := []string{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		requests++
+		requestPaths = append(requestPaths, r.URL.Path)
 		mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{}})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"models": []any{map[string]any{
+				"name":    "external-test:latest",
+				"model":   "external-test:latest",
+				"size":    int64(1024),
+				"digest":  "external-test-digest",
+				"details": map[string]any{"format": "gguf"},
+			}},
+		})
 	}))
 	defer server.Close()
 
@@ -715,8 +725,12 @@ func TestExternalBackendIsRecordedButNeverInspectedOrUsed(t *testing.T) {
 	if _, err := s.ProbeBackend(context.Background(), "ollama-test"); err == nil || !strings.Contains(err.Error(), "external") {
 		t.Fatalf("expected external probe to be refused, got %v", err)
 	}
-	if _, err := s.ListModels(context.Background(), "ollama-test"); err == nil || !strings.Contains(err.Error(), "external") {
-		t.Fatalf("expected external inventory request to be refused, got %v", err)
+	models, err := s.ListModels(context.Background(), "ollama-test")
+	if err != nil {
+		t.Fatalf("read-only external inventory failed: %v", err)
+	}
+	if len(models) != 1 || models[0].Model != "external-test:latest" {
+		t.Fatalf("unexpected external model inventory: %#v", models)
 	}
 	if _, err := s.InstallModel("ollama-test", "mistral", true); err == nil || !strings.Contains(err.Error(), "external") {
 		t.Fatalf("expected model installation through external service to be refused, got %v", err)
@@ -729,8 +743,9 @@ func TestExternalBackendIsRecordedButNeverInspectedOrUsed(t *testing.T) {
 	}
 
 	catalogue := s.ModelCatalogue(context.Background())
-	if len(catalogue.Entries) != 0 {
-		t.Fatalf("external models appeared in Romy's catalogue: %#v", catalogue.Entries)
+	if len(catalogue.Entries) != 1 ||
+		catalogue.Entries[0].Name != "external-test:latest" {
+		t.Fatalf("external read-only inventory missing from Romy's catalogue: %#v", catalogue.Entries)
 	}
 	endpoints, _, err := s.routingCandidates(context.Background())
 	if err != nil {
@@ -752,11 +767,15 @@ func TestExternalBackendIsRecordedButNeverInspectedOrUsed(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if requests != 0 {
-		t.Fatalf("Romy made %d requests to the external service", requests)
+	if requests != 2 {
+		t.Fatalf("expected exactly two read-only inventory requests, got %d: %#v", requests, requestPaths)
+	}
+	for _, path := range requestPaths {
+		if path != "/api/tags" {
+			t.Fatalf("external endpoint received a non-inventory request: %#v", requestPaths)
+		}
 	}
 }
-
 
 type recordingConnectorAdapter struct {
 	calls int
@@ -772,10 +791,10 @@ func (a *recordingConnectorAdapter) Execute(_ context.Context, _ connectors.Inst
 	if !json.Valid(input) {
 		return nil, fmt.Errorf("invalid input")
 	}
-	return json.RawMessage(`{"text":"test response"}`), nil
+	return json.RawMessage(`{"text":"test response","done":true}`), nil
 }
 
-func TestCoreConnectorDispatchRequiresEnabledManagedInstance(t *testing.T) {
+func TestCoreConnectorDispatchAllowsExternalUseWithoutLifecycleOwnership(t *testing.T) {
 	s := newTestService(t, "http://127.0.0.1:11434")
 	adapter := &recordingConnectorAdapter{}
 	execution, err := connectors.NewExecutionRegistry(connectors.BuiltinRegistry(), adapter)
@@ -788,30 +807,28 @@ func TestCoreConnectorDispatchRequiresEnabledManagedInstance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(output) != `{"text":"test response"}` || adapter.calls != 1 {
+	if string(output) != `{"text":"test response","done":true}` || adapter.calls != 1 {
 		t.Fatalf("unexpected connector dispatch result=%s calls=%d", output, adapter.calls)
 	}
 
 	setTestRuntimeManagement(t, s, "ollama-test", "external")
-	if _, err := s.ExecuteConnectorOperation(context.Background(), "ollama-test", "inference.generate", nil); err == nil || !strings.Contains(err.Error(), "external") {
-		t.Fatalf("expected external connector execution to be refused, got %v", err)
-	}
-	if adapter.calls != 1 {
-		t.Fatalf("external connector reached adapter: calls=%d", adapter.calls)
+	if s.IsManagedBackend("ollama-test") {
+		t.Fatal("external connector was incorrectly reported as Romy-managed")
 	}
 
-	if err := s.Config.Update(func(c *config.Config) error {
-		for i := range c.Runtime.Providers {
-			if c.Runtime.Providers[i].BackendID == "ollama-test" {
-				c.Runtime.Providers[i].Management = "managed"
-				c.Runtime.Providers[i].Executable = "/usr/bin/ollama"
-				return nil
-			}
-		}
-		return fmt.Errorf("managed test runtime disappeared")
-	}); err != nil {
-		t.Fatal(err)
+	output, err = s.ExecuteConnectorOperation(
+		context.Background(),
+		"ollama-test",
+		"inference.generate",
+		json.RawMessage(`{"model":"demo","prompt":"hello"}`),
+	)
+	if err != nil {
+		t.Fatalf("configured external connector API use failed: %v", err)
 	}
+	if string(output) != `{"text":"test response","done":true}` || adapter.calls != 2 {
+		t.Fatalf("unexpected external connector result=%s calls=%d", output, adapter.calls)
+	}
+
 	if err := s.Config.Update(func(c *config.Config) error {
 		c.Backends[0].Enabled = false
 		return nil
@@ -821,11 +838,10 @@ func TestCoreConnectorDispatchRequiresEnabledManagedInstance(t *testing.T) {
 	if _, err := s.ExecuteConnectorOperation(context.Background(), "ollama-test", "inference.generate", nil); err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("expected disabled connector execution to be refused, got %v", err)
 	}
-	if adapter.calls != 1 {
+	if adapter.calls != 2 {
 		t.Fatalf("disabled connector reached adapter: calls=%d", adapter.calls)
 	}
 }
-
 
 func TestConnectorOnlyBackendCanBeRegisteredWithoutModelLifecycleAdapter(t *testing.T) {
 	s := newTestService(t, "http://127.0.0.1:11434")
@@ -854,8 +870,7 @@ func TestConnectorOnlyBackendCanBeRegisteredWithoutModelLifecycleAdapter(t *test
 	}
 }
 
-
-func TestModelCatalogueIncludesLlamaCPPServedModelWithoutLifecycleMutations(t *testing.T) {
+func TestModelCatalogueIncludesExternalLlamaCPPServedModelWithoutLifecycleMutations(t *testing.T) {
 	var inventoryRequests int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
@@ -867,7 +882,7 @@ func TestModelCatalogueIncludesLlamaCPPServedModelWithoutLifecycleMutations(t *t
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"object": "list",
 			"data": []any{map[string]any{
-				"id": "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M",
+				"id":   "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M",
 				"meta": map[string]any{"size": 3_000_000_000, "n_params": 4_000_000_000},
 			}},
 		})
@@ -882,11 +897,11 @@ func TestModelCatalogueIncludesLlamaCPPServedModelWithoutLifecycleMutations(t *t
 	}
 	if err := store.Update(func(c *config.Config) error {
 		c.Backends = append(c.Backends, config.Backend{
-			ID: "llama-managed", Name: "llama.cpp server", Provider: "llama.cpp",
+			ID: "llama-external", Name: "llama.cpp server", Provider: "llama.cpp",
 			BaseURL: server.URL, Enabled: true,
 		})
 		c.Runtime.Providers = append(c.Runtime.Providers, config.ProviderRuntime{
-			BackendID: "llama-managed", Management: "managed", Executable: "/usr/bin/llama-server",
+			BackendID: "llama-external", Management: "external",
 		})
 		return nil
 	}); err != nil {
@@ -897,6 +912,9 @@ func TestModelCatalogueIncludesLlamaCPPServedModelWithoutLifecycleMutations(t *t
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = service.Close(context.Background()) })
+	if service.IsManagedBackend("llama-external") {
+		t.Fatal("llama.cpp external endpoint was incorrectly reported as managed")
+	}
 
 	catalogue := service.ModelCatalogue(context.Background())
 	if len(catalogue.Errors) != 0 {
@@ -911,7 +929,7 @@ func TestModelCatalogueIncludesLlamaCPPServedModelWithoutLifecycleMutations(t *t
 	}
 	artifact := entry.Artifacts[0]
 	if len(artifact.Providers) != 1 || artifact.Providers[0] != "llama.cpp" ||
-		len(artifact.Installations) != 1 || artifact.Installations[0].BackendID != "llama-managed" ||
+		len(artifact.Installations) != 1 || artifact.Installations[0].BackendID != "llama-external" ||
 		artifact.Installations[0].ModelID != entry.Name {
 		t.Fatalf("llama.cpp installation was not represented in the existing catalogue: %#v", artifact)
 	}
@@ -922,10 +940,10 @@ func TestModelCatalogueIncludesLlamaCPPServedModelWithoutLifecycleMutations(t *t
 		t.Fatalf("connector inventory invented unavailable artifact identity/format metadata: %#v", artifact)
 	}
 
-	if _, err := service.InstallModel("llama-managed", entry.Name, true); err == nil || !strings.Contains(err.Error(), "no installed adapter") {
+	if _, err := service.InstallModel("llama-external", entry.Name, true); err == nil || !strings.Contains(err.Error(), "external") {
 		t.Fatalf("connector inventory unexpectedly gained model installation semantics: %v", err)
 	}
-	if err := service.DeleteModelContext(context.Background(), "llama-managed", entry.Name, true); err == nil || !strings.Contains(err.Error(), "no installed adapter") {
+	if err := service.DeleteModelContext(context.Background(), "llama-external", entry.Name, true); err == nil || !strings.Contains(err.Error(), "external") {
 		t.Fatalf("connector inventory unexpectedly gained model deletion semantics: %v", err)
 	}
 	if inventoryRequests != 1 {
