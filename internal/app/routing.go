@@ -46,6 +46,20 @@ func (s *Service) PlanTask(ctx context.Context, task string) (routing.Plan, erro
 	if err != nil {
 		return routing.Plan{}, err
 	}
+	// Image generation is known to be unavailable in this Core build. Report
+	// that deterministically rather than asking a small text model to select a
+	// substitute capability or relying on the model to follow prompt rules.
+	if requestsImageGeneration(task) {
+		var proposal routing.Proposal
+		applyUnavailableIntegrationGuard(task, &proposal)
+		return routing.Plan{
+			Task: task, Intent: proposal.Intent, Summary: proposal.Summary,
+			Steps: []routing.Step{}, MissingIntegrations: proposal.MissingIntegrations,
+			Confidence: 1, RequiresApproval: true, Candidates: endpoints,
+			PlannedAt: time.Now().UTC(),
+			Warnings: []string{"Core rejected image.intent.classify as a substitute for image generation; the ComfyUI image-generation adapter is unavailable"},
+		}, nil
+	}
 	dispatcher, err := s.selectDispatcher(endpoints, backendModels)
 	if err != nil {
 		return routing.Plan{}, err
@@ -95,21 +109,12 @@ func (s *Service) PlanTask(ctx context.Context, task string) (routing.Plan, erro
 		}
 	}
 
-	// The small dispatcher is advisory. Core enforces unavailable media
-	// integrations deterministically so a text-only classifier cannot be
-	// substituted for an image-generation adapter.
-	unavailableIntegration := applyUnavailableIntegrationGuard(task, &proposal)
-
 	// Tiny local models can emit valid JSON while confusing neighboring text
 	// capabilities, adding speculative steps, or turning a generic request for
 	// routing advice into a clarification. Core grounds steps and questions in
 	// explicit task wording before validating the plan.
-	correctedCapability := false
-	normalizedExplicitPlan := false
-	if !unavailableIntegration {
-		correctedCapability = applyExplicitCapabilityGuard(task, &proposal)
-		normalizedExplicitPlan = normalizeExplicitProposal(task, endpoints, &proposal)
-	}
+	correctedCapability := applyExplicitCapabilityGuard(task, &proposal)
+	normalizedExplicitPlan := normalizeExplicitProposal(task, endpoints, &proposal)
 
 	plan := routing.Plan{
 		Task: task, Intent: strings.TrimSpace(proposal.Intent), Summary: strings.TrimSpace(proposal.Summary),
@@ -117,9 +122,6 @@ func (s *Service) PlanTask(ctx context.Context, task string) (routing.Plan, erro
 		Clarification: strings.TrimSpace(proposal.Clarification), Confidence: clampConfidence(proposal.Confidence),
 		RequiresApproval: true, DispatcherBackendID: dispatcher.backend.ID, DispatcherModel: modelID(dispatcher.model),
 		Candidates: endpoints, PlannedAt: time.Now().UTC(),
-	}
-	if unavailableIntegration {
-		plan.Warnings = append(plan.Warnings, "Core rejected image.intent.classify as a substitute for image generation; the ComfyUI image-generation adapter is unavailable")
 	}
 	if correctedCapability {
 		plan.Warnings = append(plan.Warnings, "Core corrected a mismatched dispatcher capability using explicit task wording")
