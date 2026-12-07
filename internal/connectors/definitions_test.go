@@ -46,3 +46,63 @@ func findOperation(d Definition, id string) Operation {
 	for _, op := range d.Operations { if op.ID == id { return op } }
 	return Operation{}
 }
+
+
+func TestDefinitionCatalogsMultipleLocalIntegrationMethodsAndSeparateAcquisition(t *testing.T) {
+	definition := Definition{
+		ID: "creative-runtime", DefinitionVersion: "1",
+		IntegrationMethods: []IntegrationMethod{
+			IntegrationCLI, IntegrationNativeLibrary, IntegrationPythonRuntime, IntegrationLocalHTTP, IntegrationArtifactHandler,
+		},
+		AcquisitionSources: []AcquisitionSource{{
+			ID: "model-repository", Kind: "model-repository", URL: "https://models.example.invalid",
+			Actions: []string{"search", "metadata", "download", "verify-revision"},
+		}},
+		InstallOptions: []InstallOption{{
+			Manager: "gentoo-portage", Package: "sci-ml/example-runtime",
+		}, {
+			Manager: "python", Package: "example-runtime", Optional: true,
+			Feature: "python-integration", UseFlags: []string{"python"},
+		}},
+		Initialization: []InitializationStep{{
+			ID: "prepare-runtime", Method: "create-isolated-runtime",
+			Description: "Create and validate a local runtime environment",
+		}},
+	}
+	registry, err := NewRegistry(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := registry.Get(definition.ID)
+	if !ok {
+		t.Fatal("catalogue definition missing")
+	}
+	if len(got.IntegrationMethods) != 5 || len(got.AcquisitionSources) != 1 ||
+		len(got.InstallOptions) != 2 || len(got.Initialization) != 1 {
+		t.Fatalf("mixed integration definition was not retained: %#v", got)
+	}
+	got.AcquisitionSources[0].Actions[0] = "mutated"
+	got.InstallOptions[1].UseFlags[0] = "mutated"
+	again, _ := registry.Get(definition.ID)
+	if again.AcquisitionSources[0].Actions[0] != "search" || again.InstallOptions[1].UseFlags[0] != "python" {
+		t.Fatal("registry returned mutable acquisition/install metadata")
+	}
+}
+
+func TestDefinitionRejectsInvalidIntegrationAndInitializationMetadata(t *testing.T) {
+	base := Definition{ID: "invalid", DefinitionVersion: "1"}
+	base.IntegrationMethods = []IntegrationMethod{"remote-inference"}
+	if _, err := NewRegistry(base); err == nil {
+		t.Fatal("expected unsupported local integration method to fail")
+	}
+	base.IntegrationMethods = nil
+	base.InstallOptions = []InstallOption{{Manager: "python", Package: "some-package", Optional: true}}
+	if _, err := NewRegistry(base); err == nil {
+		t.Fatal("expected optional install without feature identifier to fail")
+	}
+	base.InstallOptions = nil
+	base.Initialization = []InitializationStep{{ID: "prepare", Method: "runtime", Description: ""}}
+	if _, err := NewRegistry(base); err == nil {
+		t.Fatal("expected incomplete initialization step to fail")
+	}
+}
