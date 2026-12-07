@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -645,6 +646,27 @@ func ValidateRuntimeSettings(settings RuntimeSettings) error {
 	return nil
 }
 
+// ValidateLocalBackendURL keeps configured execution backends on this
+// machine. Remote model/software repositories are handled by acquisition
+// integrations and must never be used as inference or tool-execution targets.
+func ValidateLocalBackendURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return errors.New("backend base_url must be an absolute local http:// or https:// URL")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("backend base_url must not contain credentials, a query or a fragment")
+	}
+	host := strings.Trim(u.Hostname(), "[]")
+	if !strings.EqualFold(host, "localhost") {
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsLoopback() {
+			return errors.New("backend service endpoints must be local; remote URLs are reserved for model and software acquisition")
+		}
+	}
+	return nil
+}
+
 func ValidateBackend(b Backend) error {
 	b.ID = strings.TrimSpace(b.ID)
 	if !validStorageID(b.ID) {
@@ -657,12 +679,8 @@ func ValidateBackend(b Backend) error {
 	if !validStorageID(provider) {
 		return fmt.Errorf("invalid provider id %q", b.Provider)
 	}
-	u, err := url.Parse(strings.TrimSpace(b.BaseURL))
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return errors.New("backend base_url must be a valid http:// or https:// URL")
-	}
-	if u.User != nil || u.Fragment != "" {
-		return errors.New("backend base_url must not contain credentials or a fragment")
+	if err := ValidateLocalBackendURL(b.BaseURL); err != nil {
+		return err
 	}
 	switch b.ExecutionTarget {
 	case "", "auto", "cpu", "igpu", "gpu", "unverified":
