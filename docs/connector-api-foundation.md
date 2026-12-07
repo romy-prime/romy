@@ -165,3 +165,37 @@ The current branch now contains the first executable portion of this design:
 - The existing provider adapter and model lifecycle paths have not been replaced. The new registry currently describes connector facts; native request execution and runtime verification are the next implementation increments.
 
 The Go tests added with this slice cover definition validation, defensive copies, endpoint profile mapping, declared-versus-observed capability state and URL credential redaction. They have not yet been executed in this environment.
+
+## Resume checkpoint — 2026-12-07
+
+**Working branch:** `feature/connector-api-foundation`  
+**Branch HEAD before this checkpoint:** `e74b66224c024be3377754ac73d190c37fcdb96c`  
+**Base:** `feature/romy-manager-qt6-foundation` at `43e111f66bc0ef60c016187a3b27ac4877c02167`
+
+### Saved state
+
+The connector-definition and read-only Core API foundation described above is committed on this branch. The latest implementation files are:
+
+- `internal/connectors/definitions.go` and `internal/connectors/definitions_test.go`
+- `internal/connectors/profiles/ollama.json`
+- `internal/connectors/profiles/llama-cpp.json`
+- `internal/httpapi/server.go` and `internal/httpapi/routing_test.go`
+- `api/openapi.yaml`
+
+The Ollama and llama.cpp profiles are embedded, validated definitions. Core exposes connector type profiles, configured connector-instance projections and declared-versus-observed capability views. Existing provider/model lifecycle code remains in place. No native connector request execution or runtime verification has been implemented yet.
+
+### Verification status
+
+Profile JSON was fetched and parsed successfully during implementation. Go tests were added but **have not been run**. A local checkout could not be obtained because the environment could not resolve GitHub; do not treat the tests as passing. Re-run formatting, compilation and the relevant Go test suite from a working checkout before relying on the implementation.
+
+### Exact next work
+
+Resume by inspecting the current implementations—not by redesigning the contract or repeating the completed foundation:
+
+1. Inspect `internal/providers/ollama.go`, `internal/ollama/client.go`, `internal/app/service.go`, and the backend configuration types/migrations.
+2. Implement the connector adapter/execution boundary and central operation routing in Core. Keep native endpoint translation inside connector integrations; REST, MCP, CLI, Manager and Studio should call the same Core operations.
+3. Preserve the separation between API capability and lifecycle ownership. Do not assume external ownership forbids API use, and do not silently grant API access merely because an instance is configured or enabled. If explicit API-use authorization is needed, model it independently and keep existing configurations safe by default.
+4. Start with operations genuinely supported by both profiles, then add connector-specific/conditional operations without inventing equivalence. In particular, do not give llama.cpp Ollama-style model pull/delete semantics.
+5. Add execution, routing, authorization, error/timeout and capability-verification tests. Keep declared capability separate from detected/verified instance state.
+
+**Resume from this branch and this checkpoint.** The GitHub repository is authoritative; inspect the branch's current files and status before making further changes. Do not infer that this note means the unimplemented steps above are complete.
