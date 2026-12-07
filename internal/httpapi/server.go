@@ -529,10 +529,12 @@ func (s *Server) allModels(w http.ResponseWriter, r *http.Request) {
 	}
 	results := make([]result, 0)
 	for _, b := range s.app.Backends() {
-		if !s.app.IsManagedBackend(b.ID) {
+		entry := result{Backend: b}
+		if err := config.ValidateLocalBackendURL(b.BaseURL); err != nil {
+			entry.Error = err.Error()
+			results = append(results, entry)
 			continue
 		}
-		entry := result{Backend: b}
 		if !b.Enabled {
 			entry.Error = "backend disabled"
 			results = append(results, entry)
