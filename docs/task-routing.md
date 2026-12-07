@@ -1,5 +1,37 @@
 # Romy internal task router
 
+## Request-time model and pipeline suitability
+
+The target dispatcher is not a fixed provider/model menu. Romy evaluates the
+resource inventory and connector facts against the user's actual request and
+assembles a suitable pipeline from available models, applications, runtimes,
+utilities and assets.
+
+For each candidate model, Romy must validate every required pipeline stage
+against the actual model architecture/operators, modality, input/output
+contract, model format, quantization/precision, runtime and device support,
+dependencies, memory and workload constraints. Declared support is not proof
+of verified availability or suitability.
+
+When a candidate model cannot meet a required stage, Romy marks that pipeline
+unavailable **for that model**, records the failed requirement and supporting
+evidence, and excludes that model/pipeline pairing from execution. This does
+not automatically mark the pipeline unavailable for other models. Romy must
+not invent compatibility or silently route around the failed requirement.
+A different model or resource may be selected only when its own compatibility
+is established.
+
+The dispatcher uses the accepted resource protection levels: Level 1 directly
+managed by Romy; Level 2 managed through an adapter; Level 3 detected and
+utilized without lifecycle ownership; Level 4 catalogued/unsupported.
+Lifecycle ownership is not the same as permission to use an available
+connector interface. Romy may use permitted Level 3 interfaces without
+adopting their process, database or model store.
+
+The current router remains proposal-only and currently limits candidates to
+Romy-managed endpoints/inventories. That is a current implementation gap, not
+the target rule for the full resource inventory and dispatcher.
+
 ## Goal
 
 The user should interact with one Romy chat window. A small local model acts as an internal dispatcher: it interprets the request, proposes the minimal pipeline and chooses from the capabilities, provider endpoints and installed models that Romy currently reports. The dispatcher is not a second manager. Core owns endpoint inventory, capabilities, job state, resource checks and execution.
