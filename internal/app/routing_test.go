@@ -375,7 +375,7 @@ func TestPlanTaskRejectsImageIntentClassifierForImageGenerationRequest(t *testin
 }
 
 func TestPlanTaskKeepsExplicitImageIntentClassificationAvailable(t *testing.T) {
-	response := `{"intent":"image intent classification","summary":"Classify the prompt intent","steps":[{"capability_id":"image.intent.classify","backend_id":"ollama-cpu","model":"qwen2.5:0.5b","purpose":"Determine whether image generation is requested"}],"confidence":0.9}`
+	response := `{"intent":"image intent classification","summary":"Classify the prompt intent","steps":[{"capability_id":"image.intent.classify","backend_id":"ollama-cpu","model":"qwen2.5:0.5b","purpose":"Determine whether image generation is requested"}],"clarification":"The task is ambiguous, and we need to clarify the intent of the prompt. Can you provide more details about the prompt?","confidence":0.95}`
 	s, _ := newRoutingTestService(t, "", response)
 	plan, err := s.PlanTask(context.Background(), "Classify whether this prompt expresses image-generation intent.")
 	if err != nil {
@@ -383,6 +383,9 @@ func TestPlanTaskKeepsExplicitImageIntentClassificationAvailable(t *testing.T) {
 	}
 	if len(plan.Steps) != 1 || plan.Steps[0].CapabilityID != "image.intent.classify" {
 		t.Fatalf("explicit image intent classification should still use its registered capability: %#v", plan.Steps)
+	}
+	if plan.Clarification != "" {
+		t.Fatalf("generic request for more prompt details must not block explicit image-intent classification: %q", plan.Clarification)
 	}
 	if len(plan.MissingIntegrations) != 0 || !plan.Feasible || !plan.RequiresApproval {
 		t.Fatalf("intent classification must remain distinct from unsupported image generation: %#v", plan)
