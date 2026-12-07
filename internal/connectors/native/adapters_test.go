@@ -157,3 +157,76 @@ func TestLlamaCPPRejectsCompletionWithoutChoices(t *testing.T) {
 		t.Fatal("expected an empty choices response to fail")
 	}
 }
+
+
+func TestLlamaCPPListsServedModelAndAvailableMetadata(t *testing.T) {
+	var calledPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("method = %s, want GET", r.Method)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		calledPath = r.URL.Path
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": "list",
+			"data": []any{map[string]any{
+				"id": "../models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
+				"object": "model",
+				"owned_by": "llamacpp",
+				"meta": map[string]any{"size": 4912898304, "n_params": 8030261312},
+			}},
+		})
+	}))
+	defer server.Close()
+
+	resources, err := (LlamaCPP{}).ListModelResources(context.Background(),
+		connectors.Instance{ID: "llama-local", TypeID: "llama.cpp", BaseURL: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calledPath != "/v1/models" {
+		t.Fatalf("requested endpoint = %q, want /v1/models", calledPath)
+	}
+	if len(resources) != 1 {
+		t.Fatalf("got %d resources, want 1: %#v", len(resources), resources)
+	}
+	resource := resources[0]
+	if resource.ID != "../models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf" ||
+		resource.Name != resource.ID || resource.SizeBytes != 4912898304 ||
+		resource.ParameterCount != 8030261312 {
+		t.Fatalf("unexpected served model resource: %#v", resource)
+	}
+}
+
+func TestLlamaCPPInventoryAllowsNullMetadataWhileModelLoads(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": "list",
+			"data": []any{map[string]any{"id": "my-served-alias", "meta": nil}},
+		})
+	}))
+	defer server.Close()
+
+	resources, err := (LlamaCPP{}).ListModelResources(context.Background(),
+		connectors.Instance{ID: "llama-local", TypeID: "llama.cpp", BaseURL: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resources) != 1 || resources[0].ID != "my-served-alias" ||
+		resources[0].SizeBytes != 0 || resources[0].ParameterCount != 0 {
+		t.Fatalf("unexpected inventory for model with unavailable metadata: %#v", resources)
+	}
+}
+
+func TestLlamaCPPInventoryRejectsMissingDataArray(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"object":"list"}`))
+	}))
+	defer server.Close()
+	_, err := (LlamaCPP{}).ListModelResources(context.Background(),
+		connectors.Instance{ID: "llama-local", TypeID: "llama.cpp", BaseURL: server.URL})
+	if err == nil {
+		t.Fatal("expected missing data array to fail")
+	}
+}
