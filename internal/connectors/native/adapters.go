@@ -271,12 +271,12 @@ func postJSON(ctx context.Context, client *http.Client, baseURL, endpoint string
 }
 
 func endpointURL(baseURL, endpoint string) (string, error) {
-	parsed, err := url.Parse(strings.TrimSpace(baseURL))
-	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return "", errors.New("connector base URL must be an absolute HTTP or HTTPS URL")
+	if err := connectors.ValidateLocalBaseURL(baseURL); err != nil {
+		return "", err
 	}
-	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", errors.New("connector base URL cannot contain credentials, a query or a fragment")
+	parsed, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return "", errors.New("connector base URL must be an absolute local HTTP or HTTPS URL")
 	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/") + endpoint
 	parsed.RawPath = ""
