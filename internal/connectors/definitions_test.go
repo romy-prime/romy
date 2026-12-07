@@ -14,7 +14,11 @@ func TestBuiltinRegistryDescribesOllamaAndLlamaCPP(t *testing.T) {
 	if findOperation(ollama, "resource.models.install").Support != SupportNative { t.Fatal("Ollama install should be native") }
 	if findOperation(llama, "resource.models.install").Support != SupportUnsupported { t.Fatal("llama.cpp install must not be represented as Ollama pull") }
 	if findOperation(llama, "inference.chat").Bindings[0].Path != "/v1/chat/completions" { t.Fatal("llama.cpp chat mapping missing") }
-	if findOperation(llama, "resource.models.list").Support != SupportConditional { t.Fatal("llama.cpp inventory must remain conditional") }
+	inventory := findOperation(llama, "resource.models.list")
+	if inventory.Support != SupportNative { t.Fatal("llama.cpp served-model inventory should be native") }
+	if len(inventory.Bindings) != 1 || inventory.Bindings[0].Method != "GET" || inventory.Bindings[0].Path != "/v1/models" {
+		t.Fatalf("llama.cpp inventory should use only GET /v1/models: %#v", inventory.Bindings)
+	}
 }
 
 func TestRegistryRejectsInvalidAndDuplicateDefinitions(t *testing.T) {
