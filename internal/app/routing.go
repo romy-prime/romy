@@ -642,10 +642,13 @@ func applyExplicitCapabilityGuard(task string, proposal *routing.Proposal) bool 
 			return false
 		}
 	}
-	proposal.Steps[0].CapabilityID = explicit[0]
-	if proposal.Steps[0].Rationale == "" {
-		proposal.Steps[0].Rationale = "Core matched the explicit task intent to the registered capability"
+	capability, ok := capabilities.Get(explicit[0])
+	if !ok {
+		return false
 	}
+	proposal.Steps[0].CapabilityID = explicit[0]
+	proposal.Steps[0].Purpose = capability.Description
+	proposal.Steps[0].Rationale = "Core matched the explicit task wording to the registered capability"
 	return true
 }
 
