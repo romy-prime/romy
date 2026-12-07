@@ -750,10 +750,12 @@ QWidget *MainWindow::buildModelsPage()
                 break;
             }
         }
+        lifecycleAvailable = lifecycleAvailable && isBackendManaged(
+            installedModelsTable_->item(row, 0)->data(Qt::UserRole).toString());
         deleteSelectedModelButton_->setEnabled(row >= 0 && lifecycleAvailable);
         deleteSelectedModelButton_->setToolTip(
             row >= 0 && !lifecycleAvailable
-                ? tr("This connector reports a read-only served-model inventory; model deletion is not supported.")
+                ? tr("This model is inventoried locally, but this backend does not have Romy-managed model lifecycle support.")
                 : QString());
     });
     connect(libraryResultsTable_, &QTableWidget::itemSelectionChanged, this, [this]() {
