@@ -628,6 +628,7 @@ func TestModelAssignmentWaitsForSharedStoreCoordinator(t *testing.T) {
 	if assignment.BackendID != "ollama-cpu" || assignment.Model != "mistral" {
 		t.Fatalf("unexpected assignment after coordinated update: %#v", assignment)
 	}
+}
 
 func TestExternalBackendIsRecordedButNeverInspectedOrUsed(t *testing.T) {
 	var mu sync.Mutex
