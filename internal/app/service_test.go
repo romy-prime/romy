@@ -596,6 +596,9 @@ func TestModelPullNormalizesOllamaDefaultLatestTagAcrossSharedStoreConsumers(t *
 	if finished.Status != "succeeded" {
 		t.Fatalf("default-tag model pull failed shared-store verification: status=%s error=%s", finished.Status, finished.Error)
 	}
+	if finished.Model != "dolphin-mixtral" {
+		t.Fatalf("job history should preserve the submitted model ID, got %q", finished.Model)
+	}
 
 	state.mu.Lock()
 	installed := state.models["dolphin-mixtral:latest"]
@@ -614,8 +617,8 @@ func TestModelPullNormalizesOllamaDefaultLatestTagAcrossSharedStoreConsumers(t *
 	if err := s.Assign("conversation.respond", "ollama-gpu", "dolphin-mixtral"); err != nil {
 		t.Fatalf("assign untagged Ollama model name: %v", err)
 	}
-	if got := s.Config.Snapshot().Assignments["conversation.respond"].Model; got != "dolphin-mixtral:latest" {
-		t.Fatalf("assignment did not persist canonical model ID: %q", got)
+	if got := s.Config.Snapshot().Assignments["conversation.respond"].Model; got != "dolphin-mixtral" {
+		t.Fatalf("assignment should preserve the selected model ID, got %q", got)
 	}
 	if err := s.DeleteModel("ollama-cpu", "dolphin-mixtral", true); err == nil || !strings.Contains(err.Error(), "assigned") {
 		t.Fatalf("expected the default-tag model assignment to block deletion: %v", err)
