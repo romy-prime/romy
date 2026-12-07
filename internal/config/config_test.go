@@ -295,3 +295,26 @@ func TestRuntimeSettingsSnapshotDeepCopiesEnvironment(t *testing.T) {
 		t.Fatalf("snapshot mutation escaped into store: %q", got)
 	}
 }
+
+
+func TestValidateLocalBackendURLAcceptsLoopbackAndRejectsRemoteSources(t *testing.T) {
+	for _, raw := range []string{
+		"http://127.0.0.1:11434",
+		"http://localhost:8080",
+		"http://[::1]:8080",
+	} {
+		if err := ValidateLocalBackendURL(raw); err != nil {
+			t.Errorf("ValidateLocalBackendURL(%q): %v", raw, err)
+		}
+	}
+	for _, raw := range []string{
+		"https://example.com/api",
+		"http://192.0.2.10:11434",
+		"http://user:secret@127.0.0.1:11434",
+		"http://127.0.0.1:11434?model=x",
+	} {
+		if err := ValidateLocalBackendURL(raw); err == nil {
+			t.Errorf("ValidateLocalBackendURL(%q) unexpectedly succeeded", raw)
+		}
+	}
+}
