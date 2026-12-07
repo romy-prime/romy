@@ -14,6 +14,7 @@ import (
 
 	"romy/internal/app"
 	"romy/internal/config"
+	"romy/internal/connectors"
 )
 
 type Server struct {
@@ -50,6 +51,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/settings/model-storage/discovery", s.modelStoreDiscovery)
 	s.mux.HandleFunc("POST /api/v1/settings/model-storage/prepare", s.prepareModelStorage)
 	s.mux.HandleFunc("DELETE /api/v1/settings/model-storage/stores/{id}", s.removeModelStore)
+	s.mux.HandleFunc("GET /api/v1/connector-types", s.connectorTypes)
+	s.mux.HandleFunc("GET /api/v1/connector-types/{type_id}", s.connectorType)
 	s.mux.HandleFunc("GET /api/v1/providers", s.providers)
 	s.mux.HandleFunc("GET /api/v1/models/catalog", s.modelCatalogue)
 	s.mux.HandleFunc("POST /api/v1/router/plan", s.planRoute)
@@ -263,6 +266,20 @@ func (s *Server) removeModelStore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Store registration removed; files on disk were not changed."})
+}
+
+func (s *Server) connectorTypes(w http.ResponseWriter, r *http.Request) {
+	registry := connectors.BuiltinRegistry()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "connector_types": registry.List()})
+}
+
+func (s *Server) connectorType(w http.ResponseWriter, r *http.Request) {
+	definition, ok := connectors.BuiltinRegistry().Get(r.PathValue("type_id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "connector type not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, definition)
 }
 
 func (s *Server) providers(w http.ResponseWriter, r *http.Request) {
