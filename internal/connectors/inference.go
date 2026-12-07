@@ -52,11 +52,10 @@ func (r GenerateRequest) Validate() error {
 	if r.MaxTokens != nil && *r.MaxTokens <= 0 {
 		return errors.New("max_tokens must be greater than zero")
 	}
-	for i, stop := range r.Stop {
+	for _, stop := range r.Stop {
 		if strings.TrimSpace(stop) == "" {
 			return errors.New("stop sequences cannot be empty")
 		}
-		_ = i
 	}
 	return nil
 }
