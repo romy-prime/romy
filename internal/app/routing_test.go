@@ -281,6 +281,21 @@ func TestPlanTaskPreservesActualClarificationQuestion(t *testing.T) {
 	}
 }
 
+func TestPlanTaskDropsGenericModelFeasibilityClarification(t *testing.T) {
+	response := `{"intent":"proofread","summary":"Proofread the given sentence","steps":[{"capability_id":"text.proofread","backend_id":"ollama-cpu","model":"qwen2.5:0.5b","purpose":"Proofread text"}],"clarification":"The user wants to proofread the given sentence and ensure its meaning is preserved. Is it possible to use the model to achieve this?","confidence":0.9}`
+	s, _ := newRoutingTestService(t, "", response)
+	plan, err := s.PlanTask(context.Background(), "Proofread the given sentence and ensure its meaning is preserved.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Clarification != "" {
+		t.Fatalf("generic model-feasibility question must not block an explicit proofreading task: %q", plan.Clarification)
+	}
+	if !plan.Feasible || !plan.ReadyToExecute || !plan.RequiresApproval {
+		t.Fatalf("explicit proofreading plan should be feasible and approval-gated after dropping generic feasibility question: %#v", plan)
+	}
+}
+
 func TestPlanTaskGroundsConfidenceWhenTinyModelChoosesExplicitCapabilityCorrectly(t *testing.T) {
 	response := `{"intent":"proofread text","summary":"Correct grammar","steps":[{"capability_id":"text.proofread","backend_id":"ollama-gpu","model":"qwen2.5:0.5b","purpose":"Proofread text","rationale":"Installed model"}],"confidence":0}`
 	s, _ := newRoutingTestService(t, "", response)
