@@ -57,6 +57,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/connectors", s.connectors)
 	s.mux.HandleFunc("GET /api/v1/connectors/{id}", s.connectorInstance)
 	s.mux.HandleFunc("GET /api/v1/connectors/{id}/capabilities", s.connectorCapabilities)
+	s.mux.HandleFunc("POST /api/v1/connectors/{id}/inference/generate", s.generateConnectorText)
 	s.mux.HandleFunc("GET /api/v1/providers", s.providers)
 	s.mux.HandleFunc("GET /api/v1/models/catalog", s.modelCatalogue)
 	s.mux.HandleFunc("POST /api/v1/router/plan", s.planRoute)
@@ -683,3 +684,31 @@ func (s *Server) recover(next http.Handler) http.Handler {
 }
 
 var _ = strings.TrimSpace
+
+
+func (s *Server) generateConnectorText(w http.ResponseWriter, r *http.Request) {
+	var request connectors.GenerateRequest
+	if err := decodeBody(w, r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := request.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	response, err := s.app.GenerateText(ctx, r.PathValue("id"), request)
+	if err != nil {
+		status := http.StatusBadGateway
+		message := strings.ToLower(err.Error())
+		if strings.Contains(message, "not found") {
+			status = http.StatusNotFound
+		} else if strings.Contains(message, "external") || strings.Contains(message, "disabled") {
+			status = http.StatusConflict
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": response})
+}
