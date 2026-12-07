@@ -571,97 +571,137 @@ func applyExplicitCapabilityGuard(task string, proposal *routing.Proposal) bool 
 	if proposal == nil || len(proposal.Steps) == 0 {
 		return false
 	}
-	// A clarification must be an actual question. Tiny models sometimes put a
-	// paraphrase of the request in this field, which incorrectly blocks an
-	// otherwise explicit, supported task.
-	if strings.Contains(strings.TrimSpace(proposal.Clarification), "?") {
+	explicit := explicitCapabilitiesForTask(task)
+	if len(explicit) != 1 {
 		return false
 	}
-	target := explicitCapabilityForTask(task)
-	if target == "" || proposal.Steps[0].CapabilityID == target {
-		return false
+	// Do not rewrite a proposal that already contains the explicit task
+	// capability. Other steps are filtered by normalizeExplicitProposal.
+	for _, step := range proposal.Steps {
+		if step.CapabilityID == explicit[0] {
+			return false
+		}
 	}
-	proposal.Steps[0].CapabilityID = target
+	proposal.Steps[0].CapabilityID = explicit[0]
 	if proposal.Steps[0].Rationale == "" {
 		proposal.Steps[0].Rationale = "Core matched the explicit task intent to the registered capability"
 	}
 	return true
 }
 
-// normalizeExplicitProposal fixes two common small-model routing errors for
-// high-signal, atomic capabilities: a declarative paraphrase in the
-// clarification field and duplicate copies of the same capability routed to
-// multiple endpoints. It never executes work and never invents a candidate;
-// all endpoint/model choices come from the live inventory used for the plan.
+// normalizeExplicitProposal enforces capabilities explicitly requested by
+// high-signal task wording. It removes speculative, unrequested capabilities,
+// keeps genuinely distinct explicitly requested capabilities, and chooses one
+// resource-ranked endpoint/model for each repeated atomic capability.
 func normalizeExplicitProposal(task string, endpoints []routing.EndpointCandidate, proposal *routing.Proposal) bool {
 	if proposal == nil {
 		return false
 	}
-	capabilityID := explicitCapabilityForTask(task)
-	if capabilityID == "" {
+	explicit := explicitCapabilitiesForTask(task)
+	if len(explicit) == 0 {
 		return false
 	}
 	changed := false
-	if clarification := strings.TrimSpace(proposal.Clarification); clarification != "" && !strings.Contains(clarification, "?") {
+	if clarification := strings.TrimSpace(proposal.Clarification); clarification != "" && !isActionableClarificationQuestion(clarification) {
 		proposal.Clarification = ""
 		changed = true
 	}
-	if len(proposal.Steps) == 0 {
-		return changed
+
+	requested := make(map[string]bool, len(explicit))
+	for _, capabilityID := range explicit {
+		requested[capabilityID] = true
 	}
-	allSameCapability := true
+	matchedRequestedCapability := false
+	capabilityOrder := make([]string, 0, len(explicit))
+	groupedSteps := make(map[string][]routing.Step, len(explicit))
 	for _, step := range proposal.Steps {
-		if step.CapabilityID != capabilityID {
-			allSameCapability = false
-			break
+		if !requested[step.CapabilityID] {
+			changed = true
+			continue
 		}
+		matchedRequestedCapability = true
+		if _, exists := groupedSteps[step.CapabilityID]; !exists {
+			capabilityOrder = append(capabilityOrder, step.CapabilityID)
+		}
+		groupedSteps[step.CapabilityID] = append(groupedSteps[step.CapabilityID], step)
 	}
-	if !allSameCapability {
+	// If the model did not propose any explicitly grounded operation, leave
+	// its proposal intact for ordinary validation rather than inventing a route.
+	if !matchedRequestedCapability {
 		return changed
 	}
-	// An explicitly named atomic capability should be represented by one
-	// execution step. Keep the existing resource ranking for selecting among
-	// the model's endpoint choices, including when only one step was proposed.
+
 	endpointByID := make(map[string]routing.EndpointCandidate, len(endpoints))
 	for _, endpoint := range endpoints {
 		endpointByID[endpoint.BackendID] = endpoint
 	}
-	steps := append([]routing.Step(nil), proposal.Steps...)
-	steps = filterUsableExplicitSteps(steps, endpointByID)
-	if len(steps) == 0 {
-		// Leave the proposal intact so ordinary validation reports the precise
-		// unreachable/missing-model error instead of fabricating a replacement.
-		return changed
-	}
-	sort.SliceStable(steps, func(i, j int) bool {
-		a := endpointByID[steps[i].BackendID]
-		b := endpointByID[steps[j].BackendID]
-		if a.RunningModels != b.RunningModels {
-			return a.RunningModels < b.RunningModels
+	var normalized []routing.Step
+	for _, capabilityID := range capabilityOrder {
+		capabilitySteps := groupedSteps[capabilityID]
+		usable := filterUsableExplicitSteps(capabilitySteps, endpointByID)
+		if len(usable) == 0 {
+			// Keep the requested proposal so deterministic validation exposes
+			// its endpoint/model problem instead of silently fabricating a route.
+			normalized = append(normalized, capabilitySteps...)
+			continue
 		}
-		if a.RunningVRAMBytes != b.RunningVRAMBytes {
-			return a.RunningVRAMBytes < b.RunningVRAMBytes
-		}
-		if dispatcherRuntimeRank(a) != dispatcherRuntimeRank(b) {
-			return dispatcherRuntimeRank(a) < dispatcherRuntimeRank(b)
-		}
-		modelSize := func(endpoint routing.EndpointCandidate, modelID string) int64 {
-			for _, model := range endpoint.Models {
-				if strings.EqualFold(model.ID, modelID) || strings.EqualFold(model.Name, modelID) {
-					return model.SizeBytes
-				}
+		sort.SliceStable(usable, func(i, j int) bool {
+			a := endpointByID[usable[i].BackendID]
+			b := endpointByID[usable[j].BackendID]
+			if a.RunningModels != b.RunningModels {
+				return a.RunningModels < b.RunningModels
 			}
-			return int64(^uint64(0) >> 1)
+			if a.RunningVRAMBytes != b.RunningVRAMBytes {
+				return a.RunningVRAMBytes < b.RunningVRAMBytes
+			}
+			if dispatcherRuntimeRank(a) != dispatcherRuntimeRank(b) {
+				return dispatcherRuntimeRank(a) < dispatcherRuntimeRank(b)
+			}
+			modelSize := func(endpoint routing.EndpointCandidate, modelID string) int64 {
+				for _, model := range endpoint.Models {
+					if strings.EqualFold(model.ID, modelID) || strings.EqualFold(model.Name, modelID) {
+						return model.SizeBytes
+					}
+				}
+				return int64(^uint64(0) >> 1)
+			}
+			aSize, bSize := modelSize(a, usable[i].Model), modelSize(b, usable[j].Model)
+			if aSize != bSize {
+				return aSize < bSize
+			}
+			return usable[i].BackendID < usable[j].BackendID
+		})
+		normalized = append(normalized, usable[0])
+		if len(capabilitySteps) > 1 || len(usable) != len(capabilitySteps) {
+			changed = true
 		}
-		aSize, bSize := modelSize(a, steps[i].Model), modelSize(b, steps[j].Model)
-		if aSize != bSize {
-			return aSize < bSize
+	}
+	if len(normalized) > 0 {
+		if len(normalized) != len(proposal.Steps) {
+			changed = true
 		}
-		return steps[i].BackendID < steps[j].BackendID
-	})
-	proposal.Steps = []routing.Step{steps[0]}
-	changed = true
+		proposal.Steps = normalized
+	}
 	return changed
+}
+
+// isActionableClarificationQuestion distinguishes user decisions from generic
+// dispatcher questions. A request for the model to suggest a pipeline is not
+// missing information from the user and must not block an explicit task.
+func isActionableClarificationQuestion(clarification string) bool {
+	q := strings.ToLower(strings.TrimSpace(clarification))
+	if !strings.Contains(q, "?") {
+		return false
+	}
+	if containsAnyPhrase(q,
+		"can you suggest a pipeline", "could you suggest a pipeline",
+		"can you propose a pipeline", "could you propose a pipeline",
+		"can you recommend a pipeline", "could you recommend a pipeline",
+		"suggest a pipeline that", "propose a pipeline that", "recommend a pipeline that",
+	) {
+		return false
+	}
+	return true
 }
 
 func filterUsableExplicitSteps(steps []routing.Step, endpointByID map[string]routing.EndpointCandidate) []routing.Step {
@@ -686,32 +726,35 @@ func filterUsableExplicitSteps(steps []routing.Step, endpointByID map[string]rou
 }
 
 func explicitCapabilityForTask(task string) string {
+	explicit := explicitCapabilitiesForTask(task)
+	if len(explicit) == 0 {
+		return ""
+	}
+	return explicit[0]
+}
+
+func explicitCapabilitiesForTask(task string) []string {
 	t := " " + strings.ToLower(strings.TrimSpace(task)) + " "
-	t = strings.NewReplacer("-", " ", "_", " ", "’", "'", "\n", " ", "	", " ").Replace(t)
+	t = strings.NewReplacer("-", " ", "_", " ", "’", "'", "\n", " ", "\t", " ").Replace(t)
 	for strings.Contains(t, "  ") {
 		t = strings.ReplaceAll(t, "  ", " ")
 	}
-
-	// Proofreading has explicit, high-signal wording and is commonly confused
-	// with the internal image-intent classifier by very small dispatch models.
+	var explicit []string
 	if containsAnyPhrase(t,
 		"proofread", "proof reading", "proofreading", "spell check", "spellcheck",
 		"grammar check", "check grammar", "spelling", "punctuation", "typo", "typos",
 		"correct the grammar", "correct spelling", "fix grammar", "fix spelling",
 		"fix the grammar", "fix the spelling",
 	) {
-		return "text.proofread"
+		explicit = append(explicit, "text.proofread")
 	}
-
 	if containsAnyPhrase(t, "synthesize", "synthesise", "synthesis", "synthesizing", "synthesising", "combine research notes", "combine the findings", "synthesize the findings", "synthesise the findings") {
-		return "research.synthesize"
+		explicit = append(explicit, "research.synthesize")
 	}
-
 	if strings.Contains(t, " extract ") && containsAnyPhrase(t, "source", "document", "article", "pdf", "facts", "key points", "notes", "content") {
-		return "research.extract"
+		explicit = append(explicit, "research.extract")
 	}
-
-	return ""
+	return uniqueStrings(explicit)
 }
 
 func containsAnyPhrase(value string, phrases ...string) bool {
