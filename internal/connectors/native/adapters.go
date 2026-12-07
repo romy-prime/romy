@@ -213,6 +213,9 @@ func endpointURL(baseURL, endpoint string) (string, error) {
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return "", errors.New("connector base URL must be an absolute HTTP or HTTPS URL")
 	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", errors.New("connector base URL cannot contain credentials, a query or a fragment")
+	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/") + endpoint
 	parsed.RawPath = ""
 	parsed.RawQuery = ""
