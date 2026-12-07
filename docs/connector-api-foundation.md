@@ -207,3 +207,19 @@ The connector API is being designed for the full selected Romy AI ecosystem, not
 The shared API must cover inference, media generation, speech/audio, embeddings and retrieval, model-source discovery, artifact inspection/conversion/quantization, and application/workflow/agent frameworks. Integration mechanisms include service APIs, CLI tools, libraries, isolated runtimes, repositories and artifact handlers; not every resource is a network server.
 
 Continue with one common Romy operation contract and connector facts/adapters that declare the supported subset and translate native differences. Build integrations incrementally, starting with the existing proof slice and then adding resources that expand inventory coverage. Do not treat the first two profiles as the whole intended API, and do not attempt to implement every selected resource in one step.
+
+
+## Execution boundary — initial Core seam
+
+The current implementation adds an executable boundary without replacing the provider lifecycle interface:
+
+- `internal/connectors/execution.go` defines a connector `Adapter` and `ExecutionRegistry`. The adapter is not required to implement model pull, deletion or process management.
+- The registry resolves an instance's connector definition, checks that the requested operation is declared, and dispatches to the matching adapter.
+- Unsupported operations are rejected. Conditional operations are also rejected until Core has instance-specific verification; a profile declaration alone does not authorize execution.
+- `internal/app/connectors.go` adds Core-side instance resolution and dispatch. It rejects unknown and disabled instances and currently requires Romy-managed ownership.
+- External connector registrations remain awareness-only. The configuration does not yet contain a separate API-use authorization policy, so this increment does not infer permission from registration or the existing `enabled` flag.
+- `NewServiceWithAdapters` allows provider lifecycle adapters and connector operation adapters to be supplied independently.
+
+This is an internal execution boundary only. No connector-native request adapter, public operation route, or instance capability-verification workflow is implemented by this increment. The REST operation surface should be added with the first concrete typed common operation contract, rather than exposing an untyped arbitrary-operation endpoint.
+
+Tests were added for registry construction, definition/operation resolution, dispatch, conditional and unsupported rejection, malformed JSON, adapter errors, context cancellation, and Core's managed/enabled checks. They have **not been executed** in this environment.
