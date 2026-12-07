@@ -305,7 +305,11 @@ void RuntimePage::updateActions()
         ? table_->item(row, 0)->data(Qt::UserRole + 1).toString() : QString();
     const QString state = selected
         ? table_->item(row, 0)->data(Qt::UserRole + 2).toString() : QString();
-    const bool managed = selected && management == QStringLiteral("managed");
+    const bool registrationManaged = selected
+        && selectedRegistration().value(QStringLiteral("management")).toString()
+            == QStringLiteral("managed");
+    const bool managed = selected && management == QStringLiteral("managed")
+        && registrationManaged;
     const bool busy = state == QStringLiteral("running") || state == QStringLiteral("starting");
 
     startButton_->setEnabled(managed && !busy);
@@ -336,7 +340,8 @@ void RuntimePage::showSelectedDetails()
         lines << tr("Started: %1").arg(started.isValid()
             ? QLocale().toString(started.toLocalTime(), QLocale::LongFormat) : startedAt);
     }
-    if (!registration.isEmpty()) {
+    if (!registration.isEmpty()
+        && registration.value(QStringLiteral("management")).toString() == QStringLiteral("managed")) {
         lines << QString();
         lines << tr("Saved managed-runtime registration:");
         lines << tr("Executable: %1").arg(registration.value(QStringLiteral("executable")).toString());
@@ -365,6 +370,8 @@ void RuntimePage::startSelected()
     const QJsonObject status = selectedStatus();
     const QString backendId = selectedBackendId();
     if (backendId.isEmpty() || status.value(QStringLiteral("management")).toString()
+            != QStringLiteral("managed")
+        || selectedRegistration().value(QStringLiteral("management")).toString()
             != QStringLiteral("managed")) {
         return;
     }
@@ -392,6 +399,8 @@ void RuntimePage::stopSelected()
     const QString backendId = selectedBackendId();
     if (backendId.isEmpty() || status.value(QStringLiteral("management")).toString()
             != QStringLiteral("managed")
+        || selectedRegistration().value(QStringLiteral("management")).toString()
+            != QStringLiteral("managed")
         || status.value(QStringLiteral("state")).toString() != QStringLiteral("running")) {
         return;
     }
@@ -418,8 +427,9 @@ void RuntimePage::editSelectedRegistration()
     const QJsonObject registration = selectedRegistration();
     if (backendId.isEmpty()
         || status.value(QStringLiteral("management")).toString() != QStringLiteral("managed")
-        || registration.isEmpty()
-        || status.value(QStringLiteral("state")).toString() == QStringLiteral("running")) {
+        || registration.value(QStringLiteral("management")).toString() != QStringLiteral("managed")
+        || status.value(QStringLiteral("state")).toString() == QStringLiteral("running")
+        || status.value(QStringLiteral("state")).toString() == QStringLiteral("starting")) {
         return;
     }
 
@@ -528,7 +538,9 @@ void RuntimePage::removeSelectedRegistration()
     if (backendId.isEmpty()
         || status.value(QStringLiteral("management")).toString() != QStringLiteral("managed")
         || status.value(QStringLiteral("state")).toString() == QStringLiteral("running")
-        || selectedRegistration().isEmpty()) {
+        || status.value(QStringLiteral("state")).toString() == QStringLiteral("starting")
+        || selectedRegistration().value(QStringLiteral("management")).toString()
+            != QStringLiteral("managed")) {
         return;
     }
 
