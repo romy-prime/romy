@@ -8,10 +8,12 @@ import (
 )
 
 type testExecutionAdapter struct {
-	typeID string
-	called bool
-	input  json.RawMessage
-	op     Operation
+	typeID  string
+	called  bool
+	input   json.RawMessage
+	op      Operation
+	output  json.RawMessage
+	failure error
 }
 
 func (a *testExecutionAdapter) TypeID() string { return a.typeID }
@@ -20,6 +22,12 @@ func (a *testExecutionAdapter) Execute(_ context.Context, _ Instance, operation 
 	a.called = true
 	a.input = append(json.RawMessage(nil), input...)
 	a.op = operation
+	if a.failure != nil {
+		return nil, a.failure
+	}
+	if a.output != nil {
+		return append(json.RawMessage(nil), a.output...), nil
+	}
 	return json.RawMessage(`{"accepted":true}`), nil
 }
 
@@ -135,7 +143,7 @@ func TestExecutionRegistryValidatesInputAndInstance(t *testing.T) {
 	}
 }
 
-func TestExecutionRegistryPropagatesContextAndRejectsInvalidOutput(t *testing.T) {
+func TestExecutionRegistryPropagatesContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	adapter := &testExecutionAdapter{typeID: "example"}
@@ -160,5 +168,29 @@ func TestExecutionRegistryRejectsDuplicateAndUnknownAdapters(t *testing.T) {
 	}
 	if _, err := NewExecutionRegistry(definitions, &testExecutionAdapter{typeID: "missing"}); err == nil {
 		t.Fatal("expected adapter without definition error")
+	}
+}
+
+
+func TestExecutionRegistryRejectsInvalidAdapterOutputAndPropagatesErrors(t *testing.T) {
+	instance := Instance{ID: "local", TypeID: "example", BaseURL: "http://127.0.0.1:8080"}
+
+	invalid := &testExecutionAdapter{typeID: "example", output: json.RawMessage("not-json")}
+	registry, err := NewExecutionRegistry(executionTestDefinitions(t), invalid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.Execute(context.Background(), instance, "inference.generate", nil); err == nil {
+		t.Fatal("expected invalid adapter response error")
+	}
+
+	wantErr := errors.New("native request failed")
+	failing := &testExecutionAdapter{typeID: "example", failure: wantErr}
+	registry, err = NewExecutionRegistry(executionTestDefinitions(t), failing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.Execute(context.Background(), instance, "inference.generate", nil); !errors.Is(err, wantErr) {
+		t.Fatalf("adapter error = %v, want %v", err, wantErr)
 	}
 }
