@@ -800,7 +800,7 @@ func (a *recordingConnectorAdapter) Execute(_ context.Context, _ connectors.Inst
 	return json.RawMessage(`{"text":"test response"}`), nil
 }
 
-func TestCoreConnectorDispatchRequiresEnabledManagedInstance(t *testing.T) {
+func TestCoreConnectorDispatchRequiresEnabledLocalInstanceNotManagedOwnership(t *testing.T) {
 	s := newTestService(t, "http://127.0.0.1:11434")
 	adapter := &recordingConnectorAdapter{}
 	execution, err := connectors.NewExecutionRegistry(connectors.BuiltinRegistry(), adapter)
@@ -818,11 +818,12 @@ func TestCoreConnectorDispatchRequiresEnabledManagedInstance(t *testing.T) {
 	}
 
 	setTestRuntimeManagement(t, s, "ollama-test", "external")
-	if _, err := s.ExecuteConnectorOperation(context.Background(), "ollama-test", "inference.generate", nil); err == nil || !strings.Contains(err.Error(), "external") {
-		t.Fatalf("expected external connector execution to be refused, got %v", err)
+	output, err = s.ExecuteConnectorOperation(context.Background(), "ollama-test", "inference.generate", nil)
+	if err != nil {
+		t.Fatalf("local connector use should not require Romy process ownership: %v", err)
 	}
-	if adapter.calls != 1 {
-		t.Fatalf("external connector reached adapter: calls=%d", adapter.calls)
+	if string(output) != `{"text":"test response"}` || adapter.calls != 2 {
+		t.Fatalf("unexpected local external connector result=%s calls=%d", output, adapter.calls)
 	}
 
 	if err := s.Config.Update(func(c *config.Config) error {
