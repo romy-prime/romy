@@ -1,5 +1,6 @@
 #include "main_window.h"
 #include "assignments_page.h"
+#include "runtime_page.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -114,6 +115,13 @@ MainWindow::MainWindow(QWidget *parent)
             if (assignmentsPage_) {
                 assignmentsPage_->refresh();
             }
+        } else if (index == 5) {
+            if (modelJobsTimer_) {
+                modelJobsTimer_->stop();
+            }
+            if (runtimePage_) {
+                runtimePage_->refresh();
+            }
         } else if (modelJobsTimer_) {
             modelJobsTimer_->stop();
         }
@@ -186,6 +194,8 @@ void MainWindow::buildUi()
     pages_->addTab(buildStoragePage(), tr("Storage"));
     assignmentsPage_ = new AssignmentsPage(&apiClient_, pages_);
     pages_->addTab(assignmentsPage_, tr("Assignments"));
+    runtimePage_ = new RuntimePage(&apiClient_, pages_);
+    pages_->addTab(runtimePage_, tr("Runtime"));
 
     auto *boundaryNote = new QLabel(
         tr("Manager operates the existing Romy Core through its API. Core remains "
