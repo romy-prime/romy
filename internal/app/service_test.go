@@ -701,5 +701,3 @@ func TestExternalBackendIsRecordedButNeverInspectedOrUsed(t *testing.T) {
 		t.Fatalf("Romy made %d requests to the external service", requests)
 	}
 }
-
-}
