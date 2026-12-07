@@ -141,6 +141,12 @@ void CoreApiClient::sendJsonRequest(const QByteArray &method, const QString &end
         timeoutMs = 20000;
     } else if (endpoint == QStringLiteral("router/plan")) {
         timeoutMs = 105000;
+    } else if (endpoint.endsWith(QStringLiteral("/start"))) {
+        // Core waits for the managed provider endpoint to pass its readiness check.
+        timeoutMs = 30000;
+    } else if (endpoint.endsWith(QStringLiteral("/stop"))) {
+        // Core may wait for graceful process-group shutdown before forcing termination.
+        timeoutMs = 15000;
     }
     timeout->start(timeoutMs);
 
