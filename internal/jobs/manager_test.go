@@ -104,6 +104,29 @@ func TestCreateModelPullDeduplicatesAcrossBackendsSharingStore(t *testing.T) {
 	}
 }
 
+func TestCreateModelPullDeduplicatesOllamaDefaultLatestTag(t *testing.T) {
+	m, err := NewManager("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := m.CreateModelPull(Job{
+		Type: "model.install", BackendID: "ollama-gpu",
+		Model: "dolphin-mixtral", StoreID: "ollama-primary",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CreateModelPull(Job{
+		Type: "model.install", BackendID: "ollama-cpu",
+		Model: "dolphin-mixtral:latest", StoreID: "ollama-primary",
+	}); err == nil {
+		t.Fatalf("expected default-tag duplicate to be rejected; first job %s", first.ID)
+	}
+	if !m.HasActiveStoreModelPull("ollama-primary", "dolphin-mixtral:latest") {
+		t.Fatal("expected tagged lookup to find untagged active Ollama pull")
+	}
+}
+
 func TestCreateModelPullAllowsSameModelInDifferentStores(t *testing.T) {
 	m, err := NewManager("")
 	if err != nil {
