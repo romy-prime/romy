@@ -74,7 +74,18 @@ This is not yet the final provider-neutral model registry. Future adapters must 
 
 ## Model storage safety
 
-The user selects one top-level model-storage root. The CLI can register provider-native stores beneath that root or external/read-only stores. `model-storage prepare --yes` creates only configured directories; saving settings, inspecting diagnostics or removing a store registration never moves or deletes existing files. The independent `romy-store-migrate` command performs a read-only hash-verified plan and an explicitly approved copy of Ollama store data. See [`ollama-store-migration.md`](ollama-store-migration.md).
+The user selects one top-level model-storage root. The CLI can register
+provider-native stores beneath that root or external/read-only filesystem
+stores. These are path registrations, not external service registrations:
+they do not grant Romy service lifecycle ownership or authorize use of an
+external backend in normal model workflows. `ProviderModelStore.Managed`
+means the path is derived beneath the chosen model root; it is not the same
+field as `ProviderRuntime.Management`. `model-storage prepare --yes` creates
+only configured managed directories; saving settings, inspecting diagnostics
+or removing a store registration never moves or deletes existing files. The
+independent `romy-store-migrate` command performs a read-only hash-verified
+plan and an explicitly approved whole-store copy of Ollama data. It is not the
+per-model external import workflow. See [`ollama-store-migration.md`](ollama-store-migration.md).
 
 - The CLI never copies, moves or deletes provider model files directly.
 - For Ollama, model installation and deletion are delegated only to a Romy-managed Ollama endpoint, resolved to its configured managed physical store.
@@ -82,6 +93,11 @@ The user selects one top-level model-storage root. The CLI can register provider
 - Installs, deletes and assignment updates use the same per-store cancellable exclusive lock. Duplicate pulls are rejected across managed endpoint IDs. Successful operations are verified through managed consumers only.
 - The lock coordinates mutations submitted through this Romy Core and other Core processes sharing its state directory. The v12.5 Gentoo Ollama 0.40.18 patch adds a provider-side cross-process lock for direct API clients after it is integrated into the existing overlay and rebuilt. `model-storage discover` reports whether each listener exposes the expected provider-lock marker; direct clients remain unprotected until that marker is present.
 - A managed backend endpoint is not proof of a hardware target. `backends probe <id>` is restricted to Romy-managed runtimes and reports process-attributed NVIDIA/DRM device evidence, Vulkan-derived device role and known Ollama visibility overrides. External registrations are not probed.
+
+A separate, explicitly approved per-model import from an external source is
+the only permitted external model interaction. The current API/CLI slice does
+not yet expose that importer; an external backend must not be used as a
+workaround through probe, inventory, install, delete, routing or assignment.
 
 See [`task-routing.md`](task-routing.md) for the internal tiny-model dispatcher, route validation and current proposal-only boundary.
 

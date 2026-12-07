@@ -17,6 +17,10 @@
 - The only permitted interaction with an external source is an explicitly
   approved model import into Romy's own managed model storage. The import must
   leave the source service, its model files and its workflows untouched.
+- The model-management design keeps external model import separate from
+  provider lifecycle. Import may read only the explicitly selected source
+  model and writes a copy into Romy's managed model storage; it must not use
+  the source as a runtime, change its service, or alter its other workflows.
 - This branch does not yet expose a dedicated per-model import API or Manager
   workflow. The separate `romy-store-migrate` utility copies an entire Ollama
   store with integrity checks; it is not a per-model import feature.
@@ -57,8 +61,15 @@ resulting canonical provider + path identifies the managed physical store.
 Ambiguous multi-store mappings are rejected rather than guessed.
 
 Only Romy-managed endpoints resolving to that physical store are consumers.
-External registrations are not resolved to a path, do not join the consumer
-set, and are not queried to validate a store mapping.
+External service registrations are not resolved to a path, do not join the
+consumer set, and are not queried to validate a store mapping.
+
+The `ProviderModelStore.Managed` flag describes whether a filesystem path is
+derived from `MODEL_STORAGE_ROOT`; `ReadOnly` describes whether Romy may
+write to that registered path. Neither field determines ownership of a
+provider service. Service lifecycle ownership is exclusively the
+`ProviderRuntime.Management` value. A read-only/external filesystem store and
+an external backend service are distinct concepts.
 
 A per-store cancellable exclusive lock covers model pulls, deletes and
 assignments. Romy also uses a persistent advisory lock file under the Core
@@ -161,9 +172,11 @@ assignments also check the selected managed adapter's advertised modalities.
 ## Current limitations
 
 The initial build has only the Ollama adapter implemented. The Ollama Library
-search integration is a best-effort HTML parser. The dedicated per-model
-external-source import API and Manager workflow are not yet implemented;
-external sources must not be used through normal backend APIs as a workaround.
+search integration is a best-effort HTML parser. Model backup, export, import,
+migration and cross-machine restore remain separate capabilities to implement;
+the dedicated source-preserving per-model import API and Manager workflow are
+not yet exposed. The existing whole-store migration command is not a substitute.
+External sources must not be used through normal backend APIs as a workaround.
 Additional provider adapters (ComfyUI, TTS, image/audio/video services and
 remote APIs) must be added as separately owned Romy runtimes before their
 managed models can participate in normal Romy workflows.
