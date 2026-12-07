@@ -224,9 +224,9 @@ func (s *Service) routingCandidates(ctx context.Context) ([]routing.EndpointCand
 	var workers sync.WaitGroup
 
 	for _, backend := range cfg.Backends {
-		// Routing is limited to provider lifecycles owned by Romy. An external
-		// service is recorded for awareness only and is never probed or used.
-		if !hasManagedRuntime(cfg, backend.ID) {
+		// Routing may use any enabled local execution backend. Process lifecycle
+		// ownership is tracked separately and is never inferred from API use.
+		if config.ValidateLocalBackendURL(backend.BaseURL) != nil {
 			continue
 		}
 		adapter, ok := s.providerAdapter(backend.Provider)
