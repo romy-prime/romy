@@ -10,12 +10,26 @@ invent client-side equivalents.
 |---|---|---|
 | Core overview | `GET /api/v1/health`, `GET /api/v1/runtime`, `GET /api/v1/system/hardware`, `GET /api/v1/backends`, `GET /api/v1/models/catalog`, `GET /api/v1/jobs` | Read-only service, runtime, hardware, backend, catalogue and job snapshots. |
 | Hardware | `GET /api/v1/system/hardware` | Returns CPU, memory, devices and compute/runtime observations. Device presence alone is not proof that a backend can execute on that device. |
-| Providers and backends | `GET /api/v1/providers`, `GET /api/v1/backends`, `POST /api/v1/backends`, `PUT /api/v1/backends/{id}`, `DELETE /api/v1/backends/{id}`, `GET /api/v1/backends/{id}/probe`, `GET /api/v1/backends/{id}/models` | Provider list reflects adapters compiled into this Core build. Ollama is currently the only implemented adapter. Probe and model-list operations are Core-owned provider calls. |
-| Model catalogue and lifecycle | `GET /api/v1/models/catalog`, `GET /api/v1/models`, `GET /api/v1/backends/{id}/models`, `POST /api/v1/backends/{id}/models/install`, `POST /api/v1/backends/{id}/models/delete`, `GET /api/v1/catalog/ollama/search` | Install and delete require `approved: true`; Core owns the provider operation and shared-store coordination. Ollama Library search is best-effort HTML parsing, not a stable catalog API. |
-| Capability assignments | `GET /api/v1/capabilities`, `GET /api/v1/models/assignments`, `PUT /api/v1/models/assignments/{capability}`, `DELETE /api/v1/models/assignments/{capability}` | Manager Assignments page displays capabilities/current assignments and submits assignment/clear operations; Core validates provider/model compatibility and coordinates writes with model deletion. |
+| Providers and backends | `GET /api/v1/providers`, `GET /api/v1/backends`, `POST /api/v1/backends`, `PUT /api/v1/backends/{id}`, `DELETE /api/v1/backends/{id}`, `GET /api/v1/backends/{id}/probe`, `GET /api/v1/backends/{id}/models` | Backend records are awareness/configuration records, not proof of Romy ownership. Runtime status distinguishes explicitly managed runtimes from external registrations. Probe and inventory return 409 for external entries; Core never contacts them. Backend CRUD changes Romy's registration only. |
+| Model catalogue and lifecycle | `GET /api/v1/models/catalog`, `GET /api/v1/models`, `GET /api/v1/backends/{id}/models`, `POST /api/v1/backends/{id}/models/install`, `POST /api/v1/backends/{id}/models/delete`, `GET /api/v1/catalog/ollama/search` | Inventory/catalogue, install and delete include Romy-managed runtimes only. Per-backend operations reject external registrations with 409. Installs/deletes require `approved: true`; Core coordinates only managed stores. |
+| Capability assignments | `GET /api/v1/capabilities`, `GET /api/v1/models/assignments`, `PUT /api/v1/models/assignments/{capability}`, `DELETE /api/v1/models/assignments/{capability}` | Assignments may target managed backends only. Core rejects external targets; a pre-existing external assignment is shown as unavailable until the Romy-side assignment is cleared. |
 | Runtime | `GET /api/v1/runtime`, `GET /api/v1/runtime/settings`, `PUT /api/v1/runtime/settings`, `POST /api/v1/runtime/providers`, `DELETE /api/v1/runtime/providers/{id}`, `POST /api/v1/runtime/providers/{id}/start`, `POST /api/v1/runtime/providers/{id}/stop` | Runtime supervision currently supports explicitly managed local Ollama child processes. Existing endpoints are external by default; Core does not adopt or signal external processes. Removing a runtime registration does not stop or delete an external service. |
 | Storage | `GET /api/v1/settings/storage`, `PUT /api/v1/settings/storage`, `GET /api/v1/settings/storage/diagnostics`, `GET /api/v1/settings/model-storage`, `PUT /api/v1/settings/model-storage`, `GET /api/v1/settings/model-storage/diagnostics`, `GET /api/v1/settings/model-storage/discovery`, `POST /api/v1/settings/model-storage/prepare`, `DELETE /api/v1/settings/model-storage/stores/{id}` | Manager edits named application paths and the top-level model root, and displays Core-owned diagnostics/discovery. Settings changes do not move files. Model-directory preparation requires `approved: true`; removing a store registration does not delete files. |
 | Jobs and routing | `GET /api/v1/jobs`, `GET /api/v1/jobs/{id}`, `POST /api/v1/jobs/{id}/cancel`, `POST /api/v1/router/plan` | Persisted jobs currently represent model lifecycle work; cancellation is currently supported for active model pulls. Router returns a validated proposal and does not execute a workflow. |
+
+## External backend boundary
+
+External means Romy does not own that service's lifecycle. Core records the
+registration for awareness but does not make provider requests, inspect its
+process or model directory, include it in inventory/catalogue/routing, assign
+capabilities to it, or perform model installs/deletes through it. Manager shows
+the registration as external and offers no service-management actions.
+
+The only permitted external interaction is an explicit model import into a
+Romy-managed store, without changing the source service or its workflows. A
+per-model import API and Manager workflow are not yet present in this branch.
+The whole-store `romy-store-migrate` utility is a separate verified data copy,
+not the per-model import workflow.
 
 ## Storage ownership boundaries
 
@@ -41,9 +55,10 @@ integrity workflow.
 
 ### Repeatable diagnostic tests
 
-Core already exposes useful read-only diagnostics and probes, including
-hardware inventory, backend probes, backend model inventory, storage
-diagnostics and model-store discovery. It does not expose a first-class
+Core exposes read-only hardware diagnostics, managed-backend probes and
+managed-backend model inventory. External registrations are not probed or
+inventoried. Storage diagnostics inspect Romy-owned locations; model-store
+discovery groups Romy-managed provider stores only. It does not expose a first-class
 diagnostic test registry, test-run operation or persisted test report.
 
 Manager must not pretend that a destructive operation is a test. A real test

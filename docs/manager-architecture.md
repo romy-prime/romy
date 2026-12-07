@@ -60,28 +60,30 @@ The initial implementation verifies the Core service identity and displays
 the API version, health-check time, hardware summary, backend counts, runtime
 registration counts and recent-job counts.
 
-The Backends page lists configured endpoints and uses the existing provider,
-backend CRUD and probe operations. Provider choices come from the adapters
-reported by Core; Manager does not offer adapters that are not installed.
-Core remains responsible for validation and refuses unsafe changes, including
-removing assigned/running backends or changing a running managed runtime.
+The Backends page shows configured endpoint records alongside explicit
+runtime ownership. An endpoint is Romy-managed only when its provider lifecycle
+is registered as managed. External entries are read-only awareness records:
+Manager offers no probe, edit, removal, inventory, assignment or provider
+lifecycle actions for them. Core does not query external services or inspect
+their processes or model stores.
 
-The Models page displays installed inventory by backend endpoint and the
-unified model catalogue. It can search the existing Ollama Library catalogue,
-then submit a model identifier to an enabled backend only after explicit user
-approval. Removal also requires explicit approval; Core enforces assignment,
-active-job and shared-store protections. Persistent model-install jobs are
-shown with progress/history, and active downloads can be cancelled through
-Core. The client does not write model files or manage provider-native layout.
+The Models page lists inventory, exposes the unified catalogue, and offers
+install/removal/job operations only for Romy-managed runtimes. Routing and
+capability assignments use managed runtimes only. External services are never
+normal model-operation targets. The sole permitted external interaction is an
+explicit model import into Romy's managed store; it must leave the source
+service, models and workflows untouched. A dedicated per-model import API and
+Manager workflow are not yet implemented in this branch; the whole-store
+migration utility is not a substitute.
 
-The Storage page edits named application locations through Core, displays
+The Storage page edits Romy-owned application locations through Core, displays
 Core-owned mount/filesystem/capacity/write-access diagnostics, and configures
-the single top-level model-storage root. Provider-native directories are
-organized beneath that root. Provider-store discovery reports physical-store
-identity and shared consumers. Directory preparation is a separate approved
-operation. Saving paths never moves files. The independent Knowledge Library
-page documents its separate ownership and does not write the deprecated Core
-migration field.
+the managed model-storage root. Provider-store discovery resolves only
+Romy-managed runtimes and groups only their store consumers. External backend
+records are reported as not inspected. Directory preparation is a separate
+approved operation. Saving paths never moves files. The independent Knowledge
+Library page documents its separate ownership and does not write the deprecated
+Core migration field.
 
 Remaining screens are to be added against real API operations:
 
@@ -106,9 +108,9 @@ capabilities must be checked before each screen is built.
    existing Core health endpoint.
 2. Map current OpenAPI operations to Manager views and identify actual gaps.
 3. Add model inventory, unified catalogue, approved install/removal and job
-   progress using the current Core operations.
-4. Add capability assignments and runtime administration using the current
-   Core operations.
+   progress for Romy-managed runtimes only.
+4. Add capability assignments and runtime administration for Romy-managed
+   runtimes only; keep external registrations awareness-only.
 5. Add management actions only where Core already owns the operation and its
    safety/approval rules.
 6. Add repeatable subsystem tests and structured logs through Core-owned
