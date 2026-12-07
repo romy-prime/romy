@@ -93,7 +93,7 @@ The endpoint registry is the only routing authority for connector traffic. It re
 - timeout, streaming and retry policy;
 - current verification state and routing eligibility.
 
-The registry must not expose secrets in descriptions or diagnostics. Native endpoint URLs and methods are configuration/adapter data, not hard-coded in Studio, Manager, CLI or other service clients.
+The registry must not expose secrets in descriptions or diagnostics. Native endpoint URLs and methods are configuration/adapter data, not hard-coded in Romy-Face, RomyCore's native interface, `romyctl` or other clients.
 
 A connector instance may expose several native endpoints for different operations. Multiple connector instances may implement the same Romy operation. Selection is a routing decision based on capability, health, policy and caller context—not on a hard-coded provider name.
 
@@ -136,7 +136,7 @@ Do not add llama.cpp by pretending it implements Ollama's full model lifecycle.
 2. Describe Ollama and llama.cpp against that contract using verified native API facts.
 3. Implement the connector adapter boundary and integrate both connectors with Romy Core.
 4. Implement the central endpoint registry and route Romy operations through it.
-5. Expose the same Core operations through REST/OpenAPI, MCP, CLI, Manager and Studio; these clients must not implement connector-specific translations.
+5. Expose the same Core operations through REST/OpenAPI, MCP, CLI, RomyCore's native interface and Romy-Face; these clients must not implement connector-specific translations.
 6. Extend the same contract to non-model applications and services.
 
 ## Non-goals for this first increment
@@ -201,7 +201,7 @@ Profile JSON was fetched and parsed successfully during implementation. Go tests
 Resume by inspecting the current implementations—not by redesigning the contract or repeating the completed foundation:
 
 1. Inspect `internal/providers/ollama.go`, `internal/ollama/client.go`, `internal/app/service.go`, and the backend configuration types/migrations.
-2. Implement the connector adapter/execution boundary and central operation routing in Core. Keep native endpoint translation inside connector integrations; REST, MCP, CLI, Manager and Studio should call the same Core operations.
+2. Implement the connector adapter/execution boundary and central operation routing in Core. Keep native endpoint translation inside connector integrations; REST, MCP, CLI, RomyCore's native interface and Romy-Face should call the same Core operations.
 3. Apply the accepted Level 1–4 protection model. API capability and lifecycle ownership are separate: Level 3 resources can be detected and utilized through their available connector interfaces without Romy taking lifecycle ownership. Do not silently adopt or modify external processes, databases, stores or workflows; do not invent a second ownership classification or permission system beyond the agreed protection model and operation requirements.
 4. Start with operations genuinely supported by both profiles, then add connector-specific/conditional operations without inventing equivalence. In particular, do not give llama.cpp Ollama-style model pull/delete semantics.
 5. Add execution, routing, authorization, error/timeout and capability-verification tests. Keep declared capability separate from detected/verified instance state.
@@ -264,7 +264,7 @@ The server's `/props` endpoint is not used as a model inventory endpoint. Standa
 
 Core adapts connector resources into the existing `providers.ModelArtifact` input only at the `ListModels`/catalogue boundary. The existing `internal/modelcatalog.Build` rules remain authoritative: without a digest, the llama.cpp artifact remains scoped to its provider and backend installation. Connector-only backends do not acquire provider lifecycle semantics; install and delete still fail because no lifecycle provider adapter is registered.
 
-The Manager continues to call `GET /api/v1/models/catalog` and render `catalogue.entries` through its existing catalogue view. That catalogue was not replaced or redesigned. The current implementation still limits model-install targets and delete actions to lifecycle-capable providers; that limitation must not be confused with the target design, where Romy inventories all resources allowed by their protection level and selects usable models dynamically according to the requested pipeline. A model can be visible in the resource inventory without being installable through that connector, and can be executable without granting Romy ownership of the external process/store. Pipeline availability is evaluated for each model and requested workflow from verified compatibility facts. Tests cover native inventory translation, nullable load-time metadata, registry authorization of the declared read-only inventory operation, Core catalogue adaptation, lifecycle separation, and the Manager-facing catalogue API response.
+RomyCore's native interface continues to call `GET /api/v1/models/catalog` and render `catalogue.entries` through its existing catalogue view. That catalogue was not replaced or redesigned. The current implementation still limits model-install targets and delete actions to lifecycle-capable providers; that limitation must not be confused with the target design, where Romy inventories all resources allowed by their protection level and selects usable models dynamically according to the requested pipeline. A model can be visible in the resource inventory without being installable through that connector, and can be executable without granting Romy ownership of the external process/store. Pipeline availability is evaluated for each model and requested workflow from verified compatibility facts. Tests cover native inventory translation, nullable load-time metadata, registry authorization of the declared read-only inventory operation, Core catalogue adaptation, lifecycle separation, and the native-interface catalogue API response.
 
 The llama.cpp API mapping follows the current upstream server documentation: `/v1/models` reports the loaded/served model, including its `id` and optional `meta.size` / `meta.n_params`; the list is not a filesystem-wide inventory. See the llama.cpp server README: https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md
 
@@ -284,7 +284,7 @@ branch head and inspect the current source before continuing.
 3. Read `docs/build-status.md` for verified implementation and test status.
 4. Use this document for connector contract and implementation details, and
    `docs/ai-ecosystem-api-scope.md` for the owner-selected ecosystem scope.
-   `docs/manager-api-map.md` is a Manager/API reference, not a competing
+   `docs/manager-api-map.md` is a RomyCore native-interface/API reference, not a competing
    rulebook or project-wide source of authority.
 
 ### Connector work position
