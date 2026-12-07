@@ -1,0 +1,49 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"romy/internal/connectors"
+)
+
+// ExecuteConnectorOperation is the Core dispatch boundary for native connector
+// operations. Instance lookup and authorization happen here; adapters receive
+// only the resolved instance and a definition-validated operation.
+func (s *Service) ExecuteConnectorOperation(
+	ctx context.Context,
+	backendID string,
+	operationID string,
+	input json.RawMessage,
+) (json.RawMessage, error) {
+	if s == nil {
+		return nil, errors.New("Romy Core service is not initialized")
+	}
+	if ctx == nil {
+		return nil, errors.New("connector operation context is required")
+	}
+	backend, ok := s.GetBackend(backendID)
+	if !ok {
+		return nil, fmt.Errorf("connector instance %q not found", backendID)
+	}
+	if !backend.Enabled {
+		return nil, fmt.Errorf("connector instance %q is disabled", backendID)
+	}
+
+	// External endpoints remain awareness-only until API-use authorization is
+	// represented independently from process/model lifecycle ownership.
+	if err := requireManagedBackend(s.Config.Snapshot(), backend.ID); err != nil {
+		return nil, err
+	}
+	if s.ConnectorExecution == nil {
+		return nil, errors.New("connector execution is not configured")
+	}
+
+	return s.ConnectorExecution.Execute(ctx, connectors.Instance{
+		ID:      backend.ID,
+		TypeID:  backend.Provider,
+		BaseURL: backend.BaseURL,
+	}, operationID, input)
+}
