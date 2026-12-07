@@ -72,6 +72,21 @@ limitations for Romy's final resource-management policy. See
 - The existing research, studio, media, Unreal, Godot and ComfyUI workflows have not yet been fully adapted to the new core API. Additional provider adapters are required before those endpoints become eligible for routed tasks.
 - Romy Manager currently has Overview, Backends, Models and Storage screens. Capability assignments, runtime administration, Core-owned subsystem tests/log views, backup/restore and Knowledge Library settings integration remain incomplete. The latest Models increment still needs target build and interaction validation on ZN2. The separate browser-based Romy Studio creative interface is also not complete. The Romy application/meta ebuilds are not present. The separate Ollama/GGML provider packages and virtual interfaces exist in `romycore`, with fresh resolver/build validation still pending.
 
+## Active owner-directed work — 2026-12-07
+
+The current owner-directed workstream is the **Connector API Foundation**. Continue
+that work using the exact sequence in
+[the connector API handoff](connector-api-foundation.md): finish and test the
+common connector definition/operation contract; integrate connectors into the
+unified resource inventory and Core; then centralize native endpoint mappings,
+operation access and translation in the endpoint registry.
+
+This is the active task already in progress, not a replacement architecture or
+a permanent deletion/reordering of the broader project queue below. Do not
+redirect the current session to the next queued item while this connector
+checkpoint remains active. Once this workstream is completed or the owner
+explicitly changes priority, resume the broader implementation order below.
+
 ## Implementation order
 
 1. Complete Romy Manager's native C++/Qt 6 client for the operations already exposed by Core: overview, hardware, backends, model inventory/lifecycle, assignments, runtime and storage. Keep every operation behind the existing API.
