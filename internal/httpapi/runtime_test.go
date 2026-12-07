@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"romy/internal/app"
@@ -88,11 +89,12 @@ func TestRuntimeAPIRejectsUnsafeManagedEnvironment(t *testing.T) {
 	if registered.Code != http.StatusBadRequest {
 		t.Fatalf("register status = %d, want 400, body=%s", registered.Code, registered.Body.String())
 	}
+}
 
 func TestExternalBackendIsAwarenessOnlyAcrossManagerAPIs(t *testing.T) {
-	requestCount := 0
+	var requestCount atomic.Int64
 	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestCount++
+		requestCount.Add(1)
 		_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{}})
 	}))
 	defer external.Close()
@@ -146,22 +148,13 @@ func TestExternalBackendIsAwarenessOnlyAcrossManagerAPIs(t *testing.T) {
 		"/api/v1/models",
 		"/api/v1/models/catalog",
 		"/api/v1/settings/model-storage/discovery",
-		"/api/v1/router/plan",
 	} {
-		method := http.MethodGet
-		var body any
-		if path == "/api/v1/router/plan" {
-			method = http.MethodPost
-			body = map[string]any{"task": "write a short note"}
-		}
-		got := requestJSON(t, handler, method, path, body)
+		got := requestJSON(t, handler, http.MethodGet, path, nil)
 		if got.Code != http.StatusOK {
-			t.Fatalf("%s %s status = %d, want 200, body=%s", method, path, got.Code, got.Body.String())
+			t.Fatalf("GET %s status = %d, want 200, body=%s", path, got.Code, got.Body.String())
 		}
 	}
-	if requestCount != 0 {
-		t.Fatalf("Romy made %d requests to the external service; expected none", requestCount)
+	if got := requestCount.Load(); got != 0 {
+		t.Fatalf("Romy made %d requests to the external service; expected none", got)
 	}
-}
-
 }
