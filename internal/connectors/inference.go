@@ -31,7 +31,7 @@ type GenerateResponse struct {
 	Text         string        `json:"text"`
 	Done         bool          `json:"done"`
 	FinishReason string        `json:"finish_reason,omitempty"`
-	Usage        GenerateUsage `json:"usage,omitempty"`
+	Usage        *GenerateUsage `json:"usage,omitempty"`
 }
 
 // Validate checks only common contract invariants. Connector-specific limits
