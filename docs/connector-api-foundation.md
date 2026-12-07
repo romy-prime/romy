@@ -315,7 +315,7 @@ Do not invent new ownership tiers, a fixed provider/tool menu, or a parallel
 permission model. Preserve operation-specific safeguards and external
 lifecycle boundaries.
 
-No implementation, build, or test result is implied by this handoff note.
+The implementation and validation record below supersedes older status notes in this handoff.
 
 
 ## Protected build-layer record — 2026-12-07
@@ -374,3 +374,22 @@ This v1 contract deliberately does not include streaming events, tool calls,
 tool-role messages, image/audio content, structured output or connector-native
 extension fields. Those remain separate typed contracts, not implicit fields
 in this request.
+
+## Chat v1 validation boundary
+
+The first chat contract is intentionally narrower than either provider's full
+native chat surface:
+
+- One non-streaming request/response per call.
+- Text-only `system`, `user` and `assistant` messages.
+- One normalized assistant message with `done: true` and optional usage.
+- No tool-role messages or tool calls, streaming events, image/audio content,
+  structured output or provider-specific extension fields.
+
+The Core route and `romyctl` call the shared operation through the endpoint
+registry. External use is allowed for configured, enabled local endpoints;
+the API does not adopt the external process, model store or lifecycle.
+
+Automated coverage includes common request/response validation, both native
+payload mappings, HTTP adapter execution, Core REST calls against external
+Ollama and llama.cpp test endpoints, and the CLI's Core REST call.

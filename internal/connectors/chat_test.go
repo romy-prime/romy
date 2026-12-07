@@ -187,3 +187,11 @@ func TestChatRequestPayloadRejectsUnknownFieldsAndToolRoles(t *testing.T) {
 		t.Fatal("expected unknown tool field to be rejected")
 	}
 }
+
+func TestChatResponsePayloadRejectsIncompleteNonStreamingResult(t *testing.T) {
+	ref := SchemaReference{ID: ChatResponseSchemaID, Version: ChatSchemaVersion}
+	payload := json.RawMessage(`{"message":{"role":"assistant","content":"partial"},"done":false}`)
+	if err := validateResponsePayload(ref, payload); err == nil {
+		t.Fatal("expected an incomplete non-streaming chat response to be rejected")
+	}
+}

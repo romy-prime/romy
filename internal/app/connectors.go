@@ -45,8 +45,6 @@ func (s *Service) ExecuteConnectorOperation(
 	}, operationID, input)
 }
 
-// GenerateText executes the versioned, non-streaming inference.generate contract
-// and returns a connector-neutral response to Core clients.
 // GenerateChat executes the versioned, non-streaming text-only inference.chat
 // contract and returns a connector-neutral assistant message to Core clients.
 func (s *Service) GenerateChat(ctx context.Context, backendID string, request connectors.ChatRequest) (connectors.ChatResponse, error) {
@@ -68,6 +66,8 @@ func (s *Service) GenerateChat(ctx context.Context, backendID string, request co
 	return response, nil
 }
 
+// GenerateText executes the versioned, non-streaming inference.generate contract
+// and returns a connector-neutral response to Core clients.
 func (s *Service) GenerateText(ctx context.Context, backendID string, request connectors.GenerateRequest) (connectors.GenerateResponse, error) {
 	if err := request.Validate(); err != nil {
 		return connectors.GenerateResponse{}, err

@@ -209,6 +209,9 @@ func validateResponsePayload(reference SchemaReference, payload json.RawMessage)
 		if strings.TrimSpace(response.Message.Content) == "" {
 			return errors.New("chat response message content is required")
 		}
+		if !response.Done {
+			return errors.New("non-streaming chat response must be complete")
+		}
 		return validateUsage(response.Usage)
 	default:
 		return fmt.Errorf("response schema %q has no validator", reference.ID)

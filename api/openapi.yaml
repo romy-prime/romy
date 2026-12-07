@@ -30,10 +30,12 @@ paths:
     get:
       operationId: getRuntimeStatus
       description: >-
-        Runtime mode and ownership status for configured provider records.
-        External means Romy does not query the service, inspect its process or
-        model store, route to it, or manage its lifecycle. Only managed runtimes
-        are used by normal model workflows.
+        Runtime mode and lifecycle ownership status for configured provider
+        records. Romy does not supervise or mutate an external service's
+        lifecycle or inspect its process/device ownership. A configured, enabled
+        external endpoint may still be called through explicitly implemented
+        connector operations and may contribute read-only connector inventory.
+        Lifecycle registration does not grant process-management authority.
       responses:
         '200':
           description: Runtime status snapshot
