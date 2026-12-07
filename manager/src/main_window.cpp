@@ -777,6 +777,7 @@ void MainWindow::refreshModels()
     refreshInstalledModels();
     refreshUnifiedModelCatalogue();
     refreshModelJobs();
+    apiClient_.getJson(QStringLiteral("providers"));
     apiClient_.getJson(QStringLiteral("backends"));
 }
 
@@ -1532,6 +1533,7 @@ void MainWindow::handleApiResponse(const QString &endpoint,
 
     if (endpoint == QStringLiteral("providers")) {
         providers_ = response.value(QStringLiteral("providers")).toArray();
+        populateModelTargetBackends();
         return;
     }
 
