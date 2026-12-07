@@ -56,6 +56,13 @@ type PullProgress struct {
 	Error     string `json:"error,omitempty"`
 }
 
+// ModelIDNormalizer is an optional provider capability for canonicalizing
+// provider-specific model identifiers before persistence and comparison.
+// Providers that do not implement it retain exact, case-insensitive matching.
+type ModelIDNormalizer interface {
+	NormalizeModelID(modelID string) string
+}
+
 // Adapter is the minimum model lifecycle contract. New providers implement
 // this interface without changing the model manager, CLI, API or GUI.
 type Adapter interface {
