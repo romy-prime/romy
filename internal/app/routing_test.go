@@ -110,6 +110,19 @@ func TestPlanTaskUsesTinyDispatcherAndValidatesRouteAgainstLiveCandidates(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The fixture's runtime supervisor has not launched these processes, so it
+	// reports "stopped". The successful live provider probe must still make the
+	// backend feature available to the read-only dispatcher.
+	dispatcherWasReachableWhileStopped := false
+	for _, candidate := range plan.Candidates {
+		if candidate.BackendID == plan.DispatcherBackendID && candidate.Reachable && candidate.RuntimeState == "stopped" {
+			dispatcherWasReachableWhileStopped = true
+			break
+		}
+	}
+	if !dispatcherWasReachableWhileStopped {
+		t.Fatalf("expected the selected dispatcher to be live-reachable while its supervisor state is stopped: %#v", plan.Candidates)
+	}
 	if fake.modelUsed != "qwen2.5:0.5b" {
 		t.Fatalf("dispatcher should select the installed 0.5B router model, got %q", fake.modelUsed)
 	}
