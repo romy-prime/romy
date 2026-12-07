@@ -610,6 +610,22 @@ func TestModelPullNormalizesOllamaDefaultLatestTagAcrossSharedStoreConsumers(t *
 	if _, err := s.InstallModel("ollama-cpu", "dolphin-mixtral:latest", true); err == nil || !strings.Contains(err.Error(), "already installed") {
 		t.Fatalf("expected an explicitly tagged duplicate request to be rejected, got %v", err)
 	}
+
+	if err := s.Assign("conversation.respond", "ollama-gpu", "dolphin-mixtral"); err != nil {
+		t.Fatalf("assign untagged Ollama model name: %v", err)
+	}
+	if got := s.Config.Snapshot().Assignments["conversation.respond"].Model; got != "dolphin-mixtral:latest" {
+		t.Fatalf("assignment did not persist canonical model ID: %q", got)
+	}
+	if err := s.DeleteModel("ollama-cpu", "dolphin-mixtral", true); err == nil || !strings.Contains(err.Error(), "assigned") {
+		t.Fatalf("expected the default-tag model assignment to block deletion: %v", err)
+	}
+	if err := s.ClearAssignment("conversation.respond"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteModel("ollama-cpu", "dolphin-mixtral", true); err != nil {
+		t.Fatalf("delete model by its untagged Ollama ID: %v", err)
+	}
 }
 
 func TestDeleteModelChecksAssignmentsAcrossSharedStoreConsumers(t *testing.T) {
