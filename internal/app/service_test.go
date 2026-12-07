@@ -800,7 +800,18 @@ func TestCoreConnectorDispatchRequiresEnabledManagedInstance(t *testing.T) {
 		t.Fatalf("external connector reached adapter: calls=%d", adapter.calls)
 	}
 
-	setTestRuntimeManagement(t, s, "ollama-test", "managed")
+	if err := s.Config.Update(func(c *config.Config) error {
+		for i := range c.Runtime.Providers {
+			if c.Runtime.Providers[i].BackendID == "ollama-test" {
+				c.Runtime.Providers[i].Management = "managed"
+				c.Runtime.Providers[i].Executable = "/usr/bin/ollama"
+				return nil
+			}
+		}
+		return fmt.Errorf("managed test runtime disappeared")
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Config.Update(func(c *config.Config) error {
 		c.Backends[0].Enabled = false
 		return nil
