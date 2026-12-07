@@ -56,7 +56,12 @@ func TestRouterPlanAPIIsReadOnlyAndReportsDispatcher(t *testing.T) {
 	}
 	if err := store.Update(func(c *config.Config) error {
 		c.Backends = []config.Backend{{ID: "test-backend", Name: "Test backend", Provider: "ollama", BaseURL: backend.URL, Enabled: true, ExecutionTarget: "cpu"}}
-		c.ModelStorage.Stores = []config.ProviderModelStore{{ID: "test-store", Provider: "ollama", Path: filepath.Join(root, "models"), Enabled: true}}
+		modelPath := filepath.Join(root, "models")
+		c.ModelStorage.Stores = []config.ProviderModelStore{{ID: "test-store", Provider: "ollama", Path: modelPath, Enabled: true, Managed: true}}
+		c.Runtime = config.RuntimeSettings{Mode: "system", Providers: []config.ProviderRuntime{{
+			BackendID: "test-backend", Management: "managed", Executable: "/usr/bin/ollama",
+			Environment: map[string]string{"OLLAMA_MODELS": modelPath},
+		}}}
 		return nil
 	}); err != nil {
 		t.Fatal(err)

@@ -86,7 +86,11 @@ func newRoutingTestService(t *testing.T, endpoint, routerResponse string) (*Serv
 			{ID: "ollama-gpu", Name: "Ollama CUDA", Provider: "ollama", BaseURL: server.URL, Enabled: true, ExecutionTarget: "gpu", TargetVerified: false},
 			{ID: "ollama-cpu", Name: "Ollama CPU", Provider: "ollama", BaseURL: server.URL, Enabled: true, ExecutionTarget: "cpu", TargetVerified: false},
 		}
-		c.ModelStorage.Stores = []config.ProviderModelStore{{ID: "ollama-primary", Provider: "ollama", Label: "Shared Ollama store", Path: modelPath, Enabled: true}}
+		c.ModelStorage.Stores = []config.ProviderModelStore{{ID: "ollama-primary", Provider: "ollama", Label: "Shared Ollama store", Path: modelPath, Enabled: true, Managed: true}}
+		c.Runtime = config.RuntimeSettings{Mode: "system", Providers: []config.ProviderRuntime{
+			{BackendID: "ollama-gpu", Management: "managed", Executable: "/usr/bin/ollama", Environment: map[string]string{"OLLAMA_MODELS": modelPath}},
+			{BackendID: "ollama-cpu", Management: "managed", Executable: "/usr/bin/ollama", Environment: map[string]string{"OLLAMA_MODELS": modelPath}},
+		}}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -281,6 +285,9 @@ func TestPlanTaskFailsClearlyWhenNoTinyTextModelIsInstalled(t *testing.T) {
 	s, _ := newRoutingTestService(t, "", `{}`)
 	if err := s.Config.Update(func(c *config.Config) error {
 		c.Backends = []config.Backend{{ID: "ollama-gpu", Name: "Ollama CUDA", Provider: "ollama", BaseURL: "http://127.0.0.1:1", Enabled: true}}
+		c.Runtime = config.RuntimeSettings{Mode: "system", Providers: []config.ProviderRuntime{{
+			BackendID: "ollama-gpu", Management: "managed", Executable: "/usr/bin/ollama",
+		}}}
 		c.ModelStorage.Stores = nil
 		return nil
 	}); err != nil {
@@ -328,6 +335,11 @@ func TestRoutingCandidateInventoryProbesBackendsConcurrently(t *testing.T) {
 			{ID: "ollama-two", Name: "Two", Provider: "ollama", BaseURL: backend.URL, Enabled: true},
 			{ID: "ollama-three", Name: "Three", Provider: "ollama", BaseURL: backend.URL, Enabled: true},
 		}
+		c.Runtime = config.RuntimeSettings{Mode: "system", Providers: []config.ProviderRuntime{
+			{BackendID: "ollama-one", Management: "managed", Executable: "/usr/bin/ollama"},
+			{BackendID: "ollama-two", Management: "managed", Executable: "/usr/bin/ollama"},
+			{BackendID: "ollama-three", Management: "managed", Executable: "/usr/bin/ollama"},
+		}}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
