@@ -17,6 +17,7 @@ import (
 
 	"romy/internal/capabilities"
 	"romy/internal/connectors"
+	"romy/internal/connectors/native"
 	"romy/internal/config"
 	"romy/internal/hardware"
 	"romy/internal/jobs"
@@ -47,7 +48,7 @@ func NewService(configPath, jobsPath string) (*Service, error) {
 // adapters. The model manager and API depend on the adapter contract, not on
 // Ollama; NewService is the convenience default for the current Gentoo build.
 func NewServiceWithProviders(configPath, jobsPath string, adapters ...providers.Adapter) (*Service, error) {
-	return NewServiceWithAdapters(configPath, jobsPath, adapters, nil)
+	return NewServiceWithAdapters(configPath, jobsPath, adapters, native.Builtins())
 }
 
 // NewServiceWithAdapters keeps model-provider lifecycle adapters separate from
