@@ -108,15 +108,17 @@ func (s *Service) DiscoverModelStores(ctx context.Context) ModelStoreDiscovery {
 		}
 		if path == "" && pathErr == nil {
 			matches := enabledProviderStores(cfg, backend.Provider)
-			switch len(matches) {
-			case 1:
+			switch {
+			case len(matches) == 1 && hasManagedRuntime(cfg, backend.ID):
 				path, pathErr = canonicalModelStorePath(matches[0].Path)
 				if pathErr == nil {
 					source = "configured-store-assignment"
 					info.ConfiguredStore = matches[0].ID
-					info.Warning = appendWarning(info.Warning, "using Romy configured provider-store mapping; running process environment was not independently verified")
+					info.Warning = appendWarning(info.Warning, "using Romy configured provider-store mapping; managed runtime environment was not independently verified")
 				}
-			case 0:
+			case len(matches) == 1:
+				info.Warning = appendWarning(info.Warning, "external backend store path is unresolved; it is not assumed to use Romy's managed provider store")
+			case len(matches) == 0:
 				info.Warning = appendWarning(info.Warning, "no effective model path or unambiguous configured provider store was found")
 			default:
 				info.Warning = appendWarning(info.Warning, fmt.Sprintf("%d enabled %s stores are configured; endpoint mapping is ambiguous", len(matches), backend.Provider))
