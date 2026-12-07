@@ -384,9 +384,9 @@ func TestPlanTaskKeepsExplicitImageIntentClassificationAvailable(t *testing.T) {
 	if len(plan.Steps) != 1 || plan.Steps[0].CapabilityID != "image.intent.classify" {
 		t.Fatalf("explicit image intent classification should still use its registered capability: %#v", plan.Steps)
 	}
-	if !strings.Contains(plan.Steps[0].Purpose, "Determine whether a request should enter image generation") ||
-		!strings.Contains(plan.Steps[0].Rationale, "Core matched the explicit task wording") {
-		t.Fatalf("Core should also correct stale proofreading explanation when grounding the classifier capability: %#v", plan.Steps[0])
+	if plan.Steps[0].Purpose != "Determine whether a request should enter image generation" ||
+		plan.Steps[0].Rationale != "Core retained the explicitly requested capability and corrected its description" {
+		t.Fatalf("Core should standardize the purpose and rationale for the grounded classifier capability: %#v", plan.Steps[0])
 	}
 	if plan.Clarification != "" {
 		t.Fatalf("generic request for more prompt details must not block explicit image-intent classification: %q", plan.Clarification)
