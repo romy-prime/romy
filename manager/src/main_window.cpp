@@ -93,6 +93,7 @@ MainWindow::MainWindow(QWidget *parent)
         }
         if (index == 1) {
             apiClient_.getJson(QStringLiteral("providers"));
+            apiClient_.getJson(QStringLiteral("connector-types"));
             apiClient_.getJson(QStringLiteral("backends"));
             apiClient_.getJson(QStringLiteral("runtime"));
             if (modelJobsTimer_) {
@@ -803,8 +804,21 @@ void MainWindow::populateModelTargetBackends()
         if (!isBackendManaged(id)) {
             continue;
         }
-        const QString name = backend.value(QStringLiteral("name")).toString(id);
         const QString provider = backend.value(QStringLiteral("provider")).toString();
+        bool lifecycleAvailable = false;
+        for (const QJsonValue &providerValue : providers_) {
+            const QJsonObject providerInfo = providerValue.toObject();
+            if (providerInfo.value(QStringLiteral("id")).toString() == provider
+                && providerInfo.value(QStringLiteral("status")).toString()
+                    == QStringLiteral("available")) {
+                lifecycleAvailable = true;
+                break;
+            }
+        }
+        if (!lifecycleAvailable) {
+            continue;
+        }
+        const QString name = backend.value(QStringLiteral("name")).toString(id);
         modelTargetBackendCombo_->addItem(
             tr("%1 — %2 (%3)").arg(name, provider, id), id);
     }
@@ -1248,6 +1262,29 @@ void MainWindow::openBackendDialog(bool editExisting)
             currentProviderAdded = true;
         }
     }
+    for (const QJsonValue &value : connectorTypes_) {
+        const QJsonObject connector = value.toObject();
+        const QString id = connector.value(QStringLiteral("id")).toString();
+        if (id.isEmpty()) {
+            continue;
+        }
+        bool alreadyAdded = false;
+        for (int index = 0; index < providerCombo->count(); ++index) {
+            if (providerCombo->itemData(index).toString() == id) {
+                alreadyAdded = true;
+                break;
+            }
+        }
+        if (alreadyAdded) {
+            continue;
+        }
+        const QString name = connector.value(QStringLiteral("name")).toString(id);
+        providerCombo->addItem(
+            tr("%1 (%2) — connector").arg(name, id), id);
+        if (id == currentProvider) {
+            currentProviderAdded = true;
+        }
+    }
     if (!currentProviderAdded && !currentProvider.isEmpty()) {
         providerCombo->addItem(
             tr("%1 (currently configured; not reported by Core)").arg(currentProvider),
@@ -1273,15 +1310,17 @@ void MainWindow::openBackendDialog(bool editExisting)
     enabledCheck->setChecked(existing.value(QStringLiteral("enabled")).toBool(true));
 
     auto *note = new QLabel(
-        tr("Core validates the provider adapter and endpoint. A configured target is "
-           "a preference, not proof of execution on that device. Stop a Romy-managed "
-           "runtime before changing its provider, URL or enabled state."),
+        tr("Core validates the provider or connector adapter and endpoint. A connector "
+           "may expose read-only inventory or inference without model install/delete "
+           "lifecycle support. A configured target is a preference, not proof of "
+           "execution on that device. Stop a Romy-managed runtime before changing "
+           "its provider, URL or enabled state."),
         &dialog);
     note->setWordWrap(true);
 
     form->addRow(tr("Backend ID"), idEdit);
     form->addRow(tr("Display name"), nameEdit);
-    form->addRow(tr("Provider adapter"), providerCombo);
+    form->addRow(tr("Provider / connector type"), providerCombo);
     form->addRow(tr("Base URL"), urlEdit);
     form->addRow(tr("Execution target"), targetCombo);
     form->addRow(QString(), enabledCheck);
@@ -1464,6 +1503,11 @@ void MainWindow::handleApiResponse(const QString &endpoint,
 
     if (endpoint == QStringLiteral("providers")) {
         providers_ = response.value(QStringLiteral("providers")).toArray();
+        return;
+    }
+
+    if (endpoint == QStringLiteral("connector-types")) {
+        connectorTypes_ = response.value(QStringLiteral("connector_types")).toArray();
         return;
     }
 
