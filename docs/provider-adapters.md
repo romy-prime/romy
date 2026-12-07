@@ -14,12 +14,34 @@ runtimes whose lifecycle Romy explicitly owns:
 - user-approved install/pull with progress events;
 - provider-mediated deletion.
 
-These adapter operations are never applied to an external service registration.
-External registrations are awareness-only: Core does not probe, inspect,
-enumerate, route to, assign, install through, delete from, or manage them. The
-only permitted external interaction is a distinct, explicitly approved model
-import into Romy's managed store. That import must preserve the source service,
-source models and all of its workflows; it is not a provider lifecycle action.
+These operations describe the current `providers.Adapter` lifecycle
+contract. They are only invoked for provider runtimes whose relevant lifecycle
+Romy owns. This provider-specific contract is not the whole resource connector
+system and must not be used to decide whether every external resource can be
+inventoried or utilized.
+
+Romy's accepted protection levels classify all selected AI resources:
+Level 1 is directly managed by Romy; Level 2 is managed through an adapter;
+Level 3 is detected and utilized without Romy owning installation/lifecycle;
+Level 4 is catalogued/unsupported. The unified resource inventory includes
+resources at every level. An external lifecycle owner does not automatically
+prohibit a connector from safely probing, inventorying or using an explicitly
+available API, CLI or library interface. That use is governed by the connector's
+declared/verified capabilities and operation permissions. Romy must not
+silently adopt, stop or mutate an external process, database, model store or
+workflow.
+
+Romy selects and operates suitable resources on the user's request rather
+than through a fixed provider/model menu. The provider lifecycle adapter
+remains responsible for native model install/delete where Romy has the
+required ownership. Other connector types can expose read-only inventory or
+execution without pretending to implement provider install/delete semantics.
+
+**Current implementation limitation:** the current provider/model paths still
+treat external backend registrations as awareness-only and restrict normal
+model inventory, routing and assignment to Romy-managed runtimes. That behavior
+is the state of this implementation, not the accepted target for the wider
+connector/resource inventory.
 
 `providers.Registry` registers adapters by provider ID. A backend can only be registered if its provider adapter is present in the current Romy build. `NewServiceWithProviders` allows a build to supply its available adapters without changing model-management logic. The convenience `NewService` currently registers the Ollama adapter.
 
@@ -36,11 +58,19 @@ A catalogue entry represents a model artifact, not a physical store or a running
 ## Capabilities and assignment
 
 Capability IDs are stable application contracts. The current `recommended_providers`
-metadata is a recommendation, not a permanent allow-list. Assignment checks
-that the selected managed adapter advertises the required modalities,
-validates the provider-native model ID, and confirms the model is installed on
-the selected managed backend. External registrations cannot be assignment
-targets.
+metadata is a recommendation, not a permanent allow-list. In this build,
+assignment checks the selected managed adapter's advertised modalities,
+provider-native model ID and installed inventory; external registrations
+cannot be assignment targets.
+
+Romy's target dispatcher evaluates a model against the requested pipeline,
+not merely against a capability label or provider. It checks all required
+stages, modalities, operations, artifact formats, operators, runtime/device
+support and resource constraints. If a model cannot satisfy a stage, Romy
+marks that pipeline unavailable for that model and records the reason.
+A resource may be usable at Level 3 without becoming a lifecycle-managed
+provider. This request-time compatibility and Level 3 assignment/use path is
+not yet implemented in the current provider-only assignment API.
 
 The first implementation only has an Ollama adapter. Its optional text-generation interface is used by the internal task router; this is not yet the full unified inference execution contract. Execution adapters and richer per-model capability discovery will be added as providers are integrated.
 
@@ -57,9 +87,14 @@ root is not assumed to be `/srv/models` or any other machine-specific path.
 Saving settings is non-destructive. `model-storage prepare --yes` creates only
 configured managed directories and never moves files. External/read-only
 filesystem stores are inspected as configured paths but are not created or
-modified. External backend services are not queried for model inventory or
-store information. Provider-specific model downloads must use the supported
-API of a Romy-managed runtime.
+modified. The current provider storage implementation does not query external
+backend services for model inventory/store information and performs downloads
+through Romy-managed runtimes only. This is a current implementation boundary.
+The wider connector design may inventory and utilize an external resource via
+its authorized native interface without taking ownership of its process or
+storage. Romy must use the owning connector/provider API for any supported
+operation and must not directly mutate another application's database or
+native model store.
 
 ## Shared-store coordination boundary
 
@@ -80,6 +115,8 @@ store.
 - unified execution requests across model providers.
 
 The dedicated external model-import workflow is not implemented in this API
-slice. It must be added as a separate explicit operation; the regular probe,
-inventory, install, delete, routing and assignment paths must remain managed-
-runtime-only.
+slice. Keep that fact separate from the broader connector target: resource
+discovery and safe interface use across Levels 1–3 are part of Romy's inventory
+and request-time operation design, while model-store/process lifecycle
+mutations remain restricted by the resource's protection level and
+operation-specific authorization.
