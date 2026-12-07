@@ -144,3 +144,76 @@ func TestInspectOllamaProviderLockReportsUnpatchedProvider(t *testing.T) {
 		t.Fatalf("unexpected provider lock result: status=%q version=%q", status, version)
 	}
 }
+
+func TestExternalBackendDoesNotJoinManagedStoreBySingleStoreFallback(t *testing.T) {
+	root := t.TempDir()
+	models := filepath.Join(root, "ollama", "models")
+	if err := ensureTestDir(models); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(root, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(c *config.Config) error {
+		c.Backends = []config.Backend{
+			{ID: "gpu", Provider: "ollama", BaseURL: "http://127.0.0.1:60991", Enabled: true},
+			{ID: "igpu", Provider: "ollama", BaseURL: "http://127.0.0.1:60992", Enabled: true},
+			{ID: "cpu", Provider: "ollama", BaseURL: "http://127.0.0.1:60993", Enabled: true},
+			{ID: "ollama-test-11437", Provider: "ollama", BaseURL: "http://127.0.0.1:60994", Enabled: true},
+		}
+		c.ModelStorage.Stores = []config.ProviderModelStore{
+			{ID: "ollama-primary", Provider: "ollama", Path: models, Enabled: true, Managed: true},
+		}
+		c.Runtime = config.RuntimeSettings{Mode: "system", Providers: []config.ProviderRuntime{
+			{BackendID: "gpu", Management: "managed", Executable: "/usr/bin/ollama", Environment: map[string]string{"OLLAMA_MODELS": models}},
+			{BackendID: "igpu", Management: "managed", Executable: "/usr/bin/ollama", Environment: map[string]string{"OLLAMA_MODELS": models}},
+			{BackendID: "cpu", Management: "managed", Executable: "/usr/bin/ollama", Environment: map[string]string{"OLLAMA_MODELS": models}},
+		}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := store.Snapshot()
+	production, err := resolveModelStore(cfg, cfg.Backends[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !production.Shared || len(production.Consumers) != 3 {
+		t.Fatalf("expected exactly three managed consumers, got %#v", production.Consumers)
+	}
+	for _, consumer := range production.Consumers {
+		if consumer.ID == "ollama-test-11437" {
+			t.Fatalf("external test backend was included in managed store consumers: %#v", production.Consumers)
+		}
+	}
+
+	external, err := resolveModelStore(cfg, cfg.Backends[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if external.Path != "" || external.Shared || len(external.Consumers) != 1 || external.Consumers[0].ID != "ollama-test-11437" {
+		t.Fatalf("external test backend was incorrectly mapped to the managed store: %#v", external)
+	}
+
+	discovery := (&Service{Config: store}).DiscoverModelStores(context.Background())
+	if len(discovery.Stores) != 1 {
+		t.Fatalf("expected only the managed production store group, got %#v", discovery.Stores)
+	}
+	group := discovery.Stores[0]
+	if len(group.Consumers) != 3 || !group.Shared {
+		t.Fatalf("external test backend was incorrectly reported as a store consumer: %#v", group)
+	}
+	for _, consumer := range group.Consumers {
+		if consumer == "ollama-test-11437" {
+			t.Fatalf("discovery included external test backend in production store: %#v", group.Consumers)
+		}
+	}
+	for _, backend := range discovery.Backends {
+		if backend.BackendID == "ollama-test-11437" && (backend.Path != "" || backend.Shared) {
+			t.Fatalf("discovery guessed the external test backend's store: %#v", backend)
+		}
+	}
+}
+
