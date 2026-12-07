@@ -57,7 +57,14 @@ romyctl jobs cancel <job-id>
 romyctl catalog ollama search <query>
 ```
 
-Model installation and deletion require the explicit `--yes` flag. Assignments are only accepted when the selected backend reports the model as installed. Deletion is refused while a model is assigned, loaded by any consumer of the shared store, or has an active download in that store. `router plan` uses a small installed local model to propose a pipeline and validates it against live capabilities, endpoints and inventories; it does not execute jobs in this build.
+Model installation and deletion require the explicit `--yes` flag and are
+available only through Romy-managed runtimes. External registrations are
+awareness-only: probes, inventory, catalogue collection, assignments,
+installs, deletes and routing never use them. Assignments require a managed
+backend and a model confirmed in managed inventory. Deletion is refused while
+a model is assigned, loaded by a managed consumer, or has an active download in
+that managed store. `router plan` validates against managed capabilities,
+endpoints and inventories only.
 
 ## Initial provider support and boundaries
 
@@ -70,21 +77,18 @@ This is not yet the final provider-neutral model registry. Future adapters must 
 The user selects one top-level model-storage root. The CLI can register provider-native stores beneath that root or external/read-only stores. `model-storage prepare --yes` creates only configured directories; saving settings, inspecting diagnostics or removing a store registration never moves or deletes existing files. The independent `romy-store-migrate` command performs a read-only hash-verified plan and an explicitly approved copy of Ollama store data. See [`ollama-store-migration.md`](ollama-store-migration.md).
 
 - The CLI never copies, moves or deletes provider model files directly.
-- For Ollama, model installation and deletion are delegated to the selected Ollama endpoint, but Romy Core first resolves the endpoint to its configured physical store.
-- Every enabled backend mapped to the same canonical provider + store path is treated as a consumer of that one store. The user selects an execution endpoint; the manager coordinates writes and deletes across all consumers.
-- Installs, deletes and assignment updates use the same per-store cancellable exclusive lock. Duplicate pulls for the same model are rejected across endpoint IDs. Successful installs and deletes are verified through every configured consumer.
+- For Ollama, model installation and deletion are delegated only to a Romy-managed Ollama endpoint, resolved to its configured managed physical store.
+- Every enabled Romy-managed backend mapped to the same canonical provider + store path is a consumer of that store. External backends never become managed-store consumers.
+- Installs, deletes and assignment updates use the same per-store cancellable exclusive lock. Duplicate pulls are rejected across managed endpoint IDs. Successful operations are verified through managed consumers only.
 - The lock coordinates mutations submitted through this Romy Core and other Core processes sharing its state directory. The v12.5 Gentoo Ollama 0.40.18 patch adds a provider-side cross-process lock for direct API clients after it is integrated into the existing overlay and rebuilt. `model-storage discover` reports whether each listener exposes the expected provider-lock marker; direct clients remain unprotected until that marker is present.
-- A backend endpoint is not proof of a hardware target. `backends probe <id>` reports process-attributed NVIDIA/DRM device evidence, Vulkan-derived device role and known Ollama visibility overrides when the local process tree is inspectable. The overrides are hints only; ambiguous or permission-limited evidence stays unverified.
+- A managed backend endpoint is not proof of a hardware target. `backends probe <id>` is restricted to Romy-managed runtimes and reports process-attributed NVIDIA/DRM device evidence, Vulkan-derived device role and known Ollama visibility overrides. External registrations are not probed.
 
 See [`task-routing.md`](task-routing.md) for the internal tiny-model dispatcher, route validation and current proposal-only boundary.
 
 ### Store discovery
 
-Run `romyctl model-storage discover` to inspect each enabled backend's effective
-provider model directory, its discovery source, filesystem identity, and the
-set of endpoint consumers sharing that physical store. This is a read-only
-operation. Managed Ollama runtimes use their configured `OLLAMA_MODELS`
-environment; local external listeners are inspected through procfs when
-permissions permit. If process environment cannot be read, discovery reports
-the configured store mapping as an assumption instead of claiming it was
-verified.
+Run `romyctl model-storage discover` to inspect effective provider model
+directories and filesystem identities for Romy-managed runtimes. External
+backend registrations are acknowledged as `not-inspected`: Core does not read
+their listener process, environment, API or model store, and does not add them
+to managed-store consumer lists.

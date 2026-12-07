@@ -2,9 +2,23 @@
 
 ## Design
 
-Romy keeps one authoritative Ollama store and allows multiple Ollama endpoints to consume it. Endpoint count does not imply store count. v12.5 resolves each enabled Ollama backend from the live listener process environment where possible (`OLLAMA_MODELS`, or `HOME/.ollama/models`), then the managed runtime environment used to start a stopped child, then an explicit backend path, and finally one unambiguous configured provider-store mapping. It identifies existing directories by filesystem device+inode where supported; canonical-path identity is labelled as weaker evidence.
+Romy keeps one authoritative managed Ollama store and allows multiple
+Romy-managed Ollama runtimes to consume it. Endpoint count does not imply
+store count. v12.5 resolves only enabled backends whose runtime lifecycle is
+explicitly managed by Romy, using the managed runtime environment and explicit
+managed store mapping. External registrations are acknowledged but their
+listener processes, API, environment and model paths are not inspected.
+Managed store directories are identified by filesystem device+inode where
+supported; canonical-path identity is labelled as weaker evidence.
 
-`romyctl model-storage discover` and `GET /api/v1/settings/model-storage/discovery` are read-only. Each backend reports its path source, filesystem identity, shared consumers, listener-process inspection result and provider-lock status. Romy recognizes the legacy `flock-v1` marker and the current `flock-directory-v1` marker. The current ZN2 provider patch advertises `flock-directory-v1`; endpoints sharing a store must use a mutually compatible lock implementation. A recognized marker is not proof that different lock protocol versions coordinate with one another.
+`romyctl model-storage discover` and
+`GET /api/v1/settings/model-storage/discovery` are read-only. Managed backends
+report managed store path source, filesystem identity, managed consumers and
+provider-lock status. External registrations are present only as
+`not-inspected` awareness records. Romy recognizes the legacy `flock-v1`
+marker and the current `flock-directory-v1` marker on running managed
+endpoints. A recognized marker does not mean different lock versions
+coordinate with one another.
 
 ## Gentoo provider-side lock
 
@@ -73,6 +87,14 @@ The copy operation acquires an exclusive `flock(2)` on the destination model-sto
 An interrupted copy leaves already verified content in the destination and never removes source files. Run `plan` again; exact verified artifacts are reported as already present and only remaining missing artifacts are eligible for copying. The source store is the rollback copy and remains untouched by this utility. After the new store is independently validated, an operator may choose to keep, archive or remove the old source through a separate, explicitly reviewed cleanup step. There is no `--delete-source` option.
 
 For stronger rollback before a large migration, take an appropriate filesystem/storage snapshot or backup outside this tool. This utility is an integrity-checked store copier, not a general backup scheduler or snapshot manager.
+
+## Import versus whole-store migration
+
+The only permitted external model interaction is an explicitly selected,
+source-preserving import into Romy's managed store. That operation must not
+stop, reconfigure, probe or otherwise change the external service or its
+workflows. This utility is not that per-model import workflow: it copies an
+entire Ollama store as a separately approved data migration.
 
 ## ZN2 boundaries
 
