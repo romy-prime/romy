@@ -11,6 +11,35 @@ Romy supports two installation modes:
 
 There is no per-provider Linux account model. The v12 systemd package (retained in v12.3) provisions `romycore:romycore`; the existing v11.1 Core runtime manager remains responsible for managed Ollama process lifecycle.
 
+## Resource inventory and interface-use boundary
+
+This document governs **process lifecycle ownership**. Its `managed` and
+`external` values do not, by themselves, determine whether Romy may discover,
+inventory or use a resource's API/CLI/library interface. That broader decision
+belongs to the connector/resource model and its four accepted protection
+levels:
+
+- Level 1: directly managed by Romy.
+- Level 2: managed through an adapter.
+- Level 3: detected and utilized, without Romy owning installation/lifecycle.
+- Level 4: catalogued/unsupported.
+
+Romy's target is a unified, request-driven backend manager. She inventories
+resources and selects suitable models, applications, tools and utilities for
+the requested pipeline. An external lifecycle owner does not automatically
+make an accessible connector unusable. Romy may use an explicitly configured
+or safely discovered interface when its operation and permissions allow it,
+without adopting or changing the external process, store, database or
+workflow. Installation, start/stop, update, removal and other lifecycle
+operations remain restricted to resources Romy is authorized to manage.
+
+The current Ollama runtime/provider APIs have narrower external restrictions;
+those are current implementation boundaries, not a general ban on using
+external connector interfaces. See
+[`connector-api-foundation.md`](connector-api-foundation.md) and
+[`ai-ecosystem-api-scope.md`](ai-ecosystem-api-scope.md) for the shared
+resource and connector contract.
+
 ## Existing lifecycle implementation
 
 The existing v11.1 process supervisor supports **managed local Ollama** runtimes. It launches an executable directly with an argument vector (not through a shell), applies an explicit environment overlay, writes a private log, starts the process in its own Unix process group (so runner children receive lifecycle signals), waits for `GET /api/version` readiness, and records the child PID. Romy Core stops the child processes it launched during orderly shutdown. A configured `auto_start` runtime starts when Core starts.
