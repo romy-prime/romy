@@ -314,15 +314,15 @@ func (s *Service) ProbeBackend(ctx context.Context, id string) (BackendProbe, er
 	if !ok {
 		return BackendProbe{}, fmt.Errorf("backend %q not found", id)
 	}
-	if err := requireManagedBackend(s.Config.Snapshot(), id); err != nil {
-		return BackendProbe{}, err
+	if err := config.ValidateLocalBackendURL(b.BaseURL); err != nil {
+		return BackendProbe{}, fmt.Errorf("backend %q is not a local execution target: %w", id, err)
 	}
 	preference := b.ExecutionTarget
 	if preference == "" {
 		preference = "unverified"
 	}
 	out := BackendProbe{
-		Backend: b, CheckedAt: time.Now().UTC(), StoragePolicy: "managed by the selected provider instance",
+		Backend: b, CheckedAt: time.Now().UTC(), StoragePolicy: "provider-native model storage; process ownership remains independent",
 		ExecutionObservation: hardware.ExecutionObservation{Status: "unavailable", Detail: "Backend execution was not inspected", EnvironmentInspection: "unavailable", RuntimeIdentity: hardware.RuntimeIdentity{Status: "unknown"}, Devices: []hardware.DeviceActivity{}, Telemetry: []string{}, Limitations: []string{}},
 		TargetAssessment:     hardware.TargetAssessment{Preference: preference, Status: "unverified", Reason: "Backend execution was not inspected"},
 	}
@@ -357,18 +357,24 @@ func (s *Service) ProbeBackend(ctx context.Context, id string) (BackendProbe, er
 	} else {
 		out.Error = "backend is reachable; running-model telemetry unavailable: " + runErr.Error()
 	}
-	if strings.EqualFold(b.Provider, "ollama") {
+	if strings.EqualFold(b.Provider, "ollama") && s.IsManagedBackend(b.ID) {
 		observer := s.ObserveExecution
 		if observer == nil {
 			observer = hardware.ObserveBackendExecution
 		}
 		out.ExecutionObservation = observer(ctx, b.BaseURL)
 	} else {
+		detail := "Process-to-device correlation is unavailable for this provider"
+		limitations := []string{"Only Romy-managed local Ollama process-to-device correlation is implemented"}
+		if !s.IsManagedBackend(b.ID) {
+			detail = "Local provider API is readable; Romy does not inspect or manage the independently supervised process"
+			limitations = []string{"Process ownership is external to Romy; local API inventory does not establish process-to-device attribution"}
+		}
 		out.ExecutionObservation = hardware.ExecutionObservation{
-			Status: "unavailable", Detail: "Process-to-device correlation is not implemented for this provider", EnvironmentInspection: "unavailable",
+			Status: "unavailable", Detail: detail, EnvironmentInspection: "unavailable",
 			RuntimeIdentity: hardware.RuntimeIdentity{Status: "unknown"},
 			Devices:         []hardware.DeviceActivity{}, Telemetry: []string{},
-			Limitations: []string{"Only local Ollama process-to-device correlation is implemented"},
+			Limitations: limitations,
 		}
 	}
 	out.TargetAssessment = hardware.AssessExecutionTarget(b.ExecutionTarget, out.ExecutionObservation)
@@ -450,8 +456,8 @@ func (s *Service) ListModels(ctx context.Context, id string) ([]providers.ModelA
 	if !ok {
 		return nil, fmt.Errorf("backend %q not found", id)
 	}
-	if err := requireManagedBackend(s.Config.Snapshot(), id); err != nil {
-		return nil, err
+	if err := config.ValidateLocalBackendURL(b.BaseURL); err != nil {
+		return nil, fmt.Errorf("backend %q is not a local execution target: %w", id, err)
 	}
 	if !b.Enabled {
 		return nil, fmt.Errorf("backend %q is disabled", id)
@@ -472,7 +478,8 @@ func (s *Service) ModelCatalogue(ctx context.Context) modelcatalog.Snapshot {
 	inventories := make(map[string][]providers.ModelArtifact)
 	failures := make(map[string]error)
 	for _, backend := range backends {
-		if !hasManagedRuntime(cfg, backend.ID) {
+		if err := config.ValidateLocalBackendURL(backend.BaseURL); err != nil {
+			failures[backend.ID] = fmt.Errorf("not a local execution target: %w", err)
 			continue
 		}
 		if !backend.Enabled {
@@ -853,8 +860,8 @@ func (s *Service) Assign(capabilityID, backendID, model string) error {
 	if !ok {
 		return fmt.Errorf("backend %q not found", backendID)
 	}
-	if err := requireManagedBackend(s.Config.Snapshot(), backendID); err != nil {
-		return err
+	if err := config.ValidateLocalBackendURL(b.BaseURL); err != nil {
+		return fmt.Errorf("backend %q is not a local execution target: %w", backendID, err)
 	}
 	if !b.Enabled {
 		return fmt.Errorf("backend %q is disabled", backendID)
@@ -876,17 +883,22 @@ func (s *Service) Assign(capabilityID, backendID, model string) error {
 	if err := adapter.ValidateModelID(model); err != nil {
 		return err
 	}
-	binding, err := resolveModelStore(s.Config.Snapshot(), b)
-	if err != nil {
-		return err
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	release, err := s.storeCoordinator().Acquire(ctx, binding.Key)
-	if err != nil {
-		return fmt.Errorf("wait for model store %q before assigning model: %w", binding.ID, err)
+	// Store mutation coordination is needed only for stores whose lifecycle
+	// Romy owns. A locally installed package-managed service can still be used
+	// for inference and assignments without claiming its model-store ownership.
+	if s.IsManagedBackend(backendID) {
+		binding, err := resolveModelStore(s.Config.Snapshot(), b)
+		if err != nil {
+			return err
+		}
+		release, err := s.storeCoordinator().Acquire(ctx, binding.Key)
+		if err != nil {
+			return fmt.Errorf("wait for model store %q before assigning model: %w", binding.ID, err)
+		}
+		defer release()
 	}
-	defer release()
 	models, err := adapter.ListModels(ctx, b)
 	if err != nil {
 		return fmt.Errorf("cannot verify installed models on %s: %w", b.Name, err)
