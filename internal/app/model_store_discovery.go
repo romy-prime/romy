@@ -224,7 +224,8 @@ func inspectOllamaProviderLock(parent context.Context, rawBaseURL string) (statu
 		return "unavailable", "", fmt.Errorf("Ollama version endpoint returned %s", response.Status)
 	}
 	if value := strings.TrimSpace(response.Header.Get("X-Romy-Model-Store-Lock")); value != "" {
-		if value == "flock-v1" {
+		switch value {
+		case "flock-v1", "flock-directory-v1":
 			return "verified", value, nil
 		}
 		return "unknown-version", value, nil
