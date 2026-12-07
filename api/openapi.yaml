@@ -646,6 +646,9 @@ components:
             limitations:
               type: array
               items: { type: string }
+            sources:
+              type: array
+              items: { type: string, format: uri }
             lifecycle:
               type: object
               description: Lifecycle actions supported by the connector type; independent of instance ownership.
