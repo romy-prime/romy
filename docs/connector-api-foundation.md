@@ -244,3 +244,18 @@ Both mappings are based on the connector's documented native surfaces; see the O
 Core exposes the typed operation at `POST /api/v1/connectors/{id}/inference/generate`. It resolves the configured backend and applies the existing enabled/managed boundary before adapter dispatch. Connector-only types such as llama.cpp can be registered as backends through the connector adapter registry, but that does not give them model inventory, install, delete, or assignment semantics from the provider lifecycle interface.
 
 The OpenAPI contract is updated in `api/openapi.yaml`. Mock HTTP tests cover both request translations, normalized responses, invalid request rejection and the Core route. They have been added but **not executed** in this environment.
+
+
+## Connector model inventory in the existing catalogue
+
+The connector boundary now has an optional `ModelInventoryAdapter` capability. It is deliberately separate from `providers.Adapter`: it returns read-only model resources and does not implement version management, model installation, deletion, running-model lifecycle, or assignments.
+
+The llama.cpp adapter implements this capability using **GET `/v1/models`**. Its inventory is intentionally limited to the model served by that server endpoint. The returned model ID/alias is preserved as the catalogue model ID; reported byte size and parameter count are carried through when available. Metadata may be absent while a model is loading, so the model can still be listed without inventing size, parameter count, digest, format, family, or quantization.
+
+The server's `/props` endpoint is not used as a model inventory endpoint. Standard llama.cpp single-model `/v1/models` is not treated as a scan of every model file on disk. Router-specific model cache/catalogue endpoints are a separate future integration and are not inferred from the single-model server contract.
+
+Core adapts connector resources into the existing `providers.ModelArtifact` input only at the `ListModels`/catalogue boundary. The existing `internal/modelcatalog.Build` rules remain authoritative: without a digest, the llama.cpp artifact remains scoped to its provider and backend installation. Connector-only backends do not acquire provider lifecycle semantics; install and delete still fail because no lifecycle provider adapter is registered.
+
+The Manager continues to call `GET /api/v1/models/catalog` and render `catalogue.entries` exactly as before. No Manager catalogue code or UI was changed. Tests cover native inventory translation, nullable load-time metadata, registry authorization of the declared read-only inventory operation, Core catalogue adaptation, lifecycle separation, and the Manager-facing catalogue API response.
+
+The llama.cpp API mapping follows the current upstream server documentation: `/v1/models` reports the loaded/served model, including its `id` and optional `meta.size` / `meta.n_params`; the list is not a filesystem-wide inventory. See the llama.cpp server README: https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md
