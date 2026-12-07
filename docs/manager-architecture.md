@@ -1,22 +1,22 @@
-# Romy Manager architecture
+# RomyCore system application architecture
 
 ## Product boundary
 
-Romy has two user-facing applications and one authoritative backend:
+- **RomyCore** is the local system application: Romy's system-services stack,
+  manager and controller. Its native C++/Qt 6 interface provides local
+  configuration, administration, maintenance and diagnostics. The existing
+  Go Core service is the application service layer within RomyCore; it owns
+  configuration, persistent state, provider adapters, model/runtime
+  operations, storage, jobs, validation and authorization.
+- **Romy-Face** is Romy's browser interface for chat, projects, task workflows,
+  voice, image and render work. It uses the same versioned Core API and does
+  not become a second manager or lifecycle authority.
+- **Romy-Know**, **Romy-Think**, **Romy-Learn** and **Romy-Speak** are distinct
+  Romy components. Their unfinished integrations must not be described as
+  implemented merely because their component boundaries are named.
 
-- **Romy Manager** is the native desktop application for installation-time
-  configuration, backend and model administration, runtime and storage
-  management, maintenance, tests and diagnostics.
-- **Romy Studio** is the browser-based creative environment for chat, projects,
-  task workflows, voice, image and render work. It does not expose Manager's
-  administrative lifecycle controls or diagnostic log console.
-- **Romy Core** is the existing Go service. It owns configuration, persistent
-  state, provider adapters, model and runtime operations, storage, jobs,
-  validation and authorization.
-
-The applications are independent clients of the same versioned Core API.
-The API is the boundary between the C++ desktop client, the browser client,
-the existing Go CLI and the backend service.
+The native interface, Romy-Face and `romyctl` use the same Core operations.
+The API is the boundary between these clients and RomyCore's service layer.
 
 ## Non-negotiable implementation rules
 
@@ -133,5 +133,5 @@ capabilities must be checked before each screen is built.
    is missing; update the OpenAPI contract and Go tests alongside it.
 8. Add backup, export, import and restore-test workflows only after their Core
    operations and verification semantics exist.
-9. Keep Romy Studio focused on creative workflows and the capabilities Core
+9. Keep Romy-Face focused on creative workflows and the capabilities Core
    makes available.
