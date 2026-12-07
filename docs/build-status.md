@@ -100,3 +100,32 @@ The copy operation requires a separate explicit maintenance decision and `--exec
 ## Preservation
 
 This document records the v12.5 development baseline and the ZN2 validation state as of 2026-12-06. The repository import is a separate source-control migration: the application source belongs in `romy`, Gentoo package definitions belong in `romycore`, and machine-specific runtime facts remain validation context rather than portable defaults. The existing Ollama services and model store are not modified by the source import.
+
+
+## Design clarification — resource ownership and request-time operation (2026-12-07)
+
+This file is a factual snapshot of the v12.5 implementation as of 2026-12-06.
+Its managed-only external-backend restrictions describe that implementation;
+they are not the accepted final design for Romy's resource inventory.
+
+Romy's accepted design uses four protection levels: Level 1 directly managed
+by Romy; Level 2 managed through an adapter; Level 3 detected and utilized
+without Romy owning installation/lifecycle; Level 4 catalogued/unsupported.
+The inventory includes resources at all levels. An external process owner does
+not automatically prohibit safe inventory or use through an authorized API,
+CLI or library interface.
+
+Romy is the full backend manager for the selected AI ecosystem. On request she
+selects and operates suitable models, applications, runtimes, utilities and
+assets through Core rather than relying on a fixed provider/model menu. She
+validates each model against the actual pipeline requirements and marks a
+pipeline unavailable for that model when a required stage is incompatible,
+recording the reason and evidence. Lifecycle mutations remain constrained by
+the resource's protection level and operation-specific authorization.
+
+The current provider/Core implementation still excludes external registrations
+from normal probing, model inventory, routing and assignment, and the current
+router is proposal-only. Those are outstanding implementation gaps, not
+design rules. The authoritative design is recorded in
+`docs/project-governance.md`, `docs/architecture-status.md`,
+`docs/ai-ecosystem-api-scope.md` and `docs/connector-api-foundation.md`.
