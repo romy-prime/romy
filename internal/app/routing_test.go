@@ -352,10 +352,13 @@ func TestPlanTaskRejectsImageIntentClassifierForImageGenerationRequest(t *testin
 	// The live small model sometimes ignores the prompt rule and proposes the
 	// text-only intent classifier as if it could generate an image.
 	response := `{"intent":"image generation","summary":"Generate the requested image","steps":[{"capability_id":"image.intent.classify","backend_id":"ollama-cpu","model":"qwen2.5:0.5b","purpose":"Generate a cinematic image"}],"confidence":0.9}`
-	s, _ := newRoutingTestService(t, "", response)
+	s, fake := newRoutingTestService(t, "", response)
 	plan, err := s.PlanTask(context.Background(), "Generate a cinematic image of a mountain observatory at night.")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if fake.calls != 0 {
+		t.Fatalf("known-unavailable image generation should be resolved without invoking the text dispatcher; calls=%d", fake.calls)
 	}
 	if len(plan.Steps) != 0 {
 		t.Fatalf("text-only image intent classifier must not be used as an image generator: %#v", plan.Steps)
