@@ -130,6 +130,26 @@ func TestInspectOllamaProviderLockDetectsVersionedMarker(t *testing.T) {
 	}
 }
 
+func TestInspectOllamaProviderLockDetectsDirectoryInodeMarker(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/version" {
+			t.Errorf("unexpected discovery path %q", r.URL.Path)
+		}
+		w.Header().Set("X-Romy-Model-Store-Lock", "flock-directory-v1")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"version":"0.40.18"}`))
+	}))
+	defer server.Close()
+
+	status, version, err := inspectOllamaProviderLock(context.Background(), server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != "verified" || version != "flock-directory-v1" {
+		t.Fatalf("unexpected provider lock result: status=%q version=%q", status, version)
+	}
+}
+
 func TestInspectOllamaProviderLockReportsUnpatchedProvider(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
