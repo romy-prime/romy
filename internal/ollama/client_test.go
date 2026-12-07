@@ -91,8 +91,8 @@ func TestNormalizeModelNameAddsDefaultLatestTag(t *testing.T) {
 		"dolphin-mixtral":          "dolphin-mixtral:latest",
 		"namespace/model":          "namespace/model:latest",
 		"dolphin-mixtral:latest":   "dolphin-mixtral:latest",
-		"namespace/model:q4_k_m":   "namespace/model:q4_k_m",
-		"model:latest/variant":     "model:latest/variant:latest",
+		"namespace/model:q4_k_m":           "namespace/model:q4_k_m",
+		"registry.example.com:5000/ns/model": "registry.example.com:5000/ns/model:latest",
 	}
 	for input, expected := range cases {
 		if got := NormalizeModelName(input); got != expected {
