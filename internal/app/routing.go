@@ -619,6 +619,9 @@ func normalizeExplicitProposal(task string, endpoints []routing.EndpointCandidat
 	if !allSameCapability {
 		return changed
 	}
+	// An explicitly named atomic capability should be represented by one
+	// execution step. Keep the existing resource ranking for selecting among
+	// the model's endpoint choices, including when only one step was proposed.
 	endpointByID := make(map[string]routing.EndpointCandidate, len(endpoints))
 	for _, endpoint := range endpoints {
 		endpointByID[endpoint.BackendID] = endpoint
