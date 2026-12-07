@@ -54,4 +54,6 @@ For a high-signal request that Core can map to a registered capability, `clarifi
 
 An atomic explicit task is one capability operation, not one operation per compatible endpoint. If a tiny dispatcher repeats the same capability with different endpoint/model pairs, Core selects one usable proposed pair using live running-model count, observed VRAM use, configured runtime hint, installed model size and a stable backend-ID tie-break. The plan reports this normalization. Proposals containing genuinely distinct capabilities remain multi-step.
 
+Core also grounds proposed steps against the capabilities explicitly requested in the task wording. For a single explicit operation, speculative, unrequested capabilities are discarded (for example, an image-intent classifier added to a proofreading request). When the task explicitly requests multiple supported operations, those distinct capability steps are preserved in the proposed pipeline order. A generic dispatcher request such as "Can you suggest a pipeline?" is not a user clarification; actual user decisions, such as choosing US or UK spelling, remain blocking questions.
+
 This normalization only uses candidates from the live inventory. Unverified execution-target metadata remains a warning and is not silently upgraded to verified status.
