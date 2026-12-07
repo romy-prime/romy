@@ -52,12 +52,18 @@ func resolveModelStore(cfg config.Config, backend config.Backend) (modelStoreBin
 		case 0:
 			// Store identity remains endpoint-local until positively discovered.
 		case 1:
-			selected = matches[0]
-			path, err = canonicalModelStorePath(selected.Path)
-			if err != nil {
-				return modelStoreBinding{}, err
+			// A configured store is not evidence that an external listener uses
+			// it. Only Romy-managed runtimes inherit the configured mapping.
+			if hasManagedRuntime(cfg, backend.ID) {
+				selected = matches[0]
+				path, err = canonicalModelStorePath(selected.Path)
+				if err != nil {
+					return modelStoreBinding{}, err
+				}
+				source = "configured-provider-store"
+			} else {
+				source = "external-endpoint-unresolved"
 			}
-			source = "configured-provider-store"
 		default:
 			return modelStoreBinding{}, fmt.Errorf("backend %q has %d enabled %s stores and no effective model path; configure a backend storage_path or runtime OLLAMA_MODELS", backend.ID, len(matches), provider)
 		}
@@ -109,7 +115,7 @@ func resolveModelStoreSingle(cfg config.Config, backend config.Backend) (modelSt
 	}
 	if path == "" {
 		matches := enabledProviderStores(cfg, provider)
-		if len(matches) == 1 {
+		if len(matches) == 1 && hasManagedRuntime(cfg, backend.ID) {
 			path, err = canonicalModelStorePath(matches[0].Path)
 			if err != nil {
 				return modelStoreBinding{}, err
@@ -136,6 +142,15 @@ func resolveModelStoreSingle(cfg config.Config, backend config.Backend) (modelSt
 		}
 	}
 	return modelStoreBinding{ID: id, Path: identity.CanonicalPath, Key: identity.Key, Source: source, Identity: identity}, nil
+}
+
+func hasManagedRuntime(cfg config.Config, backendID string) bool {
+	for _, runtime := range cfg.Runtime.Providers {
+		if runtime.BackendID == backendID && strings.EqualFold(runtime.Management, "managed") {
+			return true
+		}
+	}
+	return false
 }
 
 func enabledProviderStores(cfg config.Config, provider string) []*config.ProviderModelStore {
