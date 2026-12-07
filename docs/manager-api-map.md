@@ -17,19 +17,46 @@ invent client-side equivalents.
 | Storage | `GET /api/v1/settings/storage`, `PUT /api/v1/settings/storage`, `GET /api/v1/settings/storage/diagnostics`, `GET /api/v1/settings/model-storage`, `PUT /api/v1/settings/model-storage`, `GET /api/v1/settings/model-storage/diagnostics`, `GET /api/v1/settings/model-storage/discovery`, `POST /api/v1/settings/model-storage/prepare`, `DELETE /api/v1/settings/model-storage/stores/{id}` | Manager edits named application paths and the top-level model root, and displays Core-owned diagnostics/discovery. Settings changes do not move files. Model-directory preparation requires `approved: true`; removing a store registration does not delete files. |
 | Jobs and routing | `GET /api/v1/jobs`, `GET /api/v1/jobs/{id}`, `POST /api/v1/jobs/{id}/cancel`, `POST /api/v1/router/plan` | Persisted jobs currently represent model lifecycle work; cancellation is currently supported for active model pulls. Router returns a validated proposal and does not execute a workflow. |
 
-## External backend boundary
+## Lifecycle ownership and resource-use policy
 
-External means Romy does not own that service's lifecycle. Core records the
-registration for awareness but does not make provider requests, inspect its
-process or model directory, include it in inventory/catalogue/routing, assign
-capabilities to it, or perform model installs/deletes through it. Manager shows
-the registration as external and offers no service-management actions.
+This document records what the current Manager/Core implementation does; it
+does not narrow Romy's accepted target design.
 
-The only permitted external interaction is an explicit model import into a
-Romy-managed store, without changing the source service or its workflows. A
-per-model import API and Manager workflow are not yet present in this branch.
-The whole-store `romy-store-migrate` utility is a separate verified data copy,
-not the per-model import workflow.
+The accepted resource protection levels are:
+
+- **Level 1 — Directly managed by Romy:** Romy owns installation,
+  configuration, lifecycle, state and diagnostics through Core operations.
+- **Level 2 — Managed through an adapter:** Romy controls the resource's
+  native lifecycle/API through its adapter.
+- **Level 3 — Detected and utilized:** Romy discovers the resource and can
+  use its available interface, but does not own its installation or lifecycle.
+- **Level 4 — Catalogued / unsupported:** Romy records the resource and its
+  facts, but cannot currently use or manage it.
+
+These levels classify permitted management authority; they do not filter the
+ecosystem inventory and do not create a fixed menu of tools or models. Romy
+owns the unified inventory, connector/endpoint facts, compatibility decisions
+and request-time pipeline selection. On a user request, Romy determines which
+models, applications, runtimes, utilities and assets are suitable and operates
+them through Core, subject to their protection level and operation-specific
+authorization.
+
+External means Romy does not own the service's process lifecycle. It does not,
+by itself, mean that the service is invisible, cannot be inventoried, or may
+never be used. An explicitly configured or safely discovered external
+interface can be probed, inventoried and utilized when its connector contract,
+available permissions and verified capabilities allow it. Romy must not
+silently adopt, stop, alter or take ownership of an external process, its
+database, model store or workflow.
+
+**Current implementation gap:** this branch's existing Manager/Core behavior
+is narrower than the target. External registrations are currently awareness
+records; the current backend probe/model-inventory paths and assignments reject
+external registrations, and connector execution currently requires managed
+ownership. Those are implementation restrictions to be addressed by the
+connector/resource-management work, not the final Romy design. The
+whole-store `romy-store-migrate` utility is a separate verified data copy and
+does not grant ongoing API or lifecycle ownership.
 
 ## Storage ownership boundaries
 
@@ -55,11 +82,13 @@ integrity workflow.
 
 ### Repeatable diagnostic tests
 
-Core exposes read-only hardware diagnostics, managed-backend probes and
-managed-backend model inventory. External registrations are not probed or
-inventoried. Storage diagnostics inspect Romy-owned locations; model-store
-discovery groups Romy-managed provider stores only. It does not expose a first-class
-diagnostic test registry, test-run operation or persisted test report.
+Core currently exposes read-only hardware diagnostics, managed-backend
+probes and managed-backend model inventory. External registrations are not
+probed or inventoried in this build; this is a known gap against the target
+resource-inventory policy above. Storage diagnostics inspect Romy-owned
+locations; model-store discovery groups Romy-managed provider stores only.
+The API does not yet expose a first-class diagnostic test registry, test-run
+operation or persisted test report.
 
 Manager must not pretend that a destructive operation is a test. A real test
 framework should be owned by Core and return structured evidence such as test
