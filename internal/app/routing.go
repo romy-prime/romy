@@ -757,11 +757,23 @@ func isActionableClarificationQuestion(clarification string) bool {
 	if !strings.Contains(q, "?") {
 		return false
 	}
+	// Broad requests for more context are not actionable decisions. A real
+	// clarification identifies the specific choice or missing requirement.
 	if containsAnyPhrase(q,
 		"can you suggest a pipeline", "could you suggest a pipeline",
 		"can you propose a pipeline", "could you propose a pipeline",
 		"can you recommend a pipeline", "could you recommend a pipeline",
 		"suggest a pipeline that", "propose a pipeline that", "recommend a pipeline that",
+		"can you provide more details", "could you provide more details",
+		"please provide more details", "can you give more details",
+		"could you give more details", "please give more details",
+		"can you provide additional information", "could you provide additional information",
+		"please provide additional information", "can you clarify the task",
+		"could you clarify the task", "please clarify the task",
+		"can you clarify the prompt", "could you clarify the prompt",
+		"please clarify the prompt", "the task is ambiguous",
+		"the prompt is ambiguous", "need more information about the task",
+		"need more information about the prompt",
 	) {
 		return false
 	}
