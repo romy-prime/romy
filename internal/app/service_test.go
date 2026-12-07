@@ -846,8 +846,11 @@ func TestConnectorOnlyBackendCanBeRegisteredWithoutModelLifecycleAdapter(t *test
 	if !s.IsManagedBackend("llama-local") {
 		t.Fatal("connector-only backend runtime was not recognized as managed")
 	}
-	if _, err := s.ListModels(context.Background(), "llama-local"); err == nil || !strings.Contains(err.Error(), "no installed adapter") {
-		t.Fatalf("connector-only backend unexpectedly acquired model inventory semantics: %v", err)
+	if _, err := s.InstallModel("llama-local", "served-model", true); err == nil || !strings.Contains(err.Error(), "no installed adapter") {
+		t.Fatalf("connector-only backend unexpectedly acquired model installation semantics: %v", err)
+	}
+	if err := s.DeleteModelContext(context.Background(), "llama-local", "served-model", true); err == nil || !strings.Contains(err.Error(), "no installed adapter") {
+		t.Fatalf("connector-only backend unexpectedly acquired model deletion semantics: %v", err)
 	}
 }
 
