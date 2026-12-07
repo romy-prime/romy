@@ -33,7 +33,7 @@ AssignmentsPage::AssignmentsPage(CoreApiClient *api, QWidget *parent)
     : QWidget(parent), api_(api)
 {
     auto *layout = new QVBoxLayout(this);
-    auto *intro = new QLabel(tr("Assign installed models to Romy functions. Core validates provider modalities and installed inventory; recommended providers are advisory."), this);
+    auto *intro = new QLabel(tr("Assign installed models to Romy functions using Romy-managed runtimes only. External services are awareness-only and are never queried or used as function targets; model import is their only permitted interaction."), this);
     intro->setWordWrap(true);
     layout->addWidget(intro);
     table_ = new QTableWidget(this);
@@ -69,6 +69,7 @@ void AssignmentsPage::refresh()
     status_->setText(tr("Loading capability assignments and installed inventory…"));
     api_->getJson(QStringLiteral("models/assignments"));
     api_->getJson(QStringLiteral("backends"));
+    api_->getJson(QStringLiteral("runtime"));
     api_->getJson(QStringLiteral("models"));
 }
 void AssignmentsPage::handleResponse(const QString &endpoint, const QJsonObject &response)
@@ -80,6 +81,10 @@ void AssignmentsPage::handleResponse(const QString &endpoint, const QJsonObject 
     } else if (endpoint == QStringLiteral("backends")) {
         backends_ = response.value(QStringLiteral("backends")).toArray();
         populate();
+    } else if (endpoint == QStringLiteral("runtime")) {
+        runtimeProviders_ = response.value(QStringLiteral("runtime")).toObject()
+                                .value(QStringLiteral("providers")).toArray();
+        populate();
     } else if (endpoint == QStringLiteral("models")) {
         inventory_ = response.value(QStringLiteral("backends")).toArray();
     } else if (endpoint.startsWith(QStringLiteral("models/assignments/"))) {
@@ -90,13 +95,26 @@ void AssignmentsPage::handleResponse(const QString &endpoint, const QJsonObject 
 void AssignmentsPage::handleFailure(const QString &endpoint, const QString &message)
 {
     if (endpoint == QStringLiteral("models/assignments") || endpoint == QStringLiteral("backends")
-        || endpoint == QStringLiteral("models")) {
+        || endpoint == QStringLiteral("runtime") || endpoint == QStringLiteral("models")) {
         status_->setText(tr("Could not load assignment data: %1").arg(message));
     } else if (endpoint.startsWith(QStringLiteral("models/assignments/"))) {
         QMessageBox::warning(this, tr("Assignment rejected by Core"), message);
         status_->setText(tr("Core rejected the change: %1").arg(message));
     }
 }
+bool AssignmentsPage::isBackendManaged(const QString &backendId) const
+{
+    if (backendId.isEmpty()) return false;
+    for (const auto &value : runtimeProviders_) {
+        const auto runtime = value.toObject();
+        if (runtime.value(QStringLiteral("backend_id")).toString() == backendId) {
+            return runtime.value(QStringLiteral("management")).toString()
+                == QStringLiteral("managed");
+        }
+    }
+    return false;
+}
+
 void AssignmentsPage::populate()
 {
     if (capabilities_.isEmpty()) return;
@@ -109,8 +127,13 @@ void AssignmentsPage::populate()
         QString backendLabel = backendId.isEmpty() ? tr("Not assigned") : backendId;
         for (const auto &b : backends_) {
             const auto backend = b.toObject();
-            if (backend.value(QStringLiteral("id")).toString() == backendId)
-                backendLabel = backend.value(QStringLiteral("name")).toString(backendId) + QStringLiteral(" (") + backendId + QLatin1Char(')');
+            if (backend.value(QStringLiteral("id")).toString() == backendId) {
+                backendLabel = backend.value(QStringLiteral("name")).toString(backendId)
+                    + QStringLiteral(" (") + backendId + QLatin1Char(')');
+                if (!isBackendManaged(backendId)) {
+                    backendLabel += tr(" — external; import only");
+                }
+            }
         }
         const int row = table_->rowCount();
         table_->insertRow(row);
@@ -146,6 +169,7 @@ void AssignmentsPage::assignSelected()
         const auto b = v.toObject();
         if (b.value(QStringLiteral("enabled")).toBool()) {
             const QString id = b.value(QStringLiteral("id")).toString();
+            if (!isBackendManaged(id)) continue;
             backend->addItem(b.value(QStringLiteral("name")).toString(id) + QStringLiteral(" (") + id + QLatin1Char(')'), id);
         }
     }
@@ -177,7 +201,9 @@ void AssignmentsPage::assignSelected()
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     if (backend->count() == 0) { QMessageBox::information(this, tr("No enabled backends"), tr("Enable a backend first.")); return; }
     if (dialog.exec() != QDialog::Accepted) return;
-    if (backend->currentData().toString().isEmpty() || model->currentData().toString().isEmpty()) {
+    if (backend->currentData().toString().isEmpty()
+        || !isBackendManaged(backend->currentData().toString())
+        || model->currentData().toString().isEmpty()) {
         QMessageBox::warning(this, tr("Select an installed model"), tr("Choose a backend with an installed model."));
         return;
     }

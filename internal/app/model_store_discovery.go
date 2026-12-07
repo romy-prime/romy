@@ -47,9 +47,8 @@ type ModelStoreDiscovery struct {
 	Warnings []string                `json:"warnings,omitempty"`
 }
 
-// DiscoverModelStores resolves configured runtime environments, inspects
-// local listener processes where permissions allow, and groups endpoints by
-// actual filesystem object identity. It is read-only.
+// DiscoverModelStores reports external registrations without querying them and
+// resolves store identity only for provider runtimes managed by Romy.
 func (s *Service) DiscoverModelStores(ctx context.Context) ModelStoreDiscovery {
 	cfg := s.Config.Snapshot()
 	runtimeSnapshot := s.RuntimeSnapshot()
@@ -70,7 +69,7 @@ func (s *Service) DiscoverModelStores(ctx context.Context) ModelStoreDiscovery {
 		}
 		info := BackendStoreDiscovery{
 			BackendID: backend.ID, Provider: backend.Provider, BaseURL: backend.BaseURL,
-			Management: "external", RuntimeState: "external", Consumers: []{},
+			Management: "external", RuntimeState: "external", Consumers: []string{},
 			PathSource: "not-inspected",
 		}
 		if status, ok := statuses[backend.ID]; ok {

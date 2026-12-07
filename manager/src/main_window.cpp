@@ -93,6 +93,7 @@ MainWindow::MainWindow(QWidget *parent)
         if (index == 1) {
             apiClient_.getJson(QStringLiteral("providers"));
             apiClient_.getJson(QStringLiteral("backends"));
+            apiClient_.getJson(QStringLiteral("runtime"));
             if (modelJobsTimer_) {
                 modelJobsTimer_->stop();
             }
@@ -239,15 +240,16 @@ QWidget *MainWindow::buildBackendsPage()
     auto *layout = new QVBoxLayout(page);
 
     auto *intro = new QLabel(
-        tr("Configure provider endpoints registered with Romy Core. Provider options "
-           "come from adapters installed in this Core build; unavailable adapters "
-           "cannot be configured here."),
+        tr("Romy-managed entries are operated by Romy. External services are shown "
+           "for awareness only: Romy does not query or manage their processes, models, "
+           "stores or workflows. The only permitted interaction with an external source "
+           "is an explicitly approved model import."),
         page);
     intro->setWordWrap(true);
 
     backendsTable_ = new QTableWidget(page);
     configureTable(backendsTable_, {
-        tr("ID"), tr("Name"), tr("Provider"), tr("Endpoint"),
+        tr("ID"), tr("Name"), tr("Provider"), tr("Endpoint"), tr("Lifecycle"),
         tr("Enabled"), tr("Execution target"), tr("Model store path")
     });
     backendsTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
@@ -256,7 +258,8 @@ QWidget *MainWindow::buildBackendsPage()
     backendsTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
     backendsTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
     backendsTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
-    backendsTable_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Stretch);
+    backendsTable_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
+    backendsTable_->horizontalHeader()->setSectionResizeMode(7, QHeaderView::Stretch);
 
     auto *actions = new QHBoxLayout;
     auto *addButton = new QPushButton(tr("Add backend"), page);
@@ -277,9 +280,9 @@ QWidget *MainWindow::buildBackendsPage()
     actions->addWidget(refreshButton);
 
     auto *policy = new QLabel(
-        tr("Execution target is a preference until Core verifies actual device activity. "
-           "Provider-native model paths are displayed here and configured through "
-           "Storage → Model storage."),
+        tr("External entries are read-only awareness records. They are not normal model "
+           "operation, routing or assignment targets. Romy does not alter their service "
+           "workflows; the only permitted external interaction is explicit model import."),
         page);
     policy->setWordWrap(true);
 
@@ -299,12 +302,13 @@ QWidget *MainWindow::buildBackendsPage()
     connect(refreshButton, &QPushButton::clicked, this, [this]() {
         apiClient_.getJson(QStringLiteral("providers"));
         apiClient_.getJson(QStringLiteral("backends"));
+        apiClient_.getJson(QStringLiteral("runtime"));
     });
     connect(backendsTable_, &QTableWidget::itemSelectionChanged, this, [this]() {
-        const bool selected = !selectedBackendId().isEmpty();
-        editBackendButton_->setEnabled(selected);
-        probeBackendButton_->setEnabled(selected);
-        removeBackendButton_->setEnabled(selected);
+        const bool selectedManaged = isBackendManaged(selectedBackendId());
+        editBackendButton_->setEnabled(selectedManaged);
+        probeBackendButton_->setEnabled(selectedManaged);
+        removeBackendButton_->setEnabled(selectedManaged);
     });
 
     return page;
@@ -786,6 +790,9 @@ void MainWindow::populateModelTargetBackends()
             continue;
         }
         const QString id = backend.value(QStringLiteral("id")).toString();
+        if (!isBackendManaged(id)) {
+            continue;
+        }
         const QString name = backend.value(QStringLiteral("name")).toString(id);
         const QString provider = backend.value(QStringLiteral("provider")).toString();
         modelTargetBackendCombo_->addItem(
@@ -1127,18 +1134,29 @@ void MainWindow::refreshBackendTable()
         backendsTable_->setItem(row, 1, cell(backend.value(QStringLiteral("name")).toString()));
         backendsTable_->setItem(row, 2, cell(backend.value(QStringLiteral("provider")).toString()));
         backendsTable_->setItem(row, 3, cell(backend.value(QStringLiteral("base_url")).toString()));
-        backendsTable_->setItem(row, 4, cell(
-            backend.value(QStringLiteral("enabled")).toBool() ? tr("Yes") : tr("No")));
+        const bool managed = isBackendManaged(id);
+        backendsTable_->setItem(row, 4, cell(managed ? tr("Romy-managed") : tr("External — import only")));
         backendsTable_->setItem(row, 5, cell(
-            backend.value(QStringLiteral("execution_target")).toString(tr("auto"))));
+            backend.value(QStringLiteral("enabled")).toBool() ? tr("Yes") : tr("No")));
         backendsTable_->setItem(row, 6, cell(
-            backend.value(QStringLiteral("storage_path")).toString(tr("Provider default / not reported"))));
-        if (!backend.value(QStringLiteral("target_verified")).toBool()) {
-            backendsTable_->item(row, 5)->setToolTip(
+            managed ? backend.value(QStringLiteral("execution_target")).toString(tr("auto")) : tr("—")));
+        backendsTable_->setItem(row, 7, cell(
+            managed ? backend.value(QStringLiteral("storage_path")).toString(tr("Provider default / not reported"))
+                    : tr("Not inspected")));
+        if (!managed) {
+            backendsTable_->item(row, 4)->setToolTip(
+                tr("External service: Romy does not query, inspect or manage it."));
+        } else if (!backend.value(QStringLiteral("target_verified")).toBool()) {
+            backendsTable_->item(row, 6)->setToolTip(
                 backend.value(QStringLiteral("target_source")).toString(
                     tr("Execution preference has not been verified by Core.")));
         }
     }
+
+    const bool selectedManaged = isBackendManaged(selectedBackendId());
+    editBackendButton_->setEnabled(selectedManaged);
+    probeBackendButton_->setEnabled(selectedManaged);
+    removeBackendButton_->setEnabled(selectedManaged);
 }
 
 QString MainWindow::selectedBackendId() const
@@ -1150,9 +1168,27 @@ QString MainWindow::selectedBackendId() const
     return item ? item->data(Qt::UserRole).toString() : QString();
 }
 
+bool MainWindow::isBackendManaged(const QString &backendId) const
+{
+    if (backendId.isEmpty()) {
+        return false;
+    }
+    for (const QJsonValue &value : runtimeProviders_) {
+        const QJsonObject runtime = value.toObject();
+        if (runtime.value(QStringLiteral("backend_id")).toString() == backendId) {
+            return runtime.value(QStringLiteral("management")).toString()
+                == QStringLiteral("managed");
+        }
+    }
+    return false;
+}
+
 void MainWindow::openBackendDialog(bool editExisting)
 {
     const QString selectedId = editExisting ? selectedBackendId() : QString();
+    if (editExisting && !isBackendManaged(selectedId)) {
+        return;
+    }
     QJsonObject existing;
     if (editExisting) {
         for (const QJsonValue &value : backends_) {
@@ -1285,7 +1321,7 @@ void MainWindow::openBackendDialog(bool editExisting)
 void MainWindow::removeSelectedBackend()
 {
     const QString id = selectedBackendId();
-    if (id.isEmpty()) {
+    if (id.isEmpty() || !isBackendManaged(id)) {
         return;
     }
 
@@ -1304,7 +1340,7 @@ void MainWindow::removeSelectedBackend()
 void MainWindow::probeSelectedBackend()
 {
     const QString id = selectedBackendId();
-    if (!id.isEmpty()) {
+    if (!id.isEmpty() && isBackendManaged(id)) {
         statusBar()->showMessage(tr("Probing backend %1…").arg(id));
         apiClient_.getJson(QStringLiteral("backends/") + id + QStringLiteral("/probe"));
     }
@@ -1561,11 +1597,14 @@ void MainWindow::handleApiResponse(const QString &endpoint,
                 ++external;
             }
         }
+        runtimeProviders_ = providers;
         runtimeSummaryLabel_->setText(
-            tr("Mode: %1\n%2 managed · %3 external runtime registrations")
+            tr("Mode: %1\n%2 Romy-managed · %3 external (awareness only)")
                 .arg(runtime.value(QStringLiteral("mode")).toString(tr("unknown")))
                 .arg(managed)
                 .arg(external));
+        refreshBackendTable();
+        populateModelTargetBackends();
         return;
     }
 

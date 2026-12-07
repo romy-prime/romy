@@ -56,6 +56,7 @@ private:
 
     void refreshBackendTable();
     QString selectedBackendId() const;
+    bool isBackendManaged(const QString &backendId) const;
     void openBackendDialog(bool editExisting);
     void removeSelectedBackend();
     void probeSelectedBackend();
@@ -95,6 +96,7 @@ private:
     QPushButton *probeBackendButton_ = nullptr;
     QJsonArray backends_;
     QJsonArray providers_;
+    QJsonArray runtimeProviders_;
 
     QTableWidget *installedModelsTable_ = nullptr;
     QTableWidget *unifiedCatalogueTable_ = nullptr;

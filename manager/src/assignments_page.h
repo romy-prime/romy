@@ -15,6 +15,7 @@ private:
     void handleResponse(const QString &endpoint, const QJsonObject &response);
     void handleFailure(const QString &endpoint, const QString &message);
     void populate();
+    bool isBackendManaged(const QString &backendId) const;
     void assignSelected();
     void clearSelected();
     CoreApiClient *api_ = nullptr;
@@ -23,5 +24,6 @@ private:
     QJsonArray capabilities_;
     QJsonObject assignments_;
     QJsonArray backends_;
+    QJsonArray runtimeProviders_;
     QJsonArray inventory_;
 };
