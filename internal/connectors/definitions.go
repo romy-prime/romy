@@ -24,40 +24,40 @@ const (
 )
 
 type NativeBinding struct {
-	Protocol string \`json:"protocol"\`
-	Method string \`json:"method"\`
-	Path string \`json:"path"\`
-	RequestTransform string \`json:"request_transform,omitempty"\`
-	ResponseTransform string \`json:"response_transform,omitempty"\`
-	Streaming bool \`json:"streaming,omitempty"\`
-	Conditions []string \`json:"conditions,omitempty"\`
+	Protocol string `json:"protocol"`
+	Method string `json:"method"`
+	Path string `json:"path"`
+	RequestTransform string `json:"request_transform,omitempty"`
+	ResponseTransform string `json:"response_transform,omitempty"`
+	Streaming bool `json:"streaming,omitempty"`
+	Conditions []string `json:"conditions,omitempty"`
 }
 type Operation struct {
-	ID string \`json:"id"\`
-	Support Support \`json:"support"\`
-	Modality string \`json:"modality"\`
-	Description string \`json:"description,omitempty"\`
-	Bindings []NativeBinding \`json:"native_bindings,omitempty"\`
-	Limitations []string \`json:"limitations,omitempty"\`
+	ID string `json:"id"`
+	Support Support `json:"support"`
+	Modality string `json:"modality"`
+	Description string `json:"description,omitempty"`
+	Bindings []NativeBinding `json:"native_bindings,omitempty"`
+	Limitations []string `json:"limitations,omitempty"`
 }
 type Lifecycle struct {
-	Start bool \`json:"start"\`
-	Stop bool \`json:"stop"\`
-	Install bool \`json:"install"\`
-	Update bool \`json:"update"\`
+	Start bool `json:"start"`
+	Stop bool `json:"stop"`
+	Install bool `json:"install"`
+	Update bool `json:"update"`
 }
 type Definition struct {
-	ID string \`json:"id"\`
-	Name string \`json:"name"\`
-	Category Category \`json:"category"\`
-	DefinitionVersion string \`json:"definition_version"\`
-	Description string \`json:"description"\`
-	Protocols []string \`json:"protocols"\`
-	Modalities []string \`json:"modalities"\`
-	Resources []string \`json:"resources"\`
-	Operations []Operation \`json:"operations"\`
-	Limitations []string \`json:"limitations"\`
-	Lifecycle Lifecycle \`json:"lifecycle"\`
+	ID string `json:"id"`
+	Name string `json:"name"`
+	Category Category `json:"category"`
+	DefinitionVersion string `json:"definition_version"`
+	Description string `json:"description"`
+	Protocols []string `json:"protocols"`
+	Modalities []string `json:"modalities"`
+	Resources []string `json:"resources"`
+	Operations []Operation `json:"operations"`
+	Limitations []string `json:"limitations"`
+	Lifecycle Lifecycle `json:"lifecycle"`
 }
 type Registry struct { definitions map[string]Definition }
 
