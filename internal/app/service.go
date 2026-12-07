@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"romy/internal/capabilities"
+	"romy/internal/connectors"
 	"romy/internal/config"
 	"romy/internal/hardware"
 	"romy/internal/jobs"
@@ -29,6 +30,7 @@ type Service struct {
 	Config           *config.Store
 	Jobs             *jobs.Manager
 	Providers        *providers.Registry
+	ConnectorExecution *connectors.ExecutionRegistry
 	RuntimeManager   *runtimes.Manager
 	ObserveExecution func(context.Context, string) hardware.ExecutionObservation
 	StoreCoordinator *storage.Coordinator
@@ -45,6 +47,13 @@ func NewService(configPath, jobsPath string) (*Service, error) {
 // adapters. The model manager and API depend on the adapter contract, not on
 // Ollama; NewService is the convenience default for the current Gentoo build.
 func NewServiceWithProviders(configPath, jobsPath string, adapters ...providers.Adapter) (*Service, error) {
+	return NewServiceWithAdapters(configPath, jobsPath, adapters, nil)
+}
+
+// NewServiceWithAdapters keeps model-provider lifecycle adapters separate from
+// connector operation adapters. Neither interface is required to implement the
+// other's responsibilities.
+func NewServiceWithAdapters(configPath, jobsPath string, providerAdapters []providers.Adapter, connectorAdapters []connectors.Adapter) (*Service, error) {
 	store, err := config.NewStore(configPath)
 	if err != nil {
 		return nil, err
@@ -53,15 +62,19 @@ func NewServiceWithProviders(configPath, jobsPath string, adapters ...providers.
 	if err != nil {
 		return nil, err
 	}
-	providerRegistry, err := providers.NewRegistry(adapters...)
+	providerRegistry, err := providers.NewRegistry(providerAdapters...)
 	if err != nil {
 		return nil, fmt.Errorf("initialize provider registry: %w", err)
+	}
+	connectorExecution, err := connectors.NewExecutionRegistry(connectors.BuiltinRegistry(), connectorAdapters...)
+	if err != nil {
+		return nil, fmt.Errorf("initialize connector execution registry: %w", err)
 	}
 	lockDir := filepath.Join(filepath.Dir(jobsPath), "model-store-locks")
 	if strings.TrimSpace(jobsPath) == "" {
 		lockDir = filepath.Join(os.TempDir(), "romy-model-store-locks")
 	}
-	s := &Service{Config: store, Jobs: jm, Providers: providerRegistry, RuntimeManager: runtimes.NewManager(store), ObserveExecution: hardware.ObserveBackendExecution, StoreCoordinator: storage.NewCoordinator(lockDir), pullCancels: make(map[string]context.CancelFunc)}
+	s := &Service{Config: store, Jobs: jm, Providers: providerRegistry, ConnectorExecution: connectorExecution, RuntimeManager: runtimes.NewManager(store), ObserveExecution: hardware.ObserveBackendExecution, StoreCoordinator: storage.NewCoordinator(lockDir), pullCancels: make(map[string]context.CancelFunc)}
 	if err := s.bootstrapIfEmpty(); err != nil {
 		return nil, err
 	}
