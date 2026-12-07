@@ -268,7 +268,11 @@ func (s *Service) selectDispatcher(endpoints []routing.EndpointCandidate, invent
 	}
 	adapters := make([]dispatchModel, 0)
 	for _, endpoint := range endpoints {
-		if !endpoint.Reachable || endpoint.RuntimeState == "stopped" || endpoint.RuntimeState == "exited" || endpoint.RuntimeState == "error" {
+		// RuntimeState is the supervisor's lifecycle view, not endpoint liveness.
+		// routingCandidates has already completed a live provider version and model
+		// inventory request. If that succeeds, a stale "stopped" supervisor state
+		// must not hide a backend feature that is demonstrably reachable.
+		if !endpoint.Reachable || endpoint.RuntimeState == "exited" || endpoint.RuntimeState == "error" {
 			continue
 		}
 		backend := backendByID[endpoint.BackendID]
