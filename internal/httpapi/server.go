@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"net/http"
 	"strconv"
 	"strings"
@@ -53,6 +54,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/v1/settings/model-storage/stores/{id}", s.removeModelStore)
 	s.mux.HandleFunc("GET /api/v1/connector-types", s.connectorTypes)
 	s.mux.HandleFunc("GET /api/v1/connector-types/{type_id}", s.connectorType)
+	s.mux.HandleFunc("GET /api/v1/connectors", s.connectors)
+	s.mux.HandleFunc("GET /api/v1/connectors/{id}", s.connectorInstance)
+	s.mux.HandleFunc("GET /api/v1/connectors/{id}/capabilities", s.connectorCapabilities)
 	s.mux.HandleFunc("GET /api/v1/providers", s.providers)
 	s.mux.HandleFunc("GET /api/v1/models/catalog", s.modelCatalogue)
 	s.mux.HandleFunc("POST /api/v1/router/plan", s.planRoute)
@@ -280,6 +284,90 @@ func (s *Server) connectorType(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, definition)
+}
+
+type connectorInstanceResponse struct {
+	ID string `json:"id"`
+	TypeID string `json:"type_id"`
+	Name string `json:"name"`
+	Enabled bool `json:"enabled"`
+	BaseURL string `json:"base_url,omitempty"`
+	Ownership string `json:"ownership"`
+	Connectivity string `json:"connectivity"`
+}
+
+func (s *Server) connectorInstances() []connectorInstanceResponse {
+	out := make([]connectorInstanceResponse, 0)
+	for _, backend := range s.app.Backends() {
+		ownership := "external"
+		if s.app.IsManagedBackend(backend.ID) { ownership = "managed" }
+		baseURL := backend.BaseURL
+		if parsed, err := url.Parse(baseURL); err == nil {
+			parsed.User = nil
+			baseURL = parsed.String()
+		}
+		out = append(out, connectorInstanceResponse{
+			ID: backend.ID, TypeID: backend.Provider, Name: backend.Name,
+			Enabled: backend.Enabled, BaseURL: baseURL, Ownership: ownership,
+			Connectivity: "unknown",
+		})
+	}
+	return out
+}
+
+func (s *Server) connectors(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "connectors": s.connectorInstances()})
+}
+
+func (s *Server) connectorInstance(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	for _, instance := range s.connectorInstances() {
+		if instance.ID == id {
+			writeJSON(w, http.StatusOK, instance)
+			return
+		}
+	}
+	writeError(w, http.StatusNotFound, "connector instance not found")
+}
+
+func (s *Server) connectorCapabilities(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var instance *connectorInstanceResponse
+	for _, candidate := range s.connectorInstances() {
+		if candidate.ID == id {
+			copy := candidate
+			instance = &copy
+			break
+		}
+	}
+	if instance == nil {
+		writeError(w, http.StatusNotFound, "connector instance not found")
+		return
+	}
+	definition, ok := connectors.BuiltinRegistry().Get(instance.TypeID)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "connector_id": id, "capabilities": []any{},
+			"detail": "No connector type definition is installed for this backend provider.",
+		})
+		return
+	}
+	capabilities := make([]map[string]any, 0, len(definition.Operations))
+	for _, operation := range definition.Operations {
+		declared := "supported"
+		switch operation.Support {
+		case connectors.SupportUnsupported:
+			declared = "unsupported"
+		case connectors.SupportConditional:
+			declared = "conditional"
+		}
+		capabilities = append(capabilities, map[string]any{
+			"operation_id": operation.ID, "declared": declared, "observed": "unknown",
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "connector_id": id, "capabilities": capabilities,
+	})
 }
 
 func (s *Server) providers(w http.ResponseWriter, r *http.Request) {
