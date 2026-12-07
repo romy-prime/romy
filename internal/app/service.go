@@ -457,10 +457,10 @@ func (s *Service) ListModels(ctx context.Context, id string) ([]providers.ModelA
 		return nil, fmt.Errorf("backend %q is disabled", id)
 	}
 	adapter, ok := s.providerAdapter(b.Provider)
-	if !ok {
-		return nil, fmt.Errorf("provider %q has no installed adapter", b.Provider)
+	if ok {
+		return adapter.ListModels(ctx, b)
 	}
-	return adapter.ListModels(ctx, b)
+	return s.listConnectorModels(ctx, b)
 }
 
 // ModelCatalogue builds a live provider-neutral view. Exact artifact digests
