@@ -97,3 +97,47 @@ func TestRouterPlanAPIIsReadOnlyAndReportsDispatcher(t *testing.T) {
 		t.Fatalf("unexpected dispatcher selection: %#v", result.Plan)
 	}
 }
+
+
+func TestConnectorTypeAPIListsProfilesAndReturnsNativeMappings(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "config.json")
+	service, err := app.NewServiceWithProviders(configPath, filepath.Join(root, "jobs.json"), providers.OllamaAdapter{})
+	if err != nil { t.Fatal(err) }
+	t.Cleanup(func() { _ = service.Close(context.Background()) })
+	handler := New(service, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	response := requestJSON(t, handler, http.MethodGet, "/api/v1/connector-types", nil)
+	if response.Code != http.StatusOK { t.Fatalf("list connector types status = %d, body=%s", response.Code, response.Body.String()) }
+	var listing struct {
+		OK bool `json:"ok"`
+		Types []struct { ID string `json:"id"` } `json:"connector_types"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &listing); err != nil { t.Fatal(err) }
+	if !listing.OK || len(listing.Types) != 2 || listing.Types[0].ID != "llama.cpp" || listing.Types[1].ID != "ollama" {
+		t.Fatalf("unexpected connector type list: %#v", listing)
+	}
+
+	response = requestJSON(t, handler, http.MethodGet, "/api/v1/connector-types/llama.cpp", nil)
+	if response.Code != http.StatusOK { t.Fatalf("get llama.cpp type status = %d, body=%s", response.Code, response.Body.String()) }
+	var profile struct {
+		ID string `json:"id"`
+		Operations []struct {
+			ID string `json:"id"`
+			Support string `json:"support"`
+			Bindings []struct { Path string `json:"path"` } `json:"native_bindings"`
+		} `json:"operations"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &profile); err != nil { t.Fatal(err) }
+	if profile.ID != "llama.cpp" { t.Fatalf("unexpected connector profile: %#v", profile) }
+	foundChat := false
+	foundUnsupportedInstall := false
+	for _, operation := range profile.Operations {
+		if operation.ID == "inference.chat" && len(operation.Bindings) == 1 && operation.Bindings[0].Path == "/v1/chat/completions" { foundChat = true }
+		if operation.ID == "resource.models.install" && operation.Support == "unsupported" { foundUnsupportedInstall = true }
+	}
+	if !foundChat || !foundUnsupportedInstall { t.Fatalf("llama.cpp profile omitted native mapping or unsupported lifecycle fact: %#v", profile.Operations) }
+
+	response = requestJSON(t, handler, http.MethodGet, "/api/v1/connector-types/not-installed", nil)
+	if response.Code != http.StatusNotFound { t.Fatalf("unknown connector type status = %d, want 404", response.Code) }
+}
