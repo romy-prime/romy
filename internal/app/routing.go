@@ -754,6 +754,14 @@ func explicitCapabilitiesForTask(task string) []string {
 	if strings.Contains(t, " extract ") && containsAnyPhrase(t, "source", "document", "article", "pdf", "facts", "key points", "notes", "content") {
 		explicit = append(explicit, "research.extract")
 	}
+	if containsAnyPhrase(t,
+		"image intent", "image generation intent",
+		"classify whether this prompt expresses image generation",
+		"classify whether this request should enter image generation",
+		"determine whether this request should enter image generation",
+	) {
+		explicit = append(explicit, "image.intent.classify")
+	}
 	return uniqueStrings(explicit)
 }
 
