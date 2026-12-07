@@ -695,25 +695,14 @@ func TestModelAssignmentWaitsForSharedStoreCoordinator(t *testing.T) {
 	}
 }
 
-func TestExternalBackendCanBeUsedLocallyWithoutLifecycleOwnership(t *testing.T) {
+func TestExternalBackendIsRecordedButNeverInspectedOrUsed(t *testing.T) {
 	var mu sync.Mutex
-	var requests []string
+	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		requests = append(requests, r.Method+" "+r.URL.Path)
+		requests++
 		mu.Unlock()
-		switch r.URL.Path {
-		case "/api/version":
-			_ = json.NewEncoder(w).Encode(map[string]string{"version": "local-test"})
-		case "/api/tags":
-			_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{
-				map[string]any{"name": "mistral", "model": "mistral", "size": 1024},
-			}})
-		case "/api/ps":
-			_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{}})
-		default:
-			http.NotFound(w, r)
-		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{}})
 	}))
 	defer server.Close()
 
@@ -721,66 +710,52 @@ func TestExternalBackendCanBeUsedLocallyWithoutLifecycleOwnership(t *testing.T) 
 	setTestRuntimeManagement(t, s, "ollama-test", "external")
 
 	if s.IsManagedBackend("ollama-test") {
-		t.Fatal("package-managed local backend was incorrectly reported as Romy-managed")
+		t.Fatal("external backend was reported as Romy-managed")
 	}
-	probe, err := s.ProbeBackend(context.Background(), "ollama-test")
-	if err != nil {
-		t.Fatal(err)
+	if _, err := s.ProbeBackend(context.Background(), "ollama-test"); err == nil || !strings.Contains(err.Error(), "external") {
+		t.Fatalf("expected external probe to be refused, got %v", err)
 	}
-	if !probe.Reachable || probe.Version != "local-test" || probe.Installed != 1 {
-		t.Fatalf("expected read-only local probe and inventory, got %#v", probe)
+	if _, err := s.ListModels(context.Background(), "ollama-test"); err == nil || !strings.Contains(err.Error(), "external") {
+		t.Fatalf("expected external inventory request to be refused, got %v", err)
 	}
-	models, err := s.ListModels(context.Background(), "ollama-test")
-	if err != nil || len(models) != 1 || models[0].Name != "mistral" {
-		t.Fatalf("expected locally installed model inventory, models=%#v err=%v", models, err)
-	}
-	if _, err := s.InstallModel("ollama-test", "new-model", true); err == nil || !strings.Contains(err.Error(), "external") {
-		t.Fatalf("expected install through non-owned provider to remain unavailable, got %v", err)
+	if _, err := s.InstallModel("ollama-test", "mistral", true); err == nil || !strings.Contains(err.Error(), "external") {
+		t.Fatalf("expected model installation through external service to be refused, got %v", err)
 	}
 	if err := s.DeleteModel("ollama-test", "mistral", true); err == nil || !strings.Contains(err.Error(), "external") {
-		t.Fatalf("expected deletion through non-owned provider to remain unavailable, got %v", err)
+		t.Fatalf("expected model deletion through external service to be refused, got %v", err)
 	}
-	if err := s.Assign("conversation.respond", "ollama-test", "mistral"); err != nil {
-		t.Fatalf("a local, inventoried model should be assignable without process ownership: %v", err)
+	if err := s.Assign("conversation.respond", "ollama-test", "mistral"); err == nil || !strings.Contains(err.Error(), "external") {
+		t.Fatalf("expected external backend assignment to be refused, got %v", err)
 	}
 
 	catalogue := s.ModelCatalogue(context.Background())
-	if len(catalogue.Entries) != 1 || catalogue.Entries[0].Name != "mistral" {
-		t.Fatalf("local package-managed model did not appear in Romy's catalogue: %#v", catalogue.Entries)
+	if len(catalogue.Entries) != 0 {
+		t.Fatalf("external models appeared in Romy's catalogue: %#v", catalogue.Entries)
 	}
 	endpoints, _, err := s.routingCandidates(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
-	for _, endpoint := range endpoints {
-		if endpoint.BackendID == "ollama-test" && endpoint.Reachable {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("local package-managed backend did not enter local routing candidates: %#v", endpoints)
+	if len(endpoints) != 0 {
+		t.Fatalf("external service entered Romy's routing candidates: %#v", endpoints)
 	}
 
-	// Ownership discovery remains conservative: API use does not grant Romy
-	// authority to inspect the service process or claim its model-store path.
 	discovery := s.DiscoverModelStores(context.Background())
 	if len(discovery.Backends) != 1 {
-		t.Fatalf("expected one external ownership record, got %#v", discovery.Backends)
+		t.Fatalf("expected one acknowledged external registration, got %#v", discovery.Backends)
 	}
 	info := discovery.Backends[0]
 	if info.Management != "external" || info.Path != "" || info.Identity != nil ||
 		info.ProcessInspection != "" || info.ProviderLockStatus != "" {
-		t.Fatalf("local API access incorrectly granted store/process ownership: %#v", info)
+		t.Fatalf("external service was inspected or assigned a managed store: %#v", info)
 	}
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(requests) == 0 {
-		t.Fatal("expected Core to use the locally configured provider API")
+	if requests != 0 {
+		t.Fatalf("Romy made %d requests to the external service", requests)
 	}
 }
-
 
 
 type recordingConnectorAdapter struct {
@@ -800,7 +775,7 @@ func (a *recordingConnectorAdapter) Execute(_ context.Context, _ connectors.Inst
 	return json.RawMessage(`{"text":"test response"}`), nil
 }
 
-func TestCoreConnectorDispatchRequiresEnabledLocalInstanceNotManagedOwnership(t *testing.T) {
+func TestCoreConnectorDispatchRequiresEnabledManagedInstance(t *testing.T) {
 	s := newTestService(t, "http://127.0.0.1:11434")
 	adapter := &recordingConnectorAdapter{}
 	execution, err := connectors.NewExecutionRegistry(connectors.BuiltinRegistry(), adapter)
@@ -818,12 +793,11 @@ func TestCoreConnectorDispatchRequiresEnabledLocalInstanceNotManagedOwnership(t 
 	}
 
 	setTestRuntimeManagement(t, s, "ollama-test", "external")
-	output, err = s.ExecuteConnectorOperation(context.Background(), "ollama-test", "inference.generate", nil)
-	if err != nil {
-		t.Fatalf("local connector use should not require Romy process ownership: %v", err)
+	if _, err := s.ExecuteConnectorOperation(context.Background(), "ollama-test", "inference.generate", nil); err == nil || !strings.Contains(err.Error(), "external") {
+		t.Fatalf("expected external connector execution to be refused, got %v", err)
 	}
-	if string(output) != `{"text":"test response"}` || adapter.calls != 2 {
-		t.Fatalf("unexpected local external connector result=%s calls=%d", output, adapter.calls)
+	if adapter.calls != 1 {
+		t.Fatalf("external connector reached adapter: calls=%d", adapter.calls)
 	}
 
 	if err := s.Config.Update(func(c *config.Config) error {
