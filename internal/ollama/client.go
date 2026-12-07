@@ -307,3 +307,16 @@ func ValidateModelName(name string) error {
 	}
 	return nil
 }
+
+
+// NormalizeModelName returns Ollama's canonical model identifier. Ollama treats
+// an omitted tag as the default "latest" tag; making that implicit tag explicit
+// keeps pull requests, inventories, assignments and deletion checks consistent.
+func NormalizeModelName(name string) string {
+	name = strings.TrimSpace(name)
+	lastSlash := strings.LastIndex(name, "/")
+	if strings.LastIndex(name, ":") <= lastSlash {
+		return name + ":latest"
+	}
+	return name
+}
