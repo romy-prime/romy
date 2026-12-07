@@ -84,10 +84,13 @@ func TestLlamaCPPGenerateTranslatesCommonRequestAndResponse(t *testing.T) {
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/completions" {
-			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
 		}
 		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
-			t.Fatal(err)
+			t.Errorf("decode native request: %v", err)
+			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []any{map[string]any{"text": "hello from llama.cpp", "finish_reason": "stop"}},
