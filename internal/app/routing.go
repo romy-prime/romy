@@ -96,9 +96,9 @@ func (s *Service) PlanTask(ctx context.Context, task string) (routing.Plan, erro
 	}
 
 	// Tiny local models can emit valid JSON while confusing neighboring text
-	// capabilities, adding a paraphrase where a real clarification question is
-	// required, or repeating an atomic step once for every endpoint. Core
-	// normalizes those high-signal cases before validating the plan.
+	// capabilities, adding speculative steps, or turning a generic request for
+	// routing advice into a clarification. Core grounds steps and questions in
+	// explicit task wording before validating the plan.
 	correctedCapability := applyExplicitCapabilityGuard(task, &proposal)
 	normalizedExplicitPlan := normalizeExplicitProposal(task, endpoints, &proposal)
 
@@ -113,7 +113,7 @@ func (s *Service) PlanTask(ctx context.Context, task string) (routing.Plan, erro
 		plan.Warnings = append(plan.Warnings, "Core corrected a mismatched dispatcher capability using explicit task wording")
 	}
 	if normalizedExplicitPlan {
-		plan.Warnings = append(plan.Warnings, "Core normalized the explicit task plan: removed a non-question clarification and/or selected one resource-ranked endpoint for a repeated atomic capability")
+		plan.Warnings = append(plan.Warnings, "Core normalized the explicit task plan by removing unrequested capabilities or non-actionable clarifications and selecting one resource-ranked endpoint per repeated atomic capability")
 	}
 	if capabilityID := explicitCapabilityForTask(task); capabilityID != "" && len(plan.Steps) > 0 && plan.Steps[0].CapabilityID == capabilityID {
 		// The explicit phrase-to-capability match is deterministic evidence.
