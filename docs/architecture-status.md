@@ -4,6 +4,11 @@
 
 Romy is a reproducible, hardware-adaptive creative AI and production suite for a wide range of suitable systems. It orchestrates existing applications and runtimes rather than replacing Unreal Engine, Godot, ComfyUI, Ollama, Blender or FFmpeg.
 
+
+## Project-wide design authority
+
+All work in this repository follows [the project governance rules](project-governance.md). The documented and explicitly agreed design is authoritative. Missing information must be requested rather than guessed, and any proposed change to the design or direction must be discussed and explicitly agreed with the owner before implementation. These rules apply across all Romy subsystems, not only connector work.
+
 ## Current foundation
 
 - Go application service and versioned HTTP API, with API-only `romyctl` client.
