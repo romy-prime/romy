@@ -112,9 +112,19 @@
           "protocol": "http-json",
           "method": "POST",
           "path": "/api/chat",
-          "streaming": true
+          "streaming": true,
+          "request_transform": "romy-chat-to-ollama-chat",
+          "response_transform": "ollama-chat-to-romy-chat"
         }
-      ]
+      ],
+      "request_schema": {
+        "id": "romy.inference.chat.request",
+        "version": "1"
+      },
+      "response_schema": {
+        "id": "romy.inference.chat.response",
+        "version": "1"
+      }
     },
     {
       "id": "inference.embed",

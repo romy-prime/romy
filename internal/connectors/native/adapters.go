@@ -26,7 +26,7 @@ type Ollama struct {
 func (Ollama) TypeID() string { return "ollama" }
 
 func (a Ollama) Execute(ctx context.Context, instance connectors.Instance, operation connectors.Operation, input json.RawMessage) (json.RawMessage, error) {
-	if operation.ID != connectors.GenerateOperationID {
+	if operation.ID != connectors.GenerateOperationID && operation.ID != connectors.ChatOperationID {
 		return nil, fmt.Errorf("Ollama adapter does not implement operation %q", operation.ID)
 	}
 	if len(operation.Bindings) != 1 {
@@ -86,7 +86,7 @@ type LlamaCPP struct {
 func (LlamaCPP) TypeID() string { return "llama.cpp" }
 
 func (a LlamaCPP) Execute(ctx context.Context, instance connectors.Instance, operation connectors.Operation, input json.RawMessage) (json.RawMessage, error) {
-	if operation.ID != connectors.GenerateOperationID {
+	if operation.ID != connectors.GenerateOperationID && operation.ID != connectors.ChatOperationID {
 		return nil, fmt.Errorf("llama.cpp adapter does not implement operation %q", operation.ID)
 	}
 	if len(operation.Bindings) != 1 {

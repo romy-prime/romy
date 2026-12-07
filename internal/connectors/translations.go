@@ -10,10 +10,14 @@ import (
 type payloadTransform func(json.RawMessage) (json.RawMessage, error)
 
 const (
-	transformRomyToOllamaGenerate      = "romy-generation-to-ollama-generate"
-	transformOllamaToRomyGenerate      = "ollama-generate-to-romy-generation"
-	transformRomyToOpenAICompletion    = "romy-generation-to-openai-completion"
+	transformRomyToOllamaGenerate       = "romy-generation-to-ollama-generate"
+	transformOllamaToRomyGenerate       = "ollama-generate-to-romy-generation"
+	transformRomyToOpenAICompletion     = "romy-generation-to-openai-completion"
 	transformOpenAIToRomyCompletion    = "openai-completion-to-romy-generation"
+	transformRomyToOllamaChat          = "romy-chat-to-ollama-chat"
+	transformOllamaToRomyChat          = "ollama-chat-to-romy-chat"
+	transformRomyToOpenAIChat          = "romy-chat-to-openai-chat-completion"
+	transformOpenAIToRomyChat          = "openai-chat-completion-to-romy-chat"
 	transformServedModelsToResourcesID = "served-model-list-to-romy-resources"
 )
 
@@ -63,6 +67,8 @@ func builtinRequestTransforms() map[string]payloadTransform {
 	return map[string]payloadTransform{
 		transformRomyToOllamaGenerate:   transformGenerateToOllama,
 		transformRomyToOpenAICompletion: transformGenerateToOpenAI,
+		transformRomyToOllamaChat:       transformChatToOllama,
+		transformRomyToOpenAIChat:       transformChatToOpenAI,
 	}
 }
 
@@ -70,6 +76,8 @@ func builtinResponseTransforms() map[string]payloadTransform {
 	return map[string]payloadTransform{
 		transformOllamaToRomyGenerate:      transformOllamaToGenerate,
 		transformOpenAIToRomyCompletion:    transformOpenAIToGenerate,
+		transformOllamaToRomyChat:          transformOllamaToChat,
+		transformOpenAIToRomyChat:          transformOpenAIToChat,
 		transformServedModelsToResourcesID: transformServedModelsToResources,
 	}
 }
@@ -125,6 +133,71 @@ func transformGenerateToOpenAI(payload json.RawMessage) (json.RawMessage, error)
 	native := map[string]any{
 		"model":  common.Model,
 		"prompt": common.Prompt,
+		"stream": false,
+	}
+	if common.Temperature != nil {
+		native["temperature"] = *common.Temperature
+	}
+	if common.TopP != nil {
+		native["top_p"] = *common.TopP
+	}
+	if common.MaxTokens != nil {
+		native["max_tokens"] = *common.MaxTokens
+	}
+	if len(common.Stop) > 0 {
+		native["stop"] = common.Stop
+	}
+	return json.Marshal(native)
+}
+
+func decodeChatRequest(payload json.RawMessage) (ChatRequest, error) {
+	var request ChatRequest
+	if err := json.Unmarshal(payload, &request); err != nil {
+		return ChatRequest{}, fmt.Errorf("decode Romy chat request: %w", err)
+	}
+	if err := request.Validate(); err != nil {
+		return ChatRequest{}, err
+	}
+	return request, nil
+}
+
+func transformChatToOllama(payload json.RawMessage) (json.RawMessage, error) {
+	common, err := decodeChatRequest(payload)
+	if err != nil {
+		return nil, err
+	}
+	native := map[string]any{
+		"model": common.Model,
+		"messages": common.Messages,
+		"stream": false,
+	}
+	options := make(map[string]any)
+	if common.Temperature != nil {
+		options["temperature"] = *common.Temperature
+	}
+	if common.TopP != nil {
+		options["top_p"] = *common.TopP
+	}
+	if common.MaxTokens != nil {
+		options["num_predict"] = *common.MaxTokens
+	}
+	if len(common.Stop) > 0 {
+		options["stop"] = common.Stop
+	}
+	if len(options) > 0 {
+		native["options"] = options
+	}
+	return json.Marshal(native)
+}
+
+func transformChatToOpenAI(payload json.RawMessage) (json.RawMessage, error) {
+	common, err := decodeChatRequest(payload)
+	if err != nil {
+		return nil, err
+	}
+	native := map[string]any{
+		"model": common.Model,
+		"messages": common.Messages,
 		"stream": false,
 	}
 	if common.Temperature != nil {
@@ -216,6 +289,81 @@ func transformOpenAIToGenerate(payload json.RawMessage) (json.RawMessage, error)
 		Done:         true,
 		FinishReason: choice.FinishReason,
 		Usage:        usage,
+	})
+}
+
+func transformOllamaToChat(payload json.RawMessage) (json.RawMessage, error) {
+	var native struct {
+		Message struct {
+			Role string `json:"role"`
+			Content string `json:"content"`
+		} `json:"message"`
+		Done bool `json:"done"`
+		DoneReason string `json:"done_reason"`
+		PromptEvalCount int64 `json:"prompt_eval_count"`
+		EvalCount int64 `json:"eval_count"`
+	}
+	if err := json.Unmarshal(payload, &native); err != nil {
+		return nil, fmt.Errorf("decode Ollama chat response: %w", err)
+	}
+	if native.Message.Role == "" {
+		return nil, errors.New("Ollama chat response has no assistant message")
+	}
+	reason := native.DoneReason
+	if reason == "" && native.Done {
+		reason = "stop"
+	}
+	var usage *GenerateUsage
+	if native.PromptEvalCount > 0 || native.EvalCount > 0 {
+		usage = &GenerateUsage{
+			PromptTokens: native.PromptEvalCount,
+			CompletionTokens: native.EvalCount,
+			TotalTokens: native.PromptEvalCount + native.EvalCount,
+		}
+	}
+	return json.Marshal(ChatResponse{
+		Message: ChatMessage{Role:native.Message.Role,Content:native.Message.Content},
+		Done:native.Done,FinishReason:reason,Usage:usage,
+	})
+}
+
+func transformOpenAIToChat(payload json.RawMessage) (json.RawMessage, error) {
+	var native struct {
+		Choices []struct {
+			Message struct {
+				Role string `json:"role"`
+				Content string `json:"content"`
+			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+		Usage struct {
+			PromptTokens int64 `json:"prompt_tokens"`
+			CompletionTokens int64 `json:"completion_tokens"`
+			TotalTokens int64 `json:"total_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(payload, &native); err != nil {
+		return nil, fmt.Errorf("decode OpenAI chat completion response: %w", err)
+	}
+	if len(native.Choices) == 0 {
+		return nil, errors.New("OpenAI chat completion response contains no choices")
+	}
+	choice := native.Choices[0]
+	var usage *GenerateUsage
+	if native.Usage.PromptTokens > 0 || native.Usage.CompletionTokens > 0 || native.Usage.TotalTokens > 0 {
+		total := native.Usage.TotalTokens
+		if total == 0 {
+			total = native.Usage.PromptTokens + native.Usage.CompletionTokens
+		}
+		usage = &GenerateUsage{
+			PromptTokens:native.Usage.PromptTokens,
+			CompletionTokens:native.Usage.CompletionTokens,
+			TotalTokens:total,
+		}
+	}
+	return json.Marshal(ChatResponse{
+		Message:ChatMessage{Role:choice.Message.Role,Content:choice.Message.Content},
+		Done:true,FinishReason:choice.FinishReason,Usage:usage,
 	})
 }
 
