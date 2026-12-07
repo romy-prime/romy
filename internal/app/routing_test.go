@@ -294,8 +294,11 @@ func TestPlanTaskGroundsConfidenceWhenTinyModelChoosesExplicitCapabilityCorrectl
 }
 
 func TestExplicitCapabilityResolverDoesNotTreatImageIntentAsProofreading(t *testing.T) {
-	if got := explicitCapabilityForTask("Classify whether this prompt expresses image-generation intent"); got != "" {
-		t.Fatalf("image intent task should not be rewritten as %q", got)
+	if got := explicitCapabilityForTask("Classify whether this prompt expresses image-generation intent"); got != "image.intent.classify" {
+		t.Fatalf("expected image.intent.classify rather than a proofreading rewrite, got %q", got)
+	}
+	if got := explicitCapabilitiesForTask("Proofread this description and classify whether the prompt expresses image-generation intent"); len(got) != 2 || got[0] != "text.proofread" || got[1] != "image.intent.classify" {
+		t.Fatalf("both explicitly requested capabilities should be grounded in task wording, got %#v", got)
 	}
 	if got := explicitCapabilityForTask("Extract the key facts from this PDF"); got != "research.extract" {
 		t.Fatalf("expected research.extract, got %q", got)
