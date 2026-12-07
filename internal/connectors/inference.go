@@ -23,6 +23,23 @@ type GenerateRequest struct {
 	Stop        []string `json:"stop,omitempty"`
 }
 
+// ChatMessage is one text-only message in a common chat conversation.
+// Tool messages and multimodal content require separate typed contracts.
+type ChatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// ChatRequest is the versioned, non-streaming common chat request.
+type ChatRequest struct {
+	Model       string        `json:"model"`
+	Messages    []ChatMessage `json:"messages"`
+	Temperature *float64      `json:"temperature,omitempty"`
+	TopP        *float64      `json:"top_p,omitempty"`
+	MaxTokens   *int          `json:"max_tokens,omitempty"`
+	Stop        []string      `json:"stop,omitempty"`
+}
+
 // GenerateUsage contains token counts when the native connector reports them.
 type GenerateUsage struct {
 	PromptTokens     int64 `json:"prompt_tokens,omitempty"`
@@ -38,11 +55,23 @@ type GenerateResponse struct {
 	Usage        *GenerateUsage `json:"usage,omitempty"`
 }
 
+// ChatResponse is the normalized non-streaming assistant message.
+type ChatResponse struct {
+	Message      ChatMessage    `json:"message"`
+	Done         bool           `json:"done"`
+	FinishReason string         `json:"finish_reason,omitempty"`
+	Usage        *GenerateUsage `json:"usage,omitempty"`
+}
+
 const (
-	GenerateOperationID      = "inference.generate"
-	GenerateSchemaVersion    = "1"
-	GenerateRequestSchemaID  = "romy.inference.generate.request"
-	GenerateResponseSchemaID = "romy.inference.generate.response"
+	GenerateOperationID       = "inference.generate"
+	GenerateSchemaVersion     = "1"
+	GenerateRequestSchemaID   = "romy.inference.generate.request"
+	GenerateResponseSchemaID  = "romy.inference.generate.response"
+	ChatOperationID           = "inference.chat"
+	ChatSchemaVersion         = "1"
+	ChatRequestSchemaID       = "romy.inference.chat.request"
+	ChatResponseSchemaID      = "romy.inference.chat.response"
 )
 
 type operationSchemaContract struct {
@@ -54,6 +83,10 @@ var operationSchemaContracts = map[string]operationSchemaContract{
 	GenerateOperationID: {
 		Request:  SchemaReference{ID: GenerateRequestSchemaID, Version: GenerateSchemaVersion},
 		Response: SchemaReference{ID: GenerateResponseSchemaID, Version: GenerateSchemaVersion},
+	},
+	ChatOperationID: {
+		Request:  SchemaReference{ID: ChatRequestSchemaID, Version: ChatSchemaVersion},
+		Response: SchemaReference{ID: ChatResponseSchemaID, Version: ChatSchemaVersion},
 	},
 }
 
@@ -72,17 +105,31 @@ func validateOperationSchemaContract(operationID string, request, response Schem
 }
 
 func validateRequestSchemaReference(reference SchemaReference) error {
-	if reference.ID != GenerateRequestSchemaID || reference.Version != GenerateSchemaVersion {
-		return fmt.Errorf("unknown request schema %q version %q", reference.ID, reference.Version)
+	switch reference.ID {
+	case GenerateRequestSchemaID:
+		if reference.Version == GenerateSchemaVersion {
+			return nil
+		}
+	case ChatRequestSchemaID:
+		if reference.Version == ChatSchemaVersion {
+			return nil
+		}
 	}
-	return nil
+	return fmt.Errorf("unknown request schema %q version %q", reference.ID, reference.Version)
 }
 
 func validateResponseSchemaReference(reference SchemaReference) error {
-	if reference.ID != GenerateResponseSchemaID || reference.Version != GenerateSchemaVersion {
-		return fmt.Errorf("unknown response schema %q version %q", reference.ID, reference.Version)
+	switch reference.ID {
+	case GenerateResponseSchemaID:
+		if reference.Version == GenerateSchemaVersion {
+			return nil
+		}
+	case ChatResponseSchemaID:
+		if reference.Version == ChatSchemaVersion {
+			return nil
+		}
 	}
-	return nil
+	return fmt.Errorf("unknown response schema %q version %q", reference.ID, reference.Version)
 }
 
 func validateRequestPayload(reference SchemaReference, payload json.RawMessage) error {
@@ -90,10 +137,18 @@ func validateRequestPayload(reference SchemaReference, payload json.RawMessage) 
 		return err
 	}
 
-	var request GenerateRequest
+	var target any
+	switch reference.ID {
+	case GenerateRequestSchemaID:
+		target = &GenerateRequest{}
+	case ChatRequestSchemaID:
+		target = &ChatRequest{}
+	default:
+		return fmt.Errorf("unknown request schema %q", reference.ID)
+	}
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
+	if err := decoder.Decode(target); err != nil {
 		return fmt.Errorf("decode %s v%s: %w", reference.ID, reference.Version, err)
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
@@ -102,10 +157,14 @@ func validateRequestPayload(reference SchemaReference, payload json.RawMessage) 
 		}
 		return fmt.Errorf("decode trailing request data: %w", err)
 	}
-	if err := request.Validate(); err != nil {
-		return err
+	switch request := target.(type) {
+	case *GenerateRequest:
+		return request.Validate()
+	case *ChatRequest:
+		return request.Validate()
+	default:
+		return fmt.Errorf("request schema %q has no validator", reference.ID)
 	}
-	return nil
 }
 
 func validateResponsePayload(reference SchemaReference, payload json.RawMessage) error {
@@ -118,31 +177,54 @@ func validateResponsePayload(reference SchemaReference, payload json.RawMessage)
 		return fmt.Errorf("decode %s v%s: %w", reference.ID, reference.Version, err)
 	}
 	if fields == nil {
-		return errors.New("generation response must be a JSON object")
+		return fmt.Errorf("%s response must be a JSON object", reference.ID)
 	}
 
-	for _, required := range []string{"text", "done"} {
-		value, ok := fields[required]
+	required := []string{"text", "done"}
+	if reference.ID == ChatResponseSchemaID {
+		required = []string{"message", "done"}
+	}
+	for _, field := range required {
+		value, ok := fields[field]
 		if !ok || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-			return fmt.Errorf("generation response is missing required field %q", required)
+			return fmt.Errorf("%s response is missing required field %q", reference.ID, field)
 		}
 	}
 
-	var response GenerateResponse
-	if err := json.Unmarshal(payload, &response); err != nil {
-		return fmt.Errorf("decode normalized generation response: %w", err)
+	switch reference.ID {
+	case GenerateResponseSchemaID:
+		var response GenerateResponse
+		if err := json.Unmarshal(payload, &response); err != nil {
+			return fmt.Errorf("decode normalized generation response: %w", err)
+		}
+		return validateUsage(response.Usage)
+	case ChatResponseSchemaID:
+		var response ChatResponse
+		if err := json.Unmarshal(payload, &response); err != nil {
+			return fmt.Errorf("decode normalized chat response: %w", err)
+		}
+		if response.Message.Role != "assistant" {
+			return errors.New("chat response message role must be assistant")
+		}
+		if strings.TrimSpace(response.Message.Content) == "" {
+			return errors.New("chat response message content is required")
+		}
+		return validateUsage(response.Usage)
+	default:
+		return fmt.Errorf("response schema %q has no validator", reference.ID)
 	}
-	if response.Usage != nil &&
-		(response.Usage.PromptTokens < 0 ||
-			response.Usage.CompletionTokens < 0 ||
-			response.Usage.TotalTokens < 0) {
-		return errors.New("generation response token usage cannot be negative")
+}
+
+func validateUsage(usage *GenerateUsage) error {
+	if usage != nil &&
+		(usage.PromptTokens < 0 ||
+			usage.CompletionTokens < 0 ||
+			usage.TotalTokens < 0) {
+		return errors.New("response token usage cannot be negative")
 	}
 	return nil
 }
 
-// Validate checks only common contract invariants. Connector-specific limits
-// remain the native API's responsibility and are returned as adapter errors.
 func (r GenerateRequest) Validate() error {
 	if strings.TrimSpace(r.Model) == "" {
 		return errors.New("model is required")
@@ -150,17 +232,43 @@ func (r GenerateRequest) Validate() error {
 	if strings.TrimSpace(r.Prompt) == "" {
 		return errors.New("prompt is required")
 	}
-	if r.Temperature != nil && (math.IsNaN(*r.Temperature) || math.IsInf(*r.Temperature, 0) || *r.Temperature < 0) {
+	return validateSamplingOptions(r.Temperature, r.TopP, r.MaxTokens, r.Stop)
+}
+
+// Validate checks the shared text-only chat subset. Tool calls, image/audio
+// content and streaming are deliberately outside this contract version.
+func (r ChatRequest) Validate() error {
+	if strings.TrimSpace(r.Model) == "" {
+		return errors.New("model is required")
+	}
+	if len(r.Messages) == 0 {
+		return errors.New("at least one chat message is required")
+	}
+	for index, message := range r.Messages {
+		switch message.Role {
+		case "system", "user", "assistant":
+		default:
+			return fmt.Errorf("chat message %d has unsupported role %q", index, message.Role)
+		}
+		if strings.TrimSpace(message.Content) == "" {
+			return fmt.Errorf("chat message %d content is required", index)
+		}
+	}
+	return validateSamplingOptions(r.Temperature, r.TopP, r.MaxTokens, r.Stop)
+}
+
+func validateSamplingOptions(temperature, topP *float64, maxTokens *int, stop []string) error {
+	if temperature != nil && (math.IsNaN(*temperature) || math.IsInf(*temperature, 0) || *temperature < 0) {
 		return errors.New("temperature must be a finite non-negative number")
 	}
-	if r.TopP != nil && (math.IsNaN(*r.TopP) || math.IsInf(*r.TopP, 0) || *r.TopP < 0 || *r.TopP > 1) {
+	if topP != nil && (math.IsNaN(*topP) || math.IsInf(*topP, 0) || *topP < 0 || *topP > 1) {
 		return errors.New("top_p must be between 0 and 1")
 	}
-	if r.MaxTokens != nil && *r.MaxTokens <= 0 {
+	if maxTokens != nil && *maxTokens <= 0 {
 		return errors.New("max_tokens must be greater than zero")
 	}
-	for _, stop := range r.Stop {
-		if strings.TrimSpace(stop) == "" {
+	for _, sequence := range stop {
+		if strings.TrimSpace(sequence) == "" {
 			return errors.New("stop sequences cannot be empty")
 		}
 	}
