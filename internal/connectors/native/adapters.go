@@ -162,10 +162,46 @@ func (a LlamaCPP) Execute(ctx context.Context, instance connectors.Instance, ope
 	})
 }
 
+// ListModelResources reads the model or models served by this llama.cpp
+// endpoint. Standard llama-server /v1/models reports the served model, not a
+// filesystem-wide inventory; metadata may be absent while the model loads.
+func (a LlamaCPP) ListModelResources(ctx context.Context, instance connectors.Instance) ([]connectors.ModelResource, error) {
+	var response struct {
+		Object string `json:"object"`
+		Data   []struct {
+			ID   string `json:"id"`
+			Meta *struct {
+				Size   int64 `json:"size"`
+				NParams int64 `json:"n_params"`
+			} `json:"meta"`
+		} `json:"data"`
+	}
+	if err := getJSON(ctx, a.client(), instance.BaseURL, "/v1/models", &response); err != nil {
+		return nil, fmt.Errorf("llama.cpp model inventory: %w", err)
+	}
+	if response.Data == nil {
+		return nil, errors.New("llama.cpp model inventory response has no data array")
+	}
+	resources := make([]connectors.ModelResource, 0, len(response.Data))
+	for _, model := range response.Data {
+		id := strings.TrimSpace(model.ID)
+		if id == "" {
+			continue
+		}
+		resource := connectors.ModelResource{ID: id, Name: id}
+		if model.Meta != nil {
+			resource.SizeBytes = model.Meta.Size
+			resource.ParameterCount = model.Meta.NParams
+		}
+		resources = append(resources, resource)
+	}
+	return resources, nil
+}
+
 func (a LlamaCPP) client() *http.Client { return clientOrDefault(a.HTTPClient) }
 
-// Builtins returns the first executable adapters. Their operation surface is
-// intentionally limited to the typed non-streaming inference.generate contract.
+// Builtins returns the first executable adapters. The initial operation set
+// includes typed text generation and llama.cpp's read-only served-model inventory.
 func Builtins() []connectors.Adapter {
 	return []connectors.Adapter{Ollama{}, LlamaCPP{}}
 }
@@ -175,6 +211,32 @@ func clientOrDefault(client *http.Client) *http.Client {
 		return client
 	}
 	return &http.Client{Timeout: 2 * time.Minute}
+}
+
+func getJSON(ctx context.Context, client *http.Client, baseURL, endpoint string, output any) error {
+	target, err := endpointURL(baseURL, endpoint)
+	if err != nil {
+		return err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return fmt.Errorf("create native request: %w", err)
+	}
+	request.Header.Set("Accept", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("send native request: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		message, _ := io.ReadAll(io.LimitReader(response.Body, maxErrorBytes))
+		return fmt.Errorf("native API returned HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(message)))
+	}
+	decoder := json.NewDecoder(io.LimitReader(response.Body, maxResponseBytes))
+	if err := decoder.Decode(output); err != nil {
+		return fmt.Errorf("decode native response: %w", err)
+	}
+	return nil
 }
 
 func postJSON(ctx context.Context, client *http.Client, baseURL, endpoint string, input any, output any) error {
