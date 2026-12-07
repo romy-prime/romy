@@ -314,3 +314,33 @@ permission model. Preserve operation-specific safeguards and external
 lifecycle boundaries.
 
 No implementation, build, or test result is implied by this handoff note.
+
+
+## Protected build-layer record — 2026-12-07
+
+This connector phase is the active isolated integration layer under the
+project-wide protected-source-tree rule in
+[`docs/project-governance.md`](project-governance.md).
+
+- **Phase:** Connector API Foundation
+- **Repository:** `romy-prime/romy`
+- **Working branch:** `feature/connector-api-foundation`
+- **Recorded starting base:** `feature/romy-manager-qt6-foundation` at
+  `43e111f66bc0ef60c016187a3b27ac4877c02167`, as recorded in the earlier
+  connector checkpoint above.
+- **Current branch head after recording the isolation rule:**
+  `e4464e4749f57d6526b772f650a3385880d7370a`
+- **Protected-source status:** no changes to the base branch or default branch
+  were made by this documentation update.
+- **Local worktree isolation:** not verified from GitHub. Before the next local
+  build or source edit, verify that the active checkout is a separate worktree
+  or isolated clone and that its common Git directory/branch do not make the
+  protected source checkout a build target. Do not run build cleanup or
+  destructive commands until this is established.
+- **Validation:** this documentation change is committed; no build or test
+  result is implied.
+
+This branch is retained as the phase layer. Its accepted changes must be
+consolidated into a later integration layer only after the connector phase is
+complete and its validation is recorded. Do not delete this branch as part of
+consolidation.
