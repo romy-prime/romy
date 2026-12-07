@@ -668,7 +668,7 @@ func filterUsableExplicitSteps(steps []routing.Step, endpointByID map[string]rou
 	usable := make([]routing.Step, 0, len(steps))
 	for _, step := range steps {
 		endpoint, ok := endpointByID[step.BackendID]
-		if !ok || !endpoint.Reachable || endpoint.RuntimeState == "stopped" || endpoint.RuntimeState == "exited" || endpoint.RuntimeState == "error" {
+		if !ok || !endpoint.Reachable || endpoint.RuntimeState == "exited" || endpoint.RuntimeState == "error" {
 			continue
 		}
 		modelFound := false
