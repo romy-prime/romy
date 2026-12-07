@@ -378,7 +378,7 @@ paths:
       operationId: getUnifiedModelCatalogue
       responses:
         '200':
-          description: Inventory collected only from Romy-managed provider runtimes; external services are not queried. Exact artifacts are deduplicated by digest and format.
+          description: Inventory collected only from enabled Romy-managed backends. Model lifecycle providers supply their native inventory; connector-only adapters may supply a separate read-only inventory (for example, the served model from llama.cpp). External services are not queried. Exact artifacts are deduplicated by digest and format; digestless connector resources remain backend-scoped.
           content:
             application/json:
               schema:
