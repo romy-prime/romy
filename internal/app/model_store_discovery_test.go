@@ -145,7 +145,7 @@ func TestInspectOllamaProviderLockReportsUnpatchedProvider(t *testing.T) {
 	}
 }
 
-func TestExternalBackendDoesNotJoinManagedStoreBySingleStoreFallback(t *testing.T) {
+func TestExternalBackendDoesNotJoinManagedStoreByFallbackOrExplicitPath(t *testing.T) {
 	root := t.TempDir()
 	models := filepath.Join(root, "ollama", "models")
 	if err := ensureTestDir(models); err != nil {
@@ -160,7 +160,7 @@ func TestExternalBackendDoesNotJoinManagedStoreBySingleStoreFallback(t *testing.
 			{ID: "gpu", Provider: "ollama", BaseURL: "http://127.0.0.1:60991", Enabled: true},
 			{ID: "igpu", Provider: "ollama", BaseURL: "http://127.0.0.1:60992", Enabled: true},
 			{ID: "cpu", Provider: "ollama", BaseURL: "http://127.0.0.1:60993", Enabled: true},
-			{ID: "ollama-test-11437", Provider: "ollama", BaseURL: "http://127.0.0.1:60994", Enabled: true},
+			{ID: "ollama-test-11437", Provider: "ollama", BaseURL: "http://127.0.0.1:60994", StoragePath: models, Enabled: true},
 		}
 		c.ModelStorage.Stores = []config.ProviderModelStore{
 			{ID: "ollama-primary", Provider: "ollama", Path: models, Enabled: true, Managed: true},

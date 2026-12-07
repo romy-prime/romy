@@ -125,7 +125,7 @@ func resolveModelStoreSingle(cfg config.Config, backend config.Backend) (modelSt
 	}
 	if path == "" {
 		matches := enabledProviderStores(cfg, provider)
-		if len(matches) == 1 && hasManagedRuntime(cfg, backend.ID) {
+		if len(matches) == 1 {
 			path, err = canonicalModelStorePath(matches[0].Path)
 			if err != nil {
 				return modelStoreBinding{}, err
@@ -174,6 +174,8 @@ func enabledProviderStores(cfg config.Config, provider string) []*config.Provide
 	return matches
 }
 
+// backendStorePath resolves a path only from configuration owned by a
+// Romy-managed runtime. External registrations are never inspected or mapped.
 func backendStorePath(cfg config.Config, backend config.Backend) (string, string, error) {
 	provider := strings.ToLower(strings.TrimSpace(backend.Provider))
 	if !hasManagedRuntime(cfg, backend.ID) {
@@ -184,12 +186,7 @@ func backendStorePath(cfg config.Config, backend config.Backend) (string, string
 			continue
 		}
 		if provider == "ollama" {
-			if path, source, err := ollamaProcessStorePath(runtime.Environment); err == nil {
-				if source == "listener-process-environment" {
-					source = "managed-runtime-environment"
-				} else if source == "listener-process-home-default" {
-					source = "managed-runtime-home-default"
-				}
+			if path, source, err := ollamaRuntimeStorePath(runtime.Environment); err == nil {
 				return path, source, nil
 			} else if len(runtime.Environment) > 0 {
 				return "", "managed-runtime-environment", err
@@ -203,7 +200,7 @@ func backendStorePath(cfg config.Config, backend config.Backend) (string, string
 	return "", "unresolved", nil
 }
 
-func ollamaProcessStorePath(environment map[string]string) (string, string, error) {
+func ollamaRuntimeStorePath(environment map[string]string) (string, string, error) {
 	if raw := strings.TrimSpace(environment["OLLAMA_MODELS"]); raw != "" {
 		path, err := canonicalModelStorePath(raw)
 		return path, "managed-runtime-environment", err
