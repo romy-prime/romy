@@ -1,0 +1,138 @@
+package native
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"testing"
+
+	"romy/internal/connectors"
+)
+
+func TestOllamaGenerateTranslatesCommonRequestAndResponse(t *testing.T) {
+	temperature, topP, maxTokens := 0.25, 0.8, 128
+	var got struct {
+		Model  string `json:"model"`
+		Prompt string `json:"prompt"`
+		Stream bool   `json:"stream"`
+		Options struct {
+			Temperature float64  `json:"temperature"`
+			TopP        float64  `json:"top_p"`
+			NumPredict  int      `json:"num_predict"`
+			Stop        []string `json:"stop"`
+		} `json:"options"`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/generate" {
+			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"response": "hello from Ollama", "done": true, "done_reason": "stop",
+			"prompt_eval_count": 11, "eval_count": 7,
+		})
+	}))
+	defer server.Close()
+
+	input, err := json.Marshal(connectors.GenerateRequest{
+		Model: "qwen2.5:0.5b", Prompt: "say hello",
+		Temperature: &temperature, TopP: &topP, MaxTokens: &maxTokens,
+		Stop: []string{"END"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := (Ollama{}).Execute(context.Background(),
+		connectors.Instance{ID: "ollama-test", TypeID: "ollama", BaseURL: server.URL},
+		connectors.Operation{ID: "inference.generate"}, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response connectors.GenerateResponse
+	if err := json.Unmarshal(output, &response); err != nil {
+		t.Fatal(err)
+	}
+	if got.Model != "qwen2.5:0.5b" || got.Prompt != "say hello" || got.Stream {
+		t.Fatalf("unexpected Ollama request core fields: %#v", got)
+	}
+	if got.Options.Temperature != temperature || got.Options.TopP != topP || got.Options.NumPredict != maxTokens || !reflect.DeepEqual(got.Options.Stop, []string{"END"}) {
+		t.Fatalf("unexpected Ollama options: %#v", got.Options)
+	}
+	if response.Text != "hello from Ollama" || !response.Done || response.FinishReason != "stop" ||
+		response.Usage.PromptTokens != 11 || response.Usage.CompletionTokens != 7 || response.Usage.TotalTokens != 18 {
+		t.Fatalf("unexpected normalized Ollama response: %#v", response)
+	}
+}
+
+func TestLlamaCPPGenerateTranslatesCommonRequestAndResponse(t *testing.T) {
+	temperature, topP, maxTokens := 0.4, 0.9, 64
+	var got struct {
+		Model       string   `json:"model"`
+		Prompt      string   `json:"prompt"`
+		Stream      bool     `json:"stream"`
+		Temperature float64  `json:"temperature"`
+		TopP        float64  `json:"top_p"`
+		MaxTokens   int      `json:"max_tokens"`
+		Stop        []string `json:"stop"`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/completions" {
+			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"text": "hello from llama.cpp", "finish_reason": "stop"}},
+			"usage": map[string]any{"prompt_tokens": 13, "completion_tokens": 9, "total_tokens": 22},
+		})
+	}))
+	defer server.Close()
+
+	input, err := json.Marshal(connectors.GenerateRequest{
+		Model: "served-model", Prompt: "say hello",
+		Temperature: &temperature, TopP: &topP, MaxTokens: &maxTokens,
+		Stop: []string{"END"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := (LlamaCPP{}).Execute(context.Background(),
+		connectors.Instance{ID: "llama-local", TypeID: "llama.cpp", BaseURL: server.URL},
+		connectors.Operation{ID: "inference.generate"}, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response connectors.GenerateResponse
+	if err := json.Unmarshal(output, &response); err != nil {
+		t.Fatal(err)
+	}
+	if got.Model != "served-model" || got.Prompt != "say hello" || got.Stream {
+		t.Fatalf("unexpected llama.cpp request core fields: %#v", got)
+	}
+	if got.Temperature != temperature || got.TopP != topP || got.MaxTokens != maxTokens || !reflect.DeepEqual(got.Stop, []string{"END"}) {
+		t.Fatalf("unexpected llama.cpp options: %#v", got)
+	}
+	if response.Text != "hello from llama.cpp" || !response.Done || response.FinishReason != "stop" ||
+		response.Usage.PromptTokens != 13 || response.Usage.CompletionTokens != 9 || response.Usage.TotalTokens != 22 {
+		t.Fatalf("unexpected normalized llama.cpp response: %#v", response)
+	}
+}
+
+func TestLlamaCPPRejectsCompletionWithoutChoices(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{}})
+	}))
+	defer server.Close()
+	input := json.RawMessage(`{"model":"served-model","prompt":"say hello"}`)
+	_, err := (LlamaCPP{}).Execute(context.Background(),
+		connectors.Instance{ID: "llama-local", TypeID: "llama.cpp", BaseURL: server.URL},
+		connectors.Operation{ID: "inference.generate"}, input)
+	if err == nil {
+		t.Fatal("expected an empty choices response to fail")
+	}
+}
