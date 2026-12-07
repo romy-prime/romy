@@ -176,8 +176,8 @@ func validateInstanceBaseURL(raw string) error {
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return errors.New("connector instance base URL must be an absolute HTTP or HTTPS URL")
 	}
-	if parsed.RawQuery != "" || parsed.Fragment != "" {
-		return errors.New("connector instance base URL cannot contain a query or fragment")
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return errors.New("connector instance base URL cannot contain credentials, a query or a fragment")
 	}
 	return nil
 }
