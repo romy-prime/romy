@@ -399,6 +399,20 @@ func (s *Service) providerAdapter(provider string) (providers.Adapter, bool) {
 	return s.Providers.Get(provider)
 }
 
+func normalizeProviderModelID(adapter providers.Adapter, modelID string) string {
+	if normalizer, ok := adapter.(providers.ModelIDNormalizer); ok {
+		return normalizer.NormalizeModelID(modelID)
+	}
+	return modelID
+}
+
+func providerModelIDsEqual(adapter providers.Adapter, left, right string) bool {
+	return strings.EqualFold(
+		normalizeProviderModelID(adapter, left),
+		normalizeProviderModelID(adapter, right),
+	)
+}
+
 func (s *Service) ProviderInfos() []providers.Info {
 	if s.Providers == nil {
 		registry, _ := providers.NewRegistry(providers.OllamaAdapter{})
@@ -474,6 +488,7 @@ func (s *Service) InstallModel(id, model string, approved bool) (jobs.Job, error
 	if err := adapter.ValidateModelID(model); err != nil {
 		return jobs.Job{}, err
 	}
+	model = normalizeProviderModelID(adapter, model)
 	binding, err := resolveModelStore(s.Config.Snapshot(), b)
 	if err != nil {
 		return jobs.Job{}, err
@@ -529,7 +544,7 @@ func verifyModelAbsentFromStore(ctx context.Context, adapter providers.Adapter, 
 			return fmt.Errorf("cannot verify shared model store %q through backend %q: %w", binding.ID, consumer.ID, err)
 		}
 		for _, installed := range models {
-			if strings.EqualFold(installed.Name, model) || strings.EqualFold(installed.Model, model) {
+			if providerModelIDsEqual(adapter, installed.Name, model) || providerModelIDsEqual(adapter, installed.Model, model) {
 				return fmt.Errorf("model %q is already installed in shared store %q (visible through backend %q)", model, binding.ID, consumer.ID)
 			}
 		}
@@ -646,7 +661,7 @@ func (s *Service) runModelPull(ctx context.Context, jobID string, b config.Backe
 		if verifyErr == nil {
 			found := false
 			for _, installed := range models {
-				if strings.EqualFold(installed.Name, model) || strings.EqualFold(installed.Model, model) {
+				if providerModelIDsEqual(adapter, installed.Name, model) || providerModelIDsEqual(adapter, installed.Model, model) {
 					found = true
 					break
 				}
@@ -727,6 +742,7 @@ func (s *Service) DeleteModelContext(ctx context.Context, id, model string, appr
 	if err := adapter.ValidateModelID(model); err != nil {
 		return err
 	}
+	model = normalizeProviderModelID(adapter, model)
 	binding, err := resolveModelStore(s.Config.Snapshot(), b)
 	if err != nil {
 		return err
@@ -737,7 +753,7 @@ func (s *Service) DeleteModelContext(ctx context.Context, id, model string, appr
 	if s.Jobs.HasActiveStoreModelPull(binding.ID, model) || (binding.ID == "backend:"+id && s.Jobs.HasActiveModelPull(id, model)) {
 		return fmt.Errorf("model %q has an active or queued download in store %q", model, binding.ID)
 	}
-	if capID, assignment, assigned := assignedConsumerModel(s.Config.Snapshot(), binding, model); assigned {
+	if capID, assignment, assigned := assignedConsumerModel(s.Config.Snapshot(), binding, model, adapter); assigned {
 		return fmt.Errorf("model is assigned to %s through backend %s; reassign that function before deleting it", capID, assignment.BackendID)
 	}
 
@@ -753,7 +769,7 @@ func (s *Service) DeleteModelContext(ctx context.Context, id, model string, appr
 	}
 	// Assignment creation uses the same store lock. Recheck while holding it
 	// so a concurrent assignment cannot race a deletion.
-	if capID, assignment, assigned := assignedConsumerModel(s.Config.Snapshot(), binding, model); assigned {
+	if capID, assignment, assigned := assignedConsumerModel(s.Config.Snapshot(), binding, model, adapter); assigned {
 		return fmt.Errorf("model is assigned to %s through backend %s; reassign that function before deleting it", capID, assignment.BackendID)
 	}
 	for _, consumer := range binding.Consumers {
@@ -764,7 +780,7 @@ func (s *Service) DeleteModelContext(ctx context.Context, id, model string, appr
 			return fmt.Errorf("cannot verify runtime residency before deleting %q through backend %s: %w", model, consumer.ID, runErr)
 		}
 		for _, loaded := range running {
-			if strings.EqualFold(loaded.Name, model) || strings.EqualFold(loaded.Model, model) {
+			if providerModelIDsEqual(adapter, loaded.Name, model) || providerModelIDsEqual(adapter, loaded.Model, model) {
 				return fmt.Errorf("model %q is currently loaded by backend %s; unload it before deleting the shared artifact", model, consumer.ID)
 			}
 		}
@@ -782,7 +798,7 @@ func (s *Service) DeleteModelContext(ctx context.Context, id, model string, appr
 			return fmt.Errorf("model deletion was accepted, but inventory verification failed through backend %s: %w", consumer.ID, verifyErr)
 		}
 		for _, installed := range models {
-			if strings.EqualFold(installed.Name, model) || strings.EqualFold(installed.Model, model) {
+			if providerModelIDsEqual(adapter, installed.Name, model) || providerModelIDsEqual(adapter, installed.Model, model) {
 				return fmt.Errorf("model deletion was accepted, but %q remains visible through backend %s", model, consumer.ID)
 			}
 		}
@@ -790,13 +806,13 @@ func (s *Service) DeleteModelContext(ctx context.Context, id, model string, appr
 	return nil
 }
 
-func assignedConsumerModel(cfg config.Config, binding modelStoreBinding, model string) (string, config.Assignment, bool) {
+func assignedConsumerModel(cfg config.Config, binding modelStoreBinding, model string, adapter providers.Adapter) (string, config.Assignment, bool) {
 	consumerIDs := make(map[string]bool, len(binding.Consumers))
 	for _, consumer := range binding.Consumers {
 		consumerIDs[consumer.ID] = true
 	}
 	for capabilityID, assignment := range cfg.Assignments {
-		if consumerIDs[assignment.BackendID] && strings.EqualFold(assignment.Model, model) {
+		if consumerIDs[assignment.BackendID] && providerModelIDsEqual(adapter, assignment.Model, model) {
 			return capabilityID, assignment, true
 		}
 	}
@@ -835,6 +851,7 @@ func (s *Service) Assign(capabilityID, backendID, model string) error {
 	if err := adapter.ValidateModelID(model); err != nil {
 		return err
 	}
+	model = normalizeProviderModelID(adapter, model)
 	binding, err := resolveModelStore(s.Config.Snapshot(), b)
 	if err != nil {
 		return err
@@ -852,7 +869,7 @@ func (s *Service) Assign(capabilityID, backendID, model string) error {
 	}
 	found := false
 	for _, m := range models {
-		if strings.EqualFold(m.Name, model) || strings.EqualFold(m.Model, model) {
+		if providerModelIDsEqual(adapter, m.Name, model) || providerModelIDsEqual(adapter, m.Model, model) {
 			found = true
 			break
 		}
