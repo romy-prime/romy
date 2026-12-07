@@ -124,7 +124,7 @@ func ollamaDefinition() Definition {
 	return Definition{
 		ID:"ollama", Name:"Ollama", Category:CategoryInference, DefinitionVersion:DefinitionVersion,
 		Description:"Ollama native HTTP API for model inventory, lifecycle and inference.",
-		Protocols:[]string{"http-json"}, Modalities:[]string{"text","image-input","embeddings"}, Resources:[]string{"models","running-models"},
+		Protocols:[]string{"http-json"}, Modalities:[]string{"text"}, Resources:[]string{"models","running-models"},
 		Operations:[]Operation{
 			{ID:"connector.version",Support:SupportNative,Modality:"metadata",Bindings:[]NativeBinding{{Protocol:"http-json",Method:"GET",Path:"/api/version"}}},
 			{ID:"connector.health",Support:SupportConditional,Modality:"health",Bindings:[]NativeBinding{{Protocol:"http-json",Method:"GET",Path:"/api/version",ResponseTransform:"version-response-as-connectivity",Conditions:[]string{"API responds; not a dedicated readiness endpoint"}}}},
@@ -132,11 +132,11 @@ func ollamaDefinition() Definition {
 			{ID:"resource.models.running",Support:SupportNative,Modality:"models",Bindings:[]NativeBinding{{Protocol:"http-json",Method:"GET",Path:"/api/ps"}}},
 			{ID:"inference.generate",Support:SupportNative,Modality:"text",Bindings:[]NativeBinding{{Protocol:"http-json",Method:"POST",Path:"/api/generate",Streaming:true}}},
 			{ID:"inference.chat",Support:SupportNative,Modality:"text",Bindings:[]NativeBinding{{Protocol:"http-json",Method:"POST",Path:"/api/chat",Streaming:true}}},
-			{ID:"inference.embed",Support:SupportNative,Modality:"embeddings",Bindings:[]NativeBinding{{Protocol:"http-json",Method:"POST",Path:"/api/embed"}}},
+			{ID:"inference.embed",Support:SupportConditional,Modality:"embeddings",Bindings:[]NativeBinding{{Protocol:"http-json",Method:"POST",Path:"/api/embed"}}},
 			{ID:"resource.models.install",Support:SupportNative,Modality:"models",Bindings:[]NativeBinding{{Protocol:"http-json",Method:"POST",Path:"/api/pull",Streaming:true}}},
 			{ID:"resource.models.delete",Support:SupportNative,Modality:"models",Bindings:[]NativeBinding{{Protocol:"http-json",Method:"DELETE",Path:"/api/delete"}}},
 		},
-		Limitations:[]string{"Image input and embeddings require compatible models.","Inventory and lifecycle use Ollama's native model store and naming rules."},
+		Limitations:[]string{"Image input and embeddings are model-dependent; the presence of an HTTP endpoint does not mean every loaded model supports them.","Inventory and lifecycle use Ollama's native model store and naming rules."},
 		Lifecycle:Lifecycle{Install:true},
 	}
 }
@@ -144,7 +144,7 @@ func llamaCPPDefinition() Definition {
 	return Definition{
 		ID:"llama.cpp", Name:"llama.cpp server", Category:CategoryInference, DefinitionVersion:DefinitionVersion,
 		Description:"llama-server native and OpenAI-compatible HTTP APIs.",
-		Protocols:[]string{"http-json","openai-compatible"}, Modalities:[]string{"text","image-input","audio-input","audio-output","embeddings"}, Resources:[]string{"served-model"},
+		Protocols:[]string{"http-json","openai-compatible"}, Modalities:[]string{"text"}, Resources:[]string{"served-model"},
 		Operations:[]Operation{
 			{ID:"connector.health",Support:SupportNative,Modality:"health",Bindings:[]NativeBinding{{Protocol:"http-json",Method:"GET",Path:"/health"}}},
 			{ID:"resource.models.list",Support:SupportConditional,Modality:"models",Bindings:[]NativeBinding{
@@ -156,11 +156,10 @@ func llamaCPPDefinition() Definition {
 			{ID:"inference.embed",Support:SupportConditional,Modality:"embeddings",Bindings:[]NativeBinding{{Protocol:"openai-compatible",Method:"POST",Path:"/v1/embeddings",Conditions:[]string{"Depends on server build and loaded model"}}}},
 			{ID:"resource.models.install",Support:SupportUnsupported,Modality:"models",Limitations:[]string{"Model files are selected/configured at server launch; no Ollama-style pull operation."}},
 			{ID:"resource.models.delete",Support:SupportUnsupported,Modality:"models",Limitations:[]string{"No model deletion operation is exposed by this server API."}},
-			{ID:"resource.models.running",Support:SupportConditional,Modality:"models",Bindings:[]NativeBinding{{Protocol:"http-json",Method:"GET",Path:"/slots",Conditions:[]string{"Requires slot monitoring support"}}}},
 		},
 		Limitations:[]string{
 			"Standard single-model server reports the served model, not every GGUF file on disk.",
-			"Multimodal behavior depends on model architecture, server build and launch configuration.",
+			"Image/audio input or output and embeddings depend on model architecture, server build and launch configuration; they are not unconditional connector capabilities.",
 			"Native /completion is not OpenAI-compatible; /v1 routes use a separate compatibility contract.",
 			"Process lifecycle and model-file installation/deletion are outside this HTTP API.",
 		},
