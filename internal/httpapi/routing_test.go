@@ -299,3 +299,85 @@ func TestConnectorGenerateAPIUsesNativeOllamaAndLlamaCPPAdapters(t *testing.T) {
 		t.Fatalf("native endpoint calls = %#v", paths)
 	}
 }
+
+
+func TestUnifiedCatalogueAPIIncludesConnectorOnlyLlamaCPPInventory(t *testing.T) {
+	nativeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
+			http.Error(w, "unexpected request", http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": "list",
+			"data": []any{map[string]any{
+				"id": "served-alias",
+				"meta": map[string]any{"size": 2_000_000_000, "n_params": 7_000_000_000},
+			}},
+		})
+	}))
+	defer nativeServer.Close()
+
+	root := t.TempDir()
+	configPath := filepath.Join(root, "config.json")
+	store, err := config.NewStore(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(c *config.Config) error {
+		c.Backends = []config.Backend{{
+			ID: "llama-managed", Name: "llama.cpp", Provider: "llama.cpp",
+			BaseURL: nativeServer.URL, Enabled: true,
+		}}
+		c.Runtime.Providers = []config.ProviderRuntime{{
+			BackendID: "llama-managed", Management: "managed", Executable: "/usr/bin/llama-server",
+		}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service, err := app.NewServiceWithProviders(configPath, filepath.Join(root, "jobs.json"), providers.OllamaAdapter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close(context.Background()) })
+	handler := New(service, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	response := requestJSON(t, handler, http.MethodGet, "/api/v1/models/catalog", nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("unified catalogue status = %d, body=%s", response.Code, response.Body.String())
+	}
+	var payload struct {
+		OK bool `json:"ok"`
+		Catalogue struct {
+			Entries []struct {
+				Name string `json:"name"`
+				Artifacts []struct {
+					Providers []string `json:"providers"`
+					ParameterSize string `json:"parameter_size"`
+					Installations []struct {
+						BackendID string `json:"backend_id"`
+						ModelID string `json:"model_id"`
+					} `json:"installations"`
+				} `json:"artifacts"`
+			} `json:"entries"`
+			Errors []any `json:"errors"`
+		} `json:"catalogue"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if !payload.OK || len(payload.Catalogue.Errors) != 0 || len(payload.Catalogue.Entries) != 1 {
+		t.Fatalf("unexpected catalogue API result: %#v", payload)
+	}
+	entry := payload.Catalogue.Entries[0]
+	if entry.Name != "served-alias" || len(entry.Artifacts) != 1 {
+		t.Fatalf("unexpected llama.cpp catalogue entry: %#v", entry)
+	}
+	artifact := entry.Artifacts[0]
+	if len(artifact.Providers) != 1 || artifact.Providers[0] != "llama.cpp" ||
+		artifact.ParameterSize != "7.00B" || len(artifact.Installations) != 1 ||
+		artifact.Installations[0].BackendID != "llama-managed" ||
+		artifact.Installations[0].ModelID != "served-alias" {
+		t.Fatalf("unexpected llama.cpp artifact in Manager catalogue response: %#v", artifact)
+	}
+}
