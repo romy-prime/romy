@@ -59,7 +59,24 @@ A recommendation is not approval. Silence, urgency, a request to continue work, 
 - Keep changes bounded to the approved task. Do not merge branches, change the default branch, or make unrelated repository changes as part of implementation.
 - Update the relevant documentation when an owner-approved design decision changes or when implementation status materially changes. Documentation must distinguish agreed design, implemented behavior and work still outstanding.
 
-## 6. Recall and daily work-list entry point
+## 6. Protected source tree and per-build repository layers
+
+The authoritative source tree must never be the disposable build workspace. Every distinct build/implementation phase must receive its own isolated repository layer before code or generated build output is changed.
+
+- Treat the phase's starting source commit as an immutable baseline. Record its full commit SHA and the source repository/branch in the phase record.
+- Create a dedicated build branch and isolated Git worktree (or an equivalently isolated repository checkout) for that phase. The worktree must be separate from the protected source checkout; do not build in-place in the protected source tree.
+- All phase edits, generated files, build directories, test output and temporary artifacts belong to that phase's isolated layer. Do not let build tooling write into or clean the protected source checkout.
+- Keep each phase's changes and results identifiable. Record the phase name, base SHA, working branch, changed paths, build/test commands, actual results, and any known limitations.
+- A failed, interrupted or abandoned build must be disposable without deleting, resetting, cleaning or otherwise damaging the protected source tree or another phase's work.
+- Do not reuse one phase's worktree for a different phase until its changes and artifacts have been explicitly preserved and the owner-approved disposition is clear.
+- Do not consolidate automatically. After a phase is complete and its validation results are recorded, consolidate its accepted changes into the next integration layer through a reviewable merge or cherry-pick. Preserve the original phase branch until the consolidated result is verified.
+- Never force-push, reset, clean, delete a source branch, delete a worktree containing unpreserved changes, or remove a phase layer as a cleanup shortcut.
+- Before any operation that could delete or overwrite files, verify the exact target path and confirm that it is inside the disposable phase layer, not the protected source tree. If that cannot be established, stop.
+- A build layer is isolation and provenance, not permission to change the agreed architecture or skip tests.
+
+The active feature branch may serve as the current phase layer only when its base commit and isolation are explicitly recorded and the protected source checkout remains untouched. This rule does not imply that a new remote repository must be created for every build; use a separate repository only when the owner explicitly directs that additional boundary.
+
+## 7. Recall and daily work-list entry point
 
 There is one project-wide rulebook: this file,
 `romy-prime/romy/docs/project-governance.md`. Do not create or maintain
@@ -79,13 +96,15 @@ When the owner asks to **recall Romy** in a new conversation:
 5. Confirm the live branch and repository state from GitHub. The current
    working branch is not a permanent assumption and must be verified each
    session.
+6. Identify the active build layer, its immutable base SHA and its recorded
+   validation state before continuing implementation.
 
 The working list controls what is next. Subsystem documents explain how to
 implement that work; they do not independently redirect the project or
 override the owner's agreed design. Current code limitations must be labeled
 as implementation gaps, not silently promoted into design rules.
 
-## 7. Working expectation
+## 8. Working expectation
 
 The owner should not have to repeatedly defend, restate or correct decisions that are already documented.
 
