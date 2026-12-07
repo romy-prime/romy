@@ -203,7 +203,7 @@ func (m *Manager) HasActiveModelPull(backendID, model string) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for _, j := range m.jobs {
-		if j.Type == "model.install" && j.BackendID == backendID && strings.EqualFold(j.Model, model) && isActive(j.Status) {
+		if j.Type == "model.install" && j.BackendID == backendID && sameModelIdentifier(j.Model, model) && isActive(j.Status) {
 			return true
 		}
 	}
