@@ -28,13 +28,13 @@ import (
 )
 
 type Service struct {
-	Config           *config.Store
-	Jobs             *jobs.Manager
-	Providers        *providers.Registry
+	Config             *config.Store
+	Jobs               *jobs.Manager
+	Providers          *providers.Registry
 	ConnectorExecution *connectors.ExecutionRegistry
-	RuntimeManager   *runtimes.Manager
-	ObserveExecution func(context.Context, string) hardware.ExecutionObservation
-	StoreCoordinator *storage.Coordinator
+	RuntimeManager     *runtimes.Manager
+	ObserveExecution   func(context.Context, string) hardware.ExecutionObservation
+	StoreCoordinator   *storage.Coordinator
 
 	pullsMu     sync.Mutex
 	pullCancels map[string]context.CancelFunc
@@ -44,9 +44,9 @@ func NewService(configPath, jobsPath string) (*Service, error) {
 	return NewServiceWithProviders(configPath, jobsPath, providers.OllamaAdapter{})
 }
 
-// NewServiceWithProviders constructs the core with an explicit set of provider
-// adapters. The model manager and API depend on the adapter contract, not on
-// Ollama; NewService is the convenience default for the current Gentoo build.
+// NewServiceWithProviders constructs the core with an explicit set of model
+// lifecycle provider adapters and the built-in native connector adapters.
+// Model lifecycle remains separate from general connector operation execution.
 func NewServiceWithProviders(configPath, jobsPath string, adapters ...providers.Adapter) (*Service, error) {
 	return NewServiceWithAdapters(configPath, jobsPath, adapters, native.Builtins())
 }
