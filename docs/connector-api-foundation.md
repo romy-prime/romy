@@ -177,7 +177,7 @@ The Go tests added with this slice cover definition validation, defensive copies
 ## Resume checkpoint — 2026-12-07
 
 **Working branch:** `feature/connector-api-foundation`  
-**Branch HEAD before this checkpoint:** `e74b66224c024be3377754ac73d190c37fcdb96c`  
+**Branch HEAD:** deliberately not pinned in this historical checkpoint; always read the live branch ref before resuming.  
 **Base:** `feature/romy-manager-qt6-foundation` at `43e111f66bc0ef60c016187a3b27ac4877c02167`
 
 ### Saved state
@@ -267,3 +267,50 @@ Core adapts connector resources into the existing `providers.ModelArtifact` inpu
 The Manager continues to call `GET /api/v1/models/catalog` and render `catalogue.entries` through its existing catalogue view. That catalogue was not replaced or redesigned. The current implementation still limits model-install targets and delete actions to lifecycle-capable providers; that limitation must not be confused with the target design, where Romy inventories all resources allowed by their protection level and selects usable models dynamically according to the requested pipeline. A model can be visible in the resource inventory without being installable through that connector, and can be executable without granting Romy ownership of the external process/store. Pipeline availability is evaluated for each model and requested workflow from verified compatibility facts. Tests cover native inventory translation, nullable load-time metadata, registry authorization of the declared read-only inventory operation, Core catalogue adaptation, lifecycle separation, and the Manager-facing catalogue API response.
 
 The llama.cpp API mapping follows the current upstream server documentation: `/v1/models` reports the loaded/served model, including its `id` and optional `meta.size` / `meta.n_params`; the list is not a filesystem-wide inventory. See the llama.cpp server README: https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md
+
+
+
+## Current handoff — 2026-12-07
+
+This section supersedes the older pinned-HEAD checkpoint above. The branch name is
+a useful resume location, not a permanent commit identity. Verify the live GitHub
+branch head and inspect the current source before continuing.
+
+### Project authority and reading order
+
+1. Read `docs/project-governance.md` first. It is the one project-wide rulebook.
+2. Read the Implementation order in `docs/architecture-status.md`; it controls
+   project priority and must not be silently reordered.
+3. Read `docs/build-status.md` for verified implementation and test status.
+4. Use this document for connector contract and implementation details, and
+   `docs/ai-ecosystem-api-scope.md` for the owner-selected ecosystem scope.
+   `docs/manager-api-map.md` is a Manager/API reference, not a competing
+   rulebook or project-wide source of authority.
+
+### Connector work position
+
+The contract/profile proof slice, Core connector-instance and capability views,
+initial execution boundary, typed `inference.generate` operation, and the
+llama.cpp served-model inventory integration are described in the sections
+above. Their tests were added but the connector tests described above have not
+been run in this environment. Do not report them as passing.
+
+Resume by inspecting the live implementations and tests, then continue the
+agreed connector sequence without reopening settled design:
+
+1. Finish and test the common connector definition/operation contract.
+2. Integrate the selected connectors into Romy's unified resource inventory
+   and Core operations using that contract, including the accepted Level 1–4
+   protection model. Level 3 API/CLI/library use is distinct from lifecycle
+   ownership; the existing managed-only gate is an implementation gap.
+3. Centralize native endpoint mappings, operation access and translation in
+   the endpoint registry. Clients and Romy subsystems use Core operations,
+   never connector-specific native routes.
+
+The wider ecosystem scope is recorded in `docs/ai-ecosystem-api-scope.md`.
+Implement incrementally; do not attempt every selected integration at once.
+Do not invent new ownership tiers, a fixed provider/tool menu, or a parallel
+permission model. Preserve operation-specific safeguards and external
+lifecycle boundaries.
+
+No implementation, build, or test result is implied by this handoff note.
