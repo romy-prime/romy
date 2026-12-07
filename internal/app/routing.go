@@ -781,7 +781,16 @@ func isActionableClarificationQuestion(clarification string) bool {
 		"please provide additional information", "can you clarify the task",
 		"could you clarify the task", "please clarify the task",
 		"can you clarify the prompt", "could you clarify the prompt",
-		"please clarify the prompt", "the task is ambiguous",
+		"please clarify the prompt",
+		// These questions ask the dispatcher to confirm generic model feasibility;
+		// they do not identify a missing user decision or task requirement.
+		"is it possible to use the model to achieve this",
+		"is it possible to use the model to do this",
+		"is it possible for the model to achieve this",
+		"can the model achieve this", "can the model do this",
+		"can the model be used for this", "can this be done with the model",
+		"can this task be done with the model", "is this possible with the model",
+		"the task is ambiguous",
 		"the prompt is ambiguous", "need more information about the task",
 		"need more information about the prompt",
 	) {
