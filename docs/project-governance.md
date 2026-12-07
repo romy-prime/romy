@@ -1,6 +1,14 @@
 # Project design authority and working rules
 
-These rules apply to the **entire Romy project**: Core, Manager, Studio, APIs, connectors, runtimes, model and resource management, Knowledge Library, media pipelines, packaging, tests, documentation and future subsystems. They are not limited to the connector work.
+These rules apply to the **entire Romy project**: RomyCore and its local system-services stack and native interface; Romy-Face; Romy-Know, Romy-Think, Romy-Learn and Romy-Speak; APIs, connectors, runtimes, model and resource management, Knowledge Library, media pipelines, packaging, tests, documentation and future subsystems.
+
+## Product component names and boundaries
+
+- **RomyCore** is the local system application: Romy's system-services stack, manager and controller, with a native system interface.
+- **Romy-Face** is the browser interface.
+- **Romy-Know**, **Romy-Think**, **Romy-Learn** and **Romy-Speak** are distinct Romy components.
+- These product/component names are independent of GitHub repository names. The `romy` repository is application source only; `romycore` is the Gentoo packaging repository that packages/installs that source; `romy-docs` holds project documentation and durable recall. Never infer product architecture from a repository name.
+- The existing Go Core service and native Qt interface are implementation layers within RomyCore, not competing product authorities. Keep implementation status distinct from the agreed product boundary.
 
 ## 1. Design authority
 
