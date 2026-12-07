@@ -291,9 +291,10 @@ QWidget *MainWindow::buildBackendsPage()
     actions->addWidget(refreshButton);
 
     auto *policy = new QLabel(
-        tr("External entries are read-only awareness records. They are not normal model "
-           "operation, routing or assignment targets. Romy does not alter their service "
-           "workflows; the only permitted external interaction is explicit model import."),
+        tr("Backend ownership controls process lifecycle, not local use. Romy can inspect and "
+           "use enabled local provider APIs without taking ownership of their processes. "
+           "Start/stop and model-store mutations remain limited to the lifecycle owner; "
+           "remote endpoints are not execution targets."),
         page);
     policy->setWordWrap(true);
 
@@ -316,10 +317,19 @@ QWidget *MainWindow::buildBackendsPage()
         apiClient_.getJson(QStringLiteral("runtime"));
     });
     connect(backendsTable_, &QTableWidget::itemSelectionChanged, this, [this]() {
-        const bool selectedManaged = isBackendManaged(selectedBackendId());
-        editBackendButton_->setEnabled(selectedManaged);
-        probeBackendButton_->setEnabled(selectedManaged);
-        removeBackendButton_->setEnabled(selectedManaged);
+        const QString selectedId = selectedBackendId();
+        bool selectedEnabled = false;
+        for (const QJsonValue &value : backends_) {
+            const QJsonObject backend = value.toObject();
+            if (backend.value(QStringLiteral("id")).toString() == selectedId) {
+                selectedEnabled = backend.value(QStringLiteral("enabled")).toBool();
+                break;
+            }
+        }
+        const bool selected = !selectedId.isEmpty();
+        editBackendButton_->setEnabled(selected);
+        probeBackendButton_->setEnabled(selected && selectedEnabled);
+        removeBackendButton_->setEnabled(selected);
     });
 
     return page;
@@ -1240,9 +1250,6 @@ bool MainWindow::isBackendManaged(const QString &backendId) const
 void MainWindow::openBackendDialog(bool editExisting)
 {
     const QString selectedId = editExisting ? selectedBackendId() : QString();
-    if (editExisting && !isBackendManaged(selectedId)) {
-        return;
-    }
     QJsonObject existing;
     if (editExisting) {
         for (const QJsonValue &value : backends_) {
@@ -1400,7 +1407,7 @@ void MainWindow::openBackendDialog(bool editExisting)
 void MainWindow::removeSelectedBackend()
 {
     const QString id = selectedBackendId();
-    if (id.isEmpty() || !isBackendManaged(id)) {
+    if (id.isEmpty()) {
         return;
     }
 
@@ -1419,7 +1426,7 @@ void MainWindow::removeSelectedBackend()
 void MainWindow::probeSelectedBackend()
 {
     const QString id = selectedBackendId();
-    if (!id.isEmpty() && isBackendManaged(id)) {
+    if (!id.isEmpty()) {
         statusBar()->showMessage(tr("Probing backend %1…").arg(id));
         apiClient_.getJson(QStringLiteral("backends/") + id + QStringLiteral("/probe"));
     }
