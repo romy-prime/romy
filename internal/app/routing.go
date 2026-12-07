@@ -738,7 +738,14 @@ func normalizeExplicitProposal(task string, endpoints []routing.EndpointCandidat
 			}
 			return usable[i].BackendID < usable[j].BackendID
 		})
-		normalized = append(normalized, usable[0])
+		selected := usable[0]
+		capability, ok := capabilities.Get(capabilityID)
+		if ok && strings.TrimSpace(selected.Purpose) != capability.Description {
+			selected.Purpose = capability.Description
+			selected.Rationale = "Core retained the explicitly requested capability and corrected its description"
+			changed = true
+		}
+		normalized = append(normalized, selected)
 		if len(capabilitySteps) > 1 || len(usable) != len(capabilitySteps) {
 			changed = true
 		}
