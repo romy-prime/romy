@@ -212,8 +212,8 @@ func (s *Service) AddBackend(b config.Backend) error {
 	if err := config.ValidateBackend(b); err != nil {
 		return err
 	}
-	if _, ok := s.providerAdapter(b.Provider); !ok {
-		return fmt.Errorf("provider %q has no registered adapter in this Romy installation", b.Provider)
+	if !s.hasBackendAdapter(b.Provider) {
+		return fmt.Errorf("backend type %q has no registered provider or connector adapter in this Romy installation", b.Provider)
 	}
 	return s.Config.Update(func(c *config.Config) error {
 		for _, existing := range c.Backends {
@@ -256,8 +256,8 @@ func (s *Service) UpdateBackend(id string, patch config.Backend) error {
 			if err := config.ValidateBackend(current); err != nil {
 				return err
 			}
-			if _, ok := s.providerAdapter(current.Provider); !ok {
-				return fmt.Errorf("provider %q has no registered adapter in this Romy installation", current.Provider)
+			if !s.hasBackendAdapter(current.Provider) {
+				return fmt.Errorf("backend type %q has no registered provider or connector adapter in this Romy installation", current.Provider)
 			}
 			c.Backends[i] = current
 			return nil
@@ -400,6 +400,16 @@ func (s *Service) ProbeBackend(ctx context.Context, id string) (BackendProbe, er
 		}
 	}
 	return out, nil
+}
+
+// hasBackendAdapter accepts both model lifecycle providers and general
+// connector adapters. A connector-only backend may execute its declared
+// operations but does not thereby gain model inventory or lifecycle methods.
+func (s *Service) hasBackendAdapter(backendType string) bool {
+	if _, ok := s.providerAdapter(backendType); ok {
+		return true
+	}
+	return s.ConnectorExecution != nil && s.ConnectorExecution.HasAdapter(backendType)
 }
 
 func (s *Service) providerAdapter(provider string) (providers.Adapter, bool) {
