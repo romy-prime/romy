@@ -1,0 +1,96 @@
+{
+  "id": "llama.cpp",
+  "name": "llama.cpp server",
+  "category": "inference",
+  "definition_version": "1",
+  "description": "llama-server native and OpenAI-compatible HTTP APIs.",
+  "protocols": ["http-json", "openai-compatible"],
+  "modalities": ["text"],
+  "resources": ["served-model"],
+  "operations": [
+    {
+      "id": "connector.health",
+      "support": "native",
+      "modality": "health",
+      "native_bindings": [{"protocol": "http-json", "method": "GET", "path": "/health"}]
+    },
+    {
+      "id": "resource.models.list",
+      "support": "conditional",
+      "modality": "models",
+      "native_bindings": [
+        {
+          "protocol": "openai-compatible",
+          "method": "GET",
+          "path": "/v1/models",
+          "response_transform": "openai-model-list-to-romy-resources",
+          "conditions": ["Reports served/routed models, not a filesystem-wide model catalogue"]
+        },
+        {
+          "protocol": "http-json",
+          "method": "GET",
+          "path": "/props",
+          "response_transform": "single-served-model-properties"
+        }
+      ],
+      "limitations": ["Standard single-model server reports the served model, not every GGUF file on disk."]
+    },
+    {
+      "id": "inference.generate",
+      "support": "translated",
+      "modality": "text",
+      "native_bindings": [{
+        "protocol": "openai-compatible",
+        "method": "POST",
+        "path": "/v1/completions",
+        "request_transform": "romy-generation-to-openai-completion",
+        "response_transform": "openai-completion-to-romy-generation"
+      }]
+    },
+    {
+      "id": "inference.chat",
+      "support": "translated",
+      "modality": "text",
+      "native_bindings": [{
+        "protocol": "openai-compatible",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "request_transform": "romy-chat-to-openai-chat-completion",
+        "response_transform": "openai-chat-completion-to-romy-chat"
+      }]
+    },
+    {
+      "id": "inference.embed",
+      "support": "conditional",
+      "modality": "embeddings",
+      "native_bindings": [{
+        "protocol": "openai-compatible",
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "conditions": ["Depends on server build and loaded model"]
+      }]
+    },
+    {
+      "id": "resource.models.install",
+      "support": "unsupported",
+      "modality": "models",
+      "limitations": ["Model files are selected/configured at server launch; no Ollama-style pull operation."]
+    },
+    {
+      "id": "resource.models.delete",
+      "support": "unsupported",
+      "modality": "models",
+      "limitations": ["No model deletion operation is exposed by this server API."]
+    }
+  ],
+  "limitations": [
+    "Standard single-model server reports the served model, not every GGUF file on disk.",
+    "Image/audio input or output and embeddings depend on model architecture, server build and launch configuration; they are not unconditional connector capabilities.",
+    "Native /completion is not OpenAI-compatible; /v1 routes use a separate compatibility contract.",
+    "Process lifecycle and model-file installation/deletion are outside this HTTP API."
+  ],
+  "sources": [
+    "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md"
+  ],
+  "lifecycle": {"start": false, "stop": false, "install": false, "update": false}
+}
