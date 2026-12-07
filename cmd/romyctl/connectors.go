@@ -29,6 +29,28 @@ type connectorCLICapability struct {
 	Observed    string `json:"observed"`
 }
 
+type connectorChatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type connectorChatMessageList []connectorChatMessage
+
+func (messages *connectorChatMessageList) String() string {
+	return fmt.Sprintf("%d message(s)", len(*messages))
+}
+
+func (messages *connectorChatMessageList) Set(value string) error {
+	role, content, ok := strings.Cut(value, ":")
+	if !ok {
+		return errors.New("chat message must use role:content format")
+	}
+	*messages = append(*messages, connectorChatMessage{
+		Role: strings.TrimSpace(role), Content: content,
+	})
+	return nil
+}
+
 type connectorStringList []string
 
 func (s *connectorStringList) String() string {
@@ -42,7 +64,7 @@ func (s *connectorStringList) Set(value string) error {
 
 func connectorsCommand(c *apiClient, args []string, jsonOutput bool) error {
 	if len(args) == 0 {
-		return errors.New("usage: romyctl connectors types|list|show|capabilities|generate")
+		return errors.New("usage: romyctl connectors types|list|show|capabilities|generate|chat")
 	}
 
 	switch args[0] {
@@ -121,6 +143,9 @@ func connectorsCommand(c *apiClient, args []string, jsonOutput bool) error {
 	case "generate":
 		return connectorGenerateCommand(c, args[1:], jsonOutput)
 
+	case "chat":
+		return connectorChatCommand(c, args[1:], jsonOutput)
+
 	default:
 		return fmt.Errorf("unknown connectors command %q; run 'romyctl help'", args[0])
 	}
@@ -195,6 +220,84 @@ func connectorGenerateCommand(c *apiClient, args []string, jsonOutput bool) erro
 	}
 
 	fmt.Println(response.Result.Text)
+	if response.Result.FinishReason != "" {
+		fmt.Fprintf(os.Stderr, "finish: %s\n", response.Result.FinishReason)
+	}
+	if response.Result.Usage != nil {
+		fmt.Fprintf(os.Stderr, "tokens: prompt=%d completion=%d total=%d\n",
+			response.Result.Usage.PromptTokens,
+			response.Result.Usage.CompletionTokens,
+			response.Result.Usage.TotalTokens)
+	}
+	return nil
+}
+
+func connectorChatCommand(c *apiClient, args []string, jsonOutput bool) error {
+	fs := flag.NewFlagSet("connectors chat", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+
+	backend := fs.String("backend", "", "connector instance ID")
+	model := fs.String("model", "", "model identifier")
+	temperature := fs.Float64("temperature", 0, "sampling temperature")
+	topP := fs.Float64("top-p", 0, "top-p sampling value")
+	maxTokens := fs.Int("max-tokens", 0, "maximum completion tokens")
+	var messages connectorChatMessageList
+	var stop connectorStringList
+	fs.Var(&messages, "message", "chat message as role:content (repeat in conversation order)")
+	fs.Var(&stop, "stop", "stop sequence (repeatable)")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 || strings.TrimSpace(*backend) == "" ||
+		strings.TrimSpace(*model) == "" || len(messages) == 0 {
+		return errors.New("usage: romyctl connectors chat --backend <id> --model <name> --message role:content [--message role:content] [--temperature n] [--top-p n] [--max-tokens n] [--stop sequence]")
+	}
+
+	type chatRequest struct {
+		Model       string                 `json:"model"`
+		Messages    []connectorChatMessage `json:"messages"`
+		Temperature *float64               `json:"temperature,omitempty"`
+		TopP        *float64               `json:"top_p,omitempty"`
+		MaxTokens   *int                   `json:"max_tokens,omitempty"`
+		Stop        []string               `json:"stop,omitempty"`
+	}
+	request := chatRequest{Model: *model, Messages: messages, Stop: stop}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "temperature":
+			request.Temperature = temperature
+		case "top-p":
+			request.TopP = topP
+		case "max-tokens":
+			request.MaxTokens = maxTokens
+		}
+	})
+
+	var response struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			Message struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"message"`
+			Done         bool   `json:"done"`
+			FinishReason string `json:"finish_reason"`
+			Usage        *struct {
+				PromptTokens     int64 `json:"prompt_tokens"`
+				CompletionTokens int64 `json:"completion_tokens"`
+				TotalTokens      int64 `json:"total_tokens"`
+			} `json:"usage"`
+		} `json:"result"`
+	}
+	path := "/api/v1/connectors/" + url.PathEscape(*backend) + "/inference/chat"
+	if err := c.postWithTimeout(path, request, &response, 2*time.Minute); err != nil {
+		return err
+	}
+	if jsonOutput {
+		return printValue(response.Result, true)
+	}
+	fmt.Println(response.Result.Message.Content)
 	if response.Result.FinishReason != "" {
 		fmt.Fprintf(os.Stderr, "finish: %s\n", response.Result.FinishReason)
 	}

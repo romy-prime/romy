@@ -346,3 +346,31 @@ This branch is retained as the phase layer. Its accepted changes must be
 consolidated into a later integration layer only after the connector phase is
 complete and its validation is recorded. Do not delete this branch as part of
 consolidation.
+
+## Second shared operation: `inference.chat`
+
+The common `inference.chat` v1 operation is a synchronous, non-streaming,
+text-only conversation request. It is separate from `inference.generate` and
+uses ordered messages with `system`, `user` or `assistant` roles. The shared
+request also supports the common sampling fields `temperature`, `top_p`,
+`max_tokens` and `stop`. The normalized response contains one assistant
+message, completion state, finish reason and optional token usage.
+
+Native mappings:
+
+- **Ollama** uses `POST /api/chat`, sets `stream: false`, maps sampling
+  options into the native `options` object and normalizes the returned
+  `message`, `done`, `done_reason` and evaluation counts.
+- **llama.cpp** uses `POST /v1/chat/completions`, sets `stream: false`,
+  passes the common messages and sampling fields through its OpenAI-compatible
+  request and normalizes the first choice and usage object.
+
+Core exposes the operation at
+`POST /api/v1/connectors/{id}/inference/chat`; `romyctl connectors chat`
+uses that same Core route. Enabled configured external instances may execute
+this typed API operation without Romy taking lifecycle ownership.
+
+This v1 contract deliberately does not include streaming events, tool calls,
+tool-role messages, image/audio content, structured output or connector-native
+extension fields. Those remain separate typed contracts, not implicit fields
+in this request.
