@@ -323,7 +323,6 @@ QWidget *MainWindow::buildStorageLocationsPage()
 {
     auto *page = new QWidget;
     auto *outerLayout = new QVBoxLayout(page);
-    auto *layout = new QVBoxLayout;
 
     auto *locationsGroup = new QGroupBox(tr("Application storage locations"), page);
     auto *form = new QFormLayout(locationsGroup);
