@@ -26,6 +26,43 @@ const (
 	SupportUnsupported Support = "unsupported"
 )
 
+// IntegrationMethod describes how Romy installs, initializes or invokes a
+// local resource. Repository acquisition is modelled separately below.
+type IntegrationMethod string
+
+const (
+	IntegrationLocalHTTP IntegrationMethod = "local-http-service"
+	IntegrationCLI IntegrationMethod = "cli"
+	IntegrationNativeLibrary IntegrationMethod = "native-library"
+	IntegrationPythonRuntime IntegrationMethod = "python-runtime"
+	IntegrationArtifactHandler IntegrationMethod = "artifact-handler"
+)
+
+type AcquisitionSource struct {
+	ID string `json:"id"`
+	Kind string `json:"kind"`
+	URL string `json:"url"`
+	Actions []string `json:"actions,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+type InstallOption struct {
+	Manager string `json:"manager"`
+	Package string `json:"package"`
+	Version string `json:"version,omitempty"`
+	Optional bool `json:"optional,omitempty"`
+	Feature string `json:"feature,omitempty"`
+	UseFlags []string `json:"use_flags,omitempty"`
+	Notes string `json:"notes,omitempty"`
+}
+
+type InitializationStep struct {
+	ID string `json:"id"`
+	Method string `json:"method"`
+	Description string `json:"description"`
+	Optional bool `json:"optional,omitempty"`
+}
+
 type NativeBinding struct {
 	Protocol string `json:"protocol"`
 	Method string `json:"method"`
@@ -55,12 +92,22 @@ type Definition struct {
 	Category Category `json:"category"`
 	DefinitionVersion string `json:"definition_version"`
 	Description string `json:"description"`
-	Protocols []string `json:"protocols"`
-	Modalities []string `json:"modalities"`
-	Resources []string `json:"resources"`
-	Operations []Operation `json:"operations"`
-	Limitations []string `json:"limitations"`
-	Sources []string `json:"sources"`
+	// IntegrationMethods enumerate local execution mechanisms. A profile may
+	// provide several methods when the same software exposes an API, CLI and
+	// library interface.
+	IntegrationMethods []IntegrationMethod `json:"integration_methods,omitempty"`
+	// AcquisitionSources describe remote repositories used only to search,
+	// inspect metadata and acquire local software/model artifacts.
+	AcquisitionSources []AcquisitionSource `json:"acquisition_sources,omitempty"`
+	InstallOptions []InstallOption `json:"install_options,omitempty"`
+	Initialization []InitializationStep `json:"initialization,omitempty"`
+	Protocols []string `json:"protocols,omitempty"`
+	Modalities []string `json:"modalities,omitempty"`
+	Resources []string `json:"resources,omitempty"`
+	Operations []Operation `json:"operations,omitempty"`
+	Limitations []string `json:"limitations,omitempty"`
+	// Sources are technical documentation references, not runtime endpoints.
+	Sources []string `json:"sources,omitempty"`
 	Lifecycle Lifecycle `json:"lifecycle"`
 }
 type Registry struct { definitions map[string]Definition }
@@ -78,6 +125,46 @@ func NewRegistry(definitions ...Definition) (*Registry, error) {
 	return r, nil
 }
 func validateDefinition(d Definition) error {
+	seenMethods := map[IntegrationMethod]bool{}
+	for _, method := range d.IntegrationMethods {
+		switch method {
+		case IntegrationLocalHTTP, IntegrationCLI, IntegrationNativeLibrary, IntegrationPythonRuntime, IntegrationArtifactHandler:
+		default:
+			return fmt.Errorf("invalid local integration method %q", method)
+		}
+		if seenMethods[method] {
+			return fmt.Errorf("duplicate local integration method %q", method)
+		}
+		seenMethods[method] = true
+	}
+	seenSources := map[string]bool{}
+	for _, source := range d.AcquisitionSources {
+		if strings.TrimSpace(source.ID) == "" || strings.TrimSpace(source.Kind) == "" || strings.TrimSpace(source.URL) == "" {
+			return errors.New("acquisition source requires id, kind and URL")
+		}
+		if seenSources[source.ID] {
+			return fmt.Errorf("duplicate acquisition source %q", source.ID)
+		}
+		seenSources[source.ID] = true
+	}
+	for _, option := range d.InstallOptions {
+		if strings.TrimSpace(option.Manager) == "" || strings.TrimSpace(option.Package) == "" {
+			return errors.New("install option requires manager and package")
+		}
+		if option.Optional && strings.TrimSpace(option.Feature) == "" {
+			return errors.New("optional install option requires a feature identifier")
+		}
+	}
+	seenInitialization := map[string]bool{}
+	for _, step := range d.Initialization {
+		if strings.TrimSpace(step.ID) == "" || strings.TrimSpace(step.Method) == "" || strings.TrimSpace(step.Description) == "" {
+			return errors.New("initialization step requires id, method and description")
+		}
+		if seenInitialization[step.ID] {
+			return fmt.Errorf("duplicate initialization step %q", step.ID)
+		}
+		seenInitialization[step.ID] = true
+	}
 	seen := map[string]bool{}
 	for _, op := range d.Operations {
 		if strings.TrimSpace(op.ID) == "" { return errors.New("operation id is required") }
@@ -105,6 +192,16 @@ func (r *Registry) List() []Definition {
 }
 func cloneDefinition(in Definition) Definition {
 	out := in
+	out.IntegrationMethods = append([]IntegrationMethod(nil), in.IntegrationMethods...)
+	out.AcquisitionSources = append([]AcquisitionSource(nil), in.AcquisitionSources...)
+	for i := range out.AcquisitionSources {
+		out.AcquisitionSources[i].Actions = append([]string(nil), in.AcquisitionSources[i].Actions...)
+	}
+	out.InstallOptions = append([]InstallOption(nil), in.InstallOptions...)
+	for i := range out.InstallOptions {
+		out.InstallOptions[i].UseFlags = append([]string(nil), in.InstallOptions[i].UseFlags...)
+	}
+	out.Initialization = append([]InitializationStep(nil), in.Initialization...)
 	out.Protocols = append([]string(nil), in.Protocols...)
 	out.Modalities = append([]string(nil), in.Modalities...)
 	out.Resources = append([]string(nil), in.Resources...)
