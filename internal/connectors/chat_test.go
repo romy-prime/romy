@@ -135,19 +135,19 @@ func TestChatTransformsOllamaAndOpenAICompatibleResponses(t *testing.T) {
 		{
 			name: "ollama",
 			connector: "ollama",
-			payload: json.RawMessage(\`{
+			payload: json.RawMessage(`{
 				"message":{"role":"assistant","content":"Hello from Ollama."},
 				"done":true,"done_reason":"stop",
 				"prompt_eval_count":4,"eval_count":3
-			}\`),
+			}`),
 		},
 		{
 			name: "llama.cpp",
 			connector: "llama.cpp",
-			payload: json.RawMessage(\`{
+			payload: json.RawMessage(`{
 				"choices":[{"message":{"role":"assistant","content":"Hello from llama.cpp."},"finish_reason":"stop"}],
 				"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}
-			}\`),
+			}`),
 		},
 	}
 
@@ -180,10 +180,10 @@ func TestChatTransformsOllamaAndOpenAICompatibleResponses(t *testing.T) {
 
 func TestChatRequestPayloadRejectsUnknownFieldsAndToolRoles(t *testing.T) {
 	ref := SchemaReference{ID: ChatRequestSchemaID, Version: ChatSchemaVersion}
-	if err := validateRequestPayload(ref, json.RawMessage(\`{"model":"m","messages":[{"role":"tool","content":"x"}]}\`)); err == nil {
+	if err := validateRequestPayload(ref, json.RawMessage(`{"model":"m","messages":[{"role":"tool","content":"x"}]}`)); err == nil {
 		t.Fatal("expected tool role to be rejected by text-only v1 contract")
 	}
-	if err := validateRequestPayload(ref, json.RawMessage(\`{"model":"m","messages":[{"role":"user","content":"x"}],"tools":[]}\`)); err == nil {
+	if err := validateRequestPayload(ref, json.RawMessage(`{"model":"m","messages":[{"role":"user","content":"x"}],"tools":[]}`)); err == nil {
 		t.Fatal("expected unknown tool field to be rejected")
 	}
 }

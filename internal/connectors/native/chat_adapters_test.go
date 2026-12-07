@@ -54,11 +54,11 @@ func TestOllamaAndLlamaCPPExecuteTypedChat(t *testing.T) {
 	}))
 	defer server.Close()
 
-	input := json.RawMessage(\`{
+	input := json.RawMessage(`{
 		"model":"served-model",
 		"messages":[{"role":"system","content":"Be concise."},{"role":"user","content":"Hello."}],
 		"max_tokens":32
-	}\`)
+	}`)
 	for _, test := range []struct {
 		name string
 		adapter connectors.Adapter
