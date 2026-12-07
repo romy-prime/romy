@@ -257,6 +257,71 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ConnectorTypeProfile' }
         '404': { $ref: '#/components/responses/Error' }
+  /connectors:
+    get:
+      operationId: listConnectorInstances
+      summary: List configured connector instances
+      description: >-
+        Returns configured backend instances. Connectivity and capability
+        observations remain unknown until a future explicit verification
+        operation is implemented. Ownership is independent of API support.
+      responses:
+        '200':
+          description: Configured connector instances
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, connectors]
+                properties:
+                  ok: { type: boolean, const: true }
+                  connectors:
+                    type: array
+                    items: { $ref: '#/components/schemas/ConnectorInstanceSummary' }
+  /connectors/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      operationId: getConnectorInstance
+      summary: Get a configured connector instance
+      responses:
+        '200':
+          description: Instance configuration and unverified connectivity state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConnectorInstanceSummary' }
+        '404': { $ref: '#/components/responses/Error' }
+  /connectors/{id}/capabilities:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      operationId: getConnectorCapabilities
+      summary: Get declared capabilities for a connector instance
+      description: >-
+        Returns the type profile's declared operation support. Runtime
+        verification remains unknown; this endpoint does not probe the service.
+      responses:
+        '200':
+          description: Declared capabilities with unknown runtime verification state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, connector_id, capabilities]
+                properties:
+                  ok: { type: boolean, const: true }
+                  connector_id: { type: string }
+                  detail: { type: string }
+                  capabilities:
+                    type: array
+                    items: { $ref: '#/components/schemas/ConnectorCapability' }
+        '404': { $ref: '#/components/responses/Error' }
   /providers:
     get:
       operationId: listRegisteredProviders
@@ -611,7 +676,7 @@ components:
               request_transform: { type: string }
               response_transform: { type: string }
               streaming: { type: boolean }
-              version_conditions:
+              conditions:
                 type: array
                 items: { type: string }
         input_schema: { type: object, additionalProperties: true }
@@ -619,6 +684,27 @@ components:
         limitations:
           type: array
           items: { type: string }
+    ConnectorInstanceSummary:
+      type: object
+      required: [id, type_id, name, enabled, ownership, connectivity]
+      properties:
+        id: { type: string }
+        type_id: { type: string }
+        name: { type: string }
+        enabled: { type: boolean }
+        base_url: { type: string, format: uri, description: Credentials are removed from the returned URL }
+        ownership: { type: string, enum: [managed, external] }
+        connectivity: { type: string, enum: [unknown, reachable, unreachable] }
+    ConnectorCapability:
+      type: object
+      required: [operation_id, declared, observed]
+      properties:
+        operation_id: { type: string }
+        declared: { type: string, enum: [supported, unsupported, conditional] }
+        observed: { type: string, enum: [unknown, detected, verified, unavailable] }
+        checked_at: { type: string, format: date-time }
+        evidence: { type: string }
+        detail: { type: string }
     TaskRoutePlan:
       type: object
       required: [task, steps, feasible, ready_to_execute, requires_approval, confidence, dispatcher_backend_id, dispatcher_model, candidates, planned_at]
