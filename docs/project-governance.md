@@ -59,7 +59,33 @@ A recommendation is not approval. Silence, urgency, a request to continue work, 
 - Keep changes bounded to the approved task. Do not merge branches, change the default branch, or make unrelated repository changes as part of implementation.
 - Update the relevant documentation when an owner-approved design decision changes or when implementation status materially changes. Documentation must distinguish agreed design, implemented behavior and work still outstanding.
 
-## 6. Working expectation
+## 6. Recall and daily work-list entry point
+
+There is one project-wide rulebook: this file,
+`romy-prime/romy/docs/project-governance.md`. Do not create or maintain
+competing governance documents. The repository README and architecture-status
+document link here.
+
+When the owner asks to **recall Romy** in a new conversation:
+
+1. Retrieve the persistent Romy recall entry in the ChatGPT Library. It points
+   to this exact rulebook path and the active project repositories.
+2. Read this rulebook before project work.
+3. Read `README.md` and the current **Implementation order** in
+   `docs/architecture-status.md`; this is the project working list and
+   priority sequence.
+4. Check `docs/build-status.md` for the actual implemented/tested state, then
+   read the relevant subsystem design and checkpoint documents for the task.
+5. Confirm the live branch and repository state from GitHub. The current
+   working branch is not a permanent assumption and must be verified each
+   session.
+
+The working list controls what is next. Subsystem documents explain how to
+implement that work; they do not independently redirect the project or
+override the owner's agreed design. Current code limitations must be labeled
+as implementation gaps, not silently promoted into design rules.
+
+## 7. Working expectation
 
 The owner should not have to repeatedly defend, restate or correct decisions that are already documented.
 
