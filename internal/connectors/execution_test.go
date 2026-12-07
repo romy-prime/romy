@@ -134,6 +134,10 @@ func TestExecutionRegistryValidatesInputAndInstance(t *testing.T) {
 		t.Fatal("expected invalid base URL error")
 	}
 
+	instance.BaseURL = "http://example.com:8080"
+	if _, err := registry.Execute(context.Background(), instance, "inference.generate", nil); err == nil {
+		t.Fatal("remote service execution must be rejected")
+	}
 	instance.BaseURL = "http://127.0.0.1:8080"
 	if _, err := registry.Execute(context.Background(), instance, "inference.generate", json.RawMessage(`{"x":`)); err == nil {
 		t.Fatal("expected invalid JSON input error")
