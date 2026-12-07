@@ -43,7 +43,7 @@ limitations for Romy's final resource-management policy. See
 ## Current foundation
 
 - Go application service and versioned HTTP API, with API-only `romyctl` client.
-- Native Romy Manager application in C++/Qt 6 under `manager/`; it connects to the existing Core service, presents an Overview, manages backend registrations, displays installed models and the unified catalogue, supports approved model install/removal and job progress, and configures application-storage paths plus the single model-storage root. It does not duplicate Core model/provider logic.
+- RomyCore's native system interface, implemented in C++/Qt 6 under `manager/`; it connects to the Go Core service layer, presents an Overview, manages backend registrations, displays installed models and the unified catalogue, supports approved model install/removal and job progress, and configures application-storage paths plus the single model-storage root. It does not duplicate Core model/provider logic.
 - Provider adapter registry and provider-neutral model lifecycle contract; Ollama is the first and currently only implemented adapter.
 - Live provider-neutral model catalogue that groups only exact digest+format artifacts and retains every provider/backend/model installation reference. Digestless inventories are kept backend-scoped.
 - Configurable top-level model-storage root and provider-specific store registrations, read-only diagnostics, explicitly approved directory preparation and v12.5 read-only endpoint-to-physical-store discovery.
@@ -70,7 +70,7 @@ limitations for Romy's final resource-management policy. See
 - Storage settings and model-store registrations are configurable; provider-store discovery and the safe Ollama copy utility are implemented. Archive staging and general safe cleanup are not yet implemented.
 - The task router is proposal-only: it does not execute pipelines, dispatch persistent workflow jobs or provide the final one-window chat UI. It uses the smallest installed local text model it can find (currently <=1B parameter metadata, with a conservative size fallback) and Core validates the proposal. Resource ranking remains an initial heuristic; complete model-specific memory/performance estimates and scheduling are not yet implemented.
 - The existing research, studio, media, Unreal, Godot and ComfyUI workflows have not yet been fully adapted to the new core API. Additional provider adapters are required before those endpoints become eligible for routed tasks.
-- Romy Manager currently has Overview, Backends, Models and Storage screens. Capability assignments, runtime administration, Core-owned subsystem tests/log views, backup/restore and Knowledge Library settings integration remain incomplete. The latest Models increment still needs target build and interaction validation on ZN2. The separate browser-based Romy Studio creative interface is also not complete. The Romy application/meta ebuilds are not present. The separate Ollama/GGML provider packages and virtual interfaces exist in `romycore`, with fresh resolver/build validation still pending.
+- RomyCore's native interface currently has Overview, Backends, Models and Storage screens. Capability assignments, runtime administration, Core-owned subsystem tests/log views, backup/restore and Knowledge Library settings integration remain incomplete. The latest Models increment still needs target build and interaction validation on ZN2. Romy-Face, the browser interface, is also not complete. The Romy application/meta ebuilds are not present. The separate Ollama/GGML provider packages and virtual interfaces exist in `romycore`, with fresh resolver/build validation still pending.
 
 ## Active owner-directed work — 2026-12-07
 
@@ -89,8 +89,8 @@ explicitly changes priority, resume the broader implementation order below.
 
 ## Implementation order
 
-1. Complete Romy Manager's native C++/Qt 6 client for the operations already exposed by Core: overview, hardware, backends, model inventory/lifecycle, assignments, runtime and storage. Keep every operation behind the existing API.
-2. Add Core-owned repeatable diagnostic tests and a structured log-query interface, then expose those real operations in Manager. Do not simulate destructive operations as tests or read provider stores directly from the GUI.
+1. Complete RomyCore's native C++/Qt 6 system interface for the operations already exposed by Core: overview, hardware, backends, model inventory/lifecycle, assignments, runtime and storage. Keep every operation behind the existing API.
+2. Add Core-owned repeatable diagnostic tests and a structured log-query interface, then expose those real operations through RomyCore's native interface. Do not simulate destructive operations as tests or read provider stores directly from the GUI.
 3. Add Core-owned backup, export, import, verification and restore-test operations; expose them in Manager only when the safety and integrity behavior is implemented and tested.
 4. Validate the imported `romycore` Ollama provider ebuild and virtual-provider resolver graph with a fresh Portage pretend/build cycle. Stage 3 validation remains the gate for claiming a reproducible Gentoo installation. Any legacy-store copy remains a separate, explicitly approved maintenance operation after all store consumers, including external endpoint 11437, have been safely accounted for.
 5. Add ComfyUI and additional provider adapters without changing the model-manager and routing contracts.
@@ -99,7 +99,7 @@ explicitly changes priority, resume the broader implementation order below.
 8. Define and implement the independent Knowledge Library service and API; keep Romy as a client.
 9. Adapt existing Romy capabilities and UE5/Godot/ComfyUI/Blender/FFmpeg integrations to those contracts.
 10. Complete end-to-end production tests that produce and validate a finished render.
-11. Build Romy Studio as the separate browser-based creative interface around the proven APIs and approved workflow execution.
+11. Build Romy-Face as the browser interface around the proven APIs and approved workflow execution.
 12. Extend the existing Core runtime manager beyond Ollama to additional applications and utilities; do not add a second supervisor or per-provider accounts.
 13. Package Romy and the Knowledge Library independently for Gentoo with documented `IUSE` and dependency relationships.
 
