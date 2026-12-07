@@ -505,7 +505,7 @@ func deterministicExplicitProposal(capabilityID string, endpoints []routing.Endp
 	}
 	var candidates []candidate
 	for _, endpoint := range endpoints {
-		if !endpoint.Reachable || endpoint.RuntimeState == "stopped" || endpoint.RuntimeState == "exited" || endpoint.RuntimeState == "error" {
+		if !endpoint.Reachable || endpoint.RuntimeState == "exited" || endpoint.RuntimeState == "error" {
 			continue
 		}
 		modalities := make(map[string]bool, len(endpoint.Modalities))
