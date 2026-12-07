@@ -441,7 +441,7 @@ func buildExplicitRoutingPrompt(task, capabilityID string, endpoints []routing.E
 	}
 	var candidates []candidateEndpoint
 	for _, endpoint := range endpoints {
-		if !endpoint.Reachable || endpoint.RuntimeState == "stopped" || endpoint.RuntimeState == "exited" || endpoint.RuntimeState == "error" {
+		if !endpoint.Reachable || endpoint.RuntimeState == "exited" || endpoint.RuntimeState == "error" {
 			continue
 		}
 		modalities := make(map[string]bool, len(endpoint.Modalities))
@@ -606,7 +606,7 @@ func normalizeExplicitProposal(task string, endpoints []routing.EndpointCandidat
 		proposal.Clarification = ""
 		changed = true
 	}
-	if len(proposal.Steps) < 2 {
+	if len(proposal.Steps) == 0 {
 		return changed
 	}
 	allSameCapability := true
