@@ -4,6 +4,11 @@ Release version: `12.5`. See [`CHANGELOG-v12.5.md`](CHANGELOG-v12.5.md) for this
 
 This repository is the first isolated backend rebuild of Romy. It is a development foundation, not yet a full replacement for the existing Romy Studio installation. The original source archive is not modified by this project.
 
+
+## Project design authority
+
+The project-wide rules for following the documented design, handling missing or conflicting information, and obtaining agreement before any change in direction are defined in [docs/project-governance.md](docs/project-governance.md). They apply to every Romy subsystem and repository task.
+
 ## Current scope
 
 - Go HTTP service with loopback-only default binding.
