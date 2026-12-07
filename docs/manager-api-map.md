@@ -10,7 +10,7 @@ invent client-side equivalents.
 |---|---|---|
 | Core overview | `GET /api/v1/health`, `GET /api/v1/runtime`, `GET /api/v1/system/hardware`, `GET /api/v1/backends`, `GET /api/v1/models/catalog`, `GET /api/v1/jobs` | Read-only service, runtime, hardware, backend, catalogue and job snapshots. |
 | Hardware | `GET /api/v1/system/hardware` | Returns CPU, memory, devices and compute/runtime observations. Device presence alone is not proof that a backend can execute on that device. |
-| Providers and backends | `GET /api/v1/providers`, `GET /api/v1/backends`, `POST /api/v1/backends`, `PUT /api/v1/backends/{id}`, `DELETE /api/v1/backends/{id}`, `GET /api/v1/backends/{id}/probe`, `GET /api/v1/backends/{id}/models` | Backend records are awareness/configuration records, not proof of Romy ownership. Runtime status distinguishes explicitly managed runtimes from external registrations. Probe and inventory return 409 for external entries; Core never contacts them. Backend CRUD changes Romy's registration only. |
+| Providers and backends | `GET /api/v1/providers`, `GET /api/v1/backends`, `POST /api/v1/backends`, `PUT /api/v1/backends/{id}`, `DELETE /api/v1/backends/{id}`, `GET /api/v1/backends/{id}/probe`, `GET /api/v1/backends/{id}/models` | Backend registrations store connection/configuration and lifecycle-ownership facts; registration does not itself establish ownership. Runtime status distinguishes Romy-managed runtimes from external registrations. In the current implementation, the existing probe and model-inventory endpoints return 409 for external entries. This is an API implementation gap, not a restriction on Romy's target inventory or permitted connector use. Backend CRUD changes Romy's registration only. |
 | Model catalogue and lifecycle | `GET /api/v1/models/catalog`, `GET /api/v1/models`, `GET /api/v1/backends/{id}/models`, `POST /api/v1/backends/{id}/models/install`, `POST /api/v1/backends/{id}/models/delete`, `GET /api/v1/catalog/ollama/search` | Inventory/catalogue, install and delete include Romy-managed runtimes only. Per-backend operations reject external registrations with 409. Installs/deletes require `approved: true`; Core coordinates only managed stores. |
 | Capability assignments | `GET /api/v1/capabilities`, `GET /api/v1/models/assignments`, `PUT /api/v1/models/assignments/{capability}`, `DELETE /api/v1/models/assignments/{capability}` | Assignments may target managed backends only. Core rejects external targets; a pre-existing external assignment is shown as unavailable until the Romy-side assignment is cleared. |
 | Runtime | `GET /api/v1/runtime`, `GET /api/v1/runtime/settings`, `PUT /api/v1/runtime/settings`, `POST /api/v1/runtime/providers`, `DELETE /api/v1/runtime/providers/{id}`, `POST /api/v1/runtime/providers/{id}/start`, `POST /api/v1/runtime/providers/{id}/stop` | Runtime supervision currently supports explicitly managed local Ollama child processes. Existing endpoints are external by default; Core does not adopt or signal external processes. Removing a runtime registration does not stop or delete an external service. |
@@ -49,14 +49,19 @@ available permissions and verified capabilities allow it. Romy must not
 silently adopt, stop, alter or take ownership of an external process, its
 database, model store or workflow.
 
-**Current implementation gap:** this branch's existing Manager/Core behavior
-is narrower than the target. External registrations are currently awareness
-records; the current backend probe/model-inventory paths and assignments reject
-external registrations, and connector execution currently requires managed
-ownership. Those are implementation restrictions to be addressed by the
-connector/resource-management work, not the final Romy design. The
-whole-store `romy-store-migrate` utility is a separate verified data copy and
-does not grant ongoing API or lifecycle ownership.
+**Current implementation gap:** this branch's existing Manager/Core API
+behavior is narrower than the target. The backend-registration endpoints
+record connection/configuration and ownership facts, but the current
+backend-specific probe/model-inventory paths and model assignments reject
+external registrations; the initial connector execution path also requires
+managed ownership. These are limitations of the currently implemented
+operations, not a policy that external resources are merely for awareness or
+excluded from Romy's unified inventory. The target is to inventory resources
+at all four protection levels and use an external resource through its
+available connector interface when that operation is supported, verified and
+permitted, without taking over its lifecycle. The whole-store
+`romy-store-migrate` utility is a separate verified data copy and does not
+grant ongoing API or lifecycle ownership.
 
 ## Storage ownership boundaries
 
@@ -83,10 +88,13 @@ integrity workflow.
 ### Repeatable diagnostic tests
 
 Core currently exposes read-only hardware diagnostics, managed-backend
-probes and managed-backend model inventory. External registrations are not
-probed or inventoried in this build; this is a known gap against the target
-resource-inventory policy above. Storage diagnostics inspect Romy-owned
-locations; model-store discovery groups Romy-managed provider stores only.
+probes and managed-backend model inventory. The existing backend-specific
+probe and inventory endpoints reject external registrations; connector-based
+external discovery/inventory and permitted interface use are not yet wired
+through the common contract in this build. This is an implementation gap, not
+an exclusion from Romy's unified resource inventory. Storage diagnostics
+inspect Romy-owned locations; model-store discovery currently groups
+Romy-managed provider stores only.
 The API does not yet expose a first-class diagnostic test registry, test-run
 operation or persisted test report.
 
