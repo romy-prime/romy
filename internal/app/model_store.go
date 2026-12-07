@@ -21,13 +21,20 @@ type modelStoreBinding struct {
 	Identity  storage.PhysicalStoreIdentity
 }
 
-// resolveModelStore prefers a live local listener environment, then the
-// managed runtime environment used when the process is stopped, then an
-// explicit backend path, and finally one unambiguous provider-store mapping.
+// resolveModelStore resolves stores only for provider runtimes explicitly
+// managed by Romy. External registrations remain isolated endpoint records.
 func resolveModelStore(cfg config.Config, backend config.Backend) (modelStoreBinding, error) {
 	provider := strings.ToLower(strings.TrimSpace(backend.Provider))
 	if provider == "" {
 		return modelStoreBinding{}, fmt.Errorf("backend %q has no provider identity", backend.ID)
+	}
+	if !hasManagedRuntime(cfg, backend.ID) {
+		return modelStoreBinding{
+			ID: "backend:" + backend.ID,
+			Key: provider + "\x00backend:" + backend.ID,
+			Consumers: []config.Backend{backend},
+			Source: "external-backend-not-inspected",
+		}, nil
 	}
 	path, source, err := backendStorePath(cfg, backend)
 	if err != nil {
@@ -52,18 +59,14 @@ func resolveModelStore(cfg config.Config, backend config.Backend) (modelStoreBin
 		case 0:
 			// Store identity remains endpoint-local until positively discovered.
 		case 1:
-			// A configured store is not evidence that an external listener uses
-			// it. Only Romy-managed runtimes inherit the configured mapping.
-			if hasManagedRuntime(cfg, backend.ID) {
-				selected = matches[0]
-				path, err = canonicalModelStorePath(selected.Path)
-				if err != nil {
-					return modelStoreBinding{}, err
-				}
-				source = "configured-provider-store"
-			} else {
-				source = "external-endpoint-unresolved"
+			// A configured provider store is only a fallback for an endpoint
+			// whose runtime lifecycle is explicitly owned by Romy.
+			selected = matches[0]
+			path, err = canonicalModelStorePath(selected.Path)
+			if err != nil {
+				return modelStoreBinding{}, err
 			}
+			source = "configured-provider-store"
 		default:
 			return modelStoreBinding{}, fmt.Errorf("backend %q has %d enabled %s stores and no effective model path; configure a backend storage_path or runtime OLLAMA_MODELS", backend.ID, len(matches), provider)
 		}
@@ -91,7 +94,7 @@ func resolveModelStore(cfg config.Config, backend config.Backend) (modelStoreBin
 	}
 
 	for _, candidate := range cfg.Backends {
-		if !candidate.Enabled || !strings.EqualFold(candidate.Provider, provider) {
+		if !candidate.Enabled || !hasManagedRuntime(cfg, candidate.ID) || !strings.EqualFold(candidate.Provider, provider) {
 			continue
 		}
 		candidateBinding, bindErr := resolveModelStoreSingle(cfg, candidate)
@@ -109,6 +112,13 @@ func resolveModelStore(cfg config.Config, backend config.Backend) (modelStoreBin
 
 func resolveModelStoreSingle(cfg config.Config, backend config.Backend) (modelStoreBinding, error) {
 	provider := strings.ToLower(strings.TrimSpace(backend.Provider))
+	if !hasManagedRuntime(cfg, backend.ID) {
+		return modelStoreBinding{
+			ID: "backend:" + backend.ID,
+			Key: provider + "\x00backend:" + backend.ID,
+			Source: "external-backend-not-inspected",
+		}, nil
+	}
 	path, source, err := backendStorePath(cfg, backend)
 	if err != nil {
 		return modelStoreBinding{}, err
@@ -166,14 +176,8 @@ func enabledProviderStores(cfg config.Config, provider string) []*config.Provide
 
 func backendStorePath(cfg config.Config, backend config.Backend) (string, string, error) {
 	provider := strings.ToLower(strings.TrimSpace(backend.Provider))
-	if provider == "ollama" {
-		if process, err := storage.DiscoverTCPListenerProcess("/proc", backend.BaseURL); err == nil {
-			if path, source, pathErr := ollamaProcessStorePath(process.Environment); pathErr == nil {
-				return path, source, nil
-			} else {
-				return "", "listener-process-environment", pathErr
-			}
-		}
+	if !hasManagedRuntime(cfg, backend.ID) {
+		return "", "external-backend-not-inspected", nil
 	}
 	for _, runtime := range cfg.Runtime.Providers {
 		if runtime.BackendID != backend.ID || !strings.EqualFold(runtime.Management, "managed") {
@@ -202,17 +206,20 @@ func backendStorePath(cfg config.Config, backend config.Backend) (string, string
 func ollamaProcessStorePath(environment map[string]string) (string, string, error) {
 	if raw := strings.TrimSpace(environment["OLLAMA_MODELS"]); raw != "" {
 		path, err := canonicalModelStorePath(raw)
-		return path, "listener-process-environment", err
+		return path, "managed-runtime-environment", err
 	}
 	if home := strings.TrimSpace(environment["HOME"]); home != "" {
 		path, err := canonicalModelStorePath(filepath.Join(home, ".ollama", "models"))
-		return path, "listener-process-home-default", err
+		return path, "managed-runtime-home-default", err
 	}
 	return "", "unresolved", fmt.Errorf("Ollama process environment has neither OLLAMA_MODELS nor HOME")
 }
 
 func configuredModelStorePath(cfg config.Config, backend config.Backend) (string, string, error) {
 	provider := strings.ToLower(strings.TrimSpace(backend.Provider))
+	if !hasManagedRuntime(cfg, backend.ID) {
+		return "", "", nil
+	}
 	if provider == "ollama" {
 		for _, runtime := range cfg.Runtime.Providers {
 			if runtime.BackendID == backend.ID && strings.EqualFold(runtime.Management, "managed") {

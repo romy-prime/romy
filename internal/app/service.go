@@ -20,7 +20,6 @@ import (
 	"romy/internal/hardware"
 	"romy/internal/jobs"
 	"romy/internal/modelcatalog"
-	"romy/internal/ollama"
 	"romy/internal/providers"
 	"romy/internal/runtimes"
 	"romy/internal/storage"
@@ -73,35 +72,13 @@ func (s *Service) bootstrapIfEmpty() error {
 	if len(s.Config.Snapshot().Backends) > 0 {
 		return nil
 	}
-	// Do not probe or register an Ollama endpoint when this build did not
-	// register the Ollama adapter. Provider discovery must follow installed
-	// capabilities, not make Ollama an implicit hard dependency.
-	if _, ok := s.Providers.Get("ollama"); !ok {
-		return nil
-	}
+	// Import legacy configuration only. Romy does not scan or probe provider
+	// endpoints to discover services it does not own.
 	legacyPath := LegacyConfigPath()
 	if raw, err := os.ReadFile(legacyPath); err == nil {
 		var legacy map[string]any
 		if json.Unmarshal(raw, &legacy) == nil {
 			return s.importLegacy(legacyPath, legacy)
-		}
-	}
-	// Only probe the standard local Ollama port and the three ports used by the
-	// supplied legacy source. A responding service is registered as unclassified;
-	// the port number is not treated as proof of CPU/iGPU/GPU placement.
-	for _, candidate := range []struct{ id, name, endpoint string }{
-		{"ollama-local", "Ollama (local)", "http://127.0.0.1:11434"},
-		{"ollama-legacy-11435", "Ollama at 127.0.0.1:11435", "http://127.0.0.1:11435"},
-		{"ollama-legacy-11436", "Ollama at 127.0.0.1:11436", "http://127.0.0.1:11436"},
-	} {
-		ctx, cancel := context.WithTimeout(context.Background(), 650*time.Millisecond)
-		_, probeErr := ollama.New(candidate.endpoint).Version(ctx)
-		cancel()
-		if probeErr == nil {
-			b := config.Backend{ID: candidate.id, Name: candidate.name, Provider: "ollama", BaseURL: candidate.endpoint, Enabled: true, ExecutionTarget: "unverified", TargetVerified: false, TargetSource: "endpoint-discovery"}
-			if err := s.Config.Update(func(c *config.Config) error { c.Backends = append(c.Backends, b); return nil }); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
@@ -148,6 +125,19 @@ func (s *Service) importLegacy(path string, legacy map[string]any) error {
 func stringValue(v any) string { s, _ := v.(string); return strings.TrimSpace(s) }
 
 func (s *Service) Backends() []config.Backend { return s.Config.Snapshot().Backends }
+
+// IsManagedBackend reports whether Romy explicitly owns this backend's
+// provider lifecycle. Missing or external runtime registrations are not owned.
+func (s *Service) IsManagedBackend(id string) bool {
+	return hasManagedRuntime(s.Config.Snapshot(), id)
+}
+
+func requireManagedBackend(cfg config.Config, id string) error {
+	if !hasManagedRuntime(cfg, id) {
+		return fmt.Errorf("backend %q is external; Romy leaves its service and workflows under its owner's control", id)
+	}
+	return nil
+}
 
 func (s *Service) GetBackend(id string) (config.Backend, bool) {
 	for _, b := range s.Config.Snapshot().Backends {
@@ -310,6 +300,9 @@ func (s *Service) ProbeBackend(ctx context.Context, id string) (BackendProbe, er
 	if !ok {
 		return BackendProbe{}, fmt.Errorf("backend %q not found", id)
 	}
+	if err := requireManagedBackend(s.Config.Snapshot(), id); err != nil {
+		return BackendProbe{}, err
+	}
 	preference := b.ExecutionTarget
 	if preference == "" {
 		preference = "unverified"
@@ -419,6 +412,9 @@ func (s *Service) ListModels(ctx context.Context, id string) ([]providers.ModelA
 	if !ok {
 		return nil, fmt.Errorf("backend %q not found", id)
 	}
+	if err := requireManagedBackend(s.Config.Snapshot(), id); err != nil {
+		return nil, err
+	}
 	if !b.Enabled {
 		return nil, fmt.Errorf("backend %q is disabled", id)
 	}
@@ -433,10 +429,14 @@ func (s *Service) ListModels(ctx context.Context, id string) ([]providers.ModelA
 // are deduplicated across execution endpoints; names alone are never treated
 // as proof that artifacts from different providers are identical.
 func (s *Service) ModelCatalogue(ctx context.Context) modelcatalog.Snapshot {
-	backends := s.Backends()
+	cfg := s.Config.Snapshot()
+	backends := cfg.Backends
 	inventories := make(map[string][]providers.ModelArtifact)
 	failures := make(map[string]error)
 	for _, backend := range backends {
+		if !hasManagedRuntime(cfg, backend.ID) {
+			continue
+		}
 		if !backend.Enabled {
 			failures[backend.ID] = errors.New("backend is disabled")
 			continue
@@ -460,6 +460,9 @@ func (s *Service) InstallModel(id, model string, approved bool) (jobs.Job, error
 	b, ok := s.GetBackend(id)
 	if !ok {
 		return jobs.Job{}, fmt.Errorf("backend %q not found", id)
+	}
+	if err := requireManagedBackend(s.Config.Snapshot(), id); err != nil {
+		return jobs.Job{}, err
 	}
 	if !b.Enabled {
 		return jobs.Job{}, fmt.Errorf("backend %q is disabled", id)
@@ -711,6 +714,9 @@ func (s *Service) DeleteModelContext(ctx context.Context, id, model string, appr
 	if !ok {
 		return fmt.Errorf("backend %q not found", id)
 	}
+	if err := requireManagedBackend(s.Config.Snapshot(), id); err != nil {
+		return err
+	}
 	if !b.Enabled {
 		return fmt.Errorf("backend %q is disabled", id)
 	}
@@ -805,6 +811,9 @@ func (s *Service) Assign(capabilityID, backendID, model string) error {
 	b, ok := s.GetBackend(backendID)
 	if !ok {
 		return fmt.Errorf("backend %q not found", backendID)
+	}
+	if err := requireManagedBackend(s.Config.Snapshot(), backendID); err != nil {
+		return err
 	}
 	if !b.Enabled {
 		return fmt.Errorf("backend %q is disabled", backendID)

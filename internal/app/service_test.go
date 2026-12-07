@@ -81,10 +81,21 @@ func newTestService(t *testing.T, backendURL string) *Service {
 	if err != nil {
 		t.Fatal(err)
 	}
+	modelsPath := filepath.Join(dir, "models")
+	if err := os.MkdirAll(modelsPath, 0o750); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.Update(func(c *config.Config) error {
 		c.Backends = []config.Backend{{
 			ID: "ollama-test", Name: "Ollama test", Provider: "ollama", BaseURL: backendURL,
 			Enabled: true, ExecutionTarget: "unverified", TargetVerified: false,
+		}}
+		c.ModelStorage.Stores = []config.ProviderModelStore{{
+			ID: "ollama-test-store", Provider: "ollama", Path: modelsPath, Enabled: true, Managed: true,
+		}}
+		c.Runtime.Providers = []config.ProviderRuntime{{
+			BackendID: "ollama-test", Management: "managed", Executable: "/usr/bin/ollama",
+			Environment: map[string]string{"OLLAMA_MODELS": modelsPath},
 		}}
 		return nil
 	}); err != nil {
@@ -95,6 +106,41 @@ func newTestService(t *testing.T, backendURL string) *Service {
 		t.Fatal(err)
 	}
 	return &Service{Config: store, Jobs: jm}
+}
+
+func registerTestManagedRuntime(t *testing.T, s *Service, backendID string) {
+	t.Helper()
+	if err := s.Config.Update(func(c *config.Config) error {
+		for _, runtime := range c.Runtime.Providers {
+			if runtime.BackendID == backendID {
+				return nil
+			}
+		}
+		c.Runtime.Providers = append(c.Runtime.Providers, config.ProviderRuntime{
+			BackendID: backendID, Management: "managed", Executable: "/usr/bin/test-provider",
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setTestRuntimeManagement(t *testing.T, s *Service, backendID, management string) {
+	t.Helper()
+	if err := s.Config.Update(func(c *config.Config) error {
+		for i := range c.Runtime.Providers {
+			if c.Runtime.Providers[i].BackendID == backendID {
+				c.Runtime.Providers[i].Management = management
+				return nil
+			}
+		}
+		c.Runtime.Providers = append(c.Runtime.Providers, config.ProviderRuntime{
+			BackendID: backendID, Management: management,
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func waitForJob(t *testing.T, s *Service, id string) jobs.Job {
@@ -273,6 +319,7 @@ func TestBackendRegistrationUsesRegisteredProviderAdapters(t *testing.T) {
 	if err := s.AddBackend(backend); err != nil {
 		t.Fatalf("registered non-Ollama provider rejected: %v", err)
 	}
+	registerTestManagedRuntime(t, s, "generic-local")
 	if err := s.Assign("conversation.respond", "generic-local", "test-model"); err != nil {
 		t.Fatalf("text-capable provider could not be assigned to text capability: %v", err)
 	}
@@ -297,6 +344,7 @@ func TestAssignmentRejectsProviderMissingRequiredModality(t *testing.T) {
 	if err := s.AddBackend(config.Backend{ID: "text-only", Name: "Text only", Provider: "text-only", BaseURL: "http://127.0.0.1:9002", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
+	registerTestManagedRuntime(t, s, "text-only")
 	// Existing vision generation/classification work may still need text prompts,
 	// but this test uses a hypothetical capability requiring image output.
 	if err := s.Assign("studio.prompt.gpu", "text-only", "text-model"); err != nil {
@@ -469,7 +517,11 @@ func newSharedStoreTestService(t *testing.T, endpoint string, state *coordinated
 			{ID: "ollama-gpu", Name: "Ollama GPU", Provider: "ollama", BaseURL: endpoint, Enabled: true, ExecutionTarget: "gpu"},
 			{ID: "ollama-cpu", Name: "Ollama CPU", Provider: "ollama", BaseURL: endpoint, Enabled: true, ExecutionTarget: "cpu"},
 		}
-		c.ModelStorage.Stores = []config.ProviderModelStore{{ID: "ollama-primary", Provider: "ollama", Label: "Shared Ollama store", Path: modelPath, Enabled: true}}
+		c.ModelStorage.Stores = []config.ProviderModelStore{{ID: "ollama-primary", Provider: "ollama", Label: "Shared Ollama store", Path: modelPath, Enabled: true, Managed: true}}
+		c.Runtime = config.RuntimeSettings{Mode: "system", Providers: []config.ProviderRuntime{
+			{BackendID: "ollama-gpu", Management: "managed", Executable: "/usr/bin/ollama", Environment: map[string]string{"OLLAMA_MODELS": modelPath}},
+			{BackendID: "ollama-cpu", Management: "managed", Executable: "/usr/bin/ollama", Environment: map[string]string{"OLLAMA_MODELS": modelPath}},
+		}}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -576,4 +628,67 @@ func TestModelAssignmentWaitsForSharedStoreCoordinator(t *testing.T) {
 	if assignment.BackendID != "ollama-cpu" || assignment.Model != "mistral" {
 		t.Fatalf("unexpected assignment after coordinated update: %#v", assignment)
 	}
+
+func TestExternalBackendIsRecordedButNeverInspectedOrUsed(t *testing.T) {
+	var mu sync.Mutex
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{}})
+	}))
+	defer server.Close()
+
+	s := newTestService(t, server.URL)
+	setTestRuntimeManagement(t, s, "ollama-test", "external")
+
+	if s.IsManagedBackend("ollama-test") {
+		t.Fatal("external backend was reported as Romy-managed")
+	}
+	if _, err := s.ProbeBackend(context.Background(), "ollama-test"); err == nil || !strings.Contains(err.Error(), "external") {
+		t.Fatalf("expected external probe to be refused, got %v", err)
+	}
+	if _, err := s.ListModels(context.Background(), "ollama-test"); err == nil || !strings.Contains(err.Error(), "external") {
+		t.Fatalf("expected external inventory request to be refused, got %v", err)
+	}
+	if _, err := s.InstallModel("ollama-test", "mistral", true); err == nil || !strings.Contains(err.Error(), "external") {
+		t.Fatalf("expected model installation through external service to be refused, got %v", err)
+	}
+	if err := s.DeleteModel("ollama-test", "mistral", true); err == nil || !strings.Contains(err.Error(), "external") {
+		t.Fatalf("expected model deletion through external service to be refused, got %v", err)
+	}
+	if err := s.Assign("conversation.respond", "ollama-test", "mistral"); err == nil || !strings.Contains(err.Error(), "external") {
+		t.Fatalf("expected external backend assignment to be refused, got %v", err)
+	}
+
+	catalogue := s.ModelCatalogue(context.Background())
+	if len(catalogue.Entries) != 0 {
+		t.Fatalf("external models appeared in Romy's catalogue: %#v", catalogue.Entries)
+	}
+	endpoints, _, err := s.routingCandidates(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(endpoints) != 0 {
+		t.Fatalf("external service entered Romy's routing candidates: %#v", endpoints)
+	}
+
+	discovery := s.DiscoverModelStores(context.Background())
+	if len(discovery.Backends) != 1 {
+		t.Fatalf("expected one acknowledged external registration, got %#v", discovery.Backends)
+	}
+	info := discovery.Backends[0]
+	if info.Management != "external" || info.Path != "" || info.Identity != nil ||
+		info.ProcessInspection != "" || info.ProviderLockStatus != "" {
+		t.Fatalf("external service was inspected or assigned a managed store: %#v", info)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if requests != 0 {
+		t.Fatalf("Romy made %d requests to the external service", requests)
+	}
+}
+
 }
