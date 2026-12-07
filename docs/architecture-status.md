@@ -4,6 +4,8 @@
 
 Romy is a reproducible, hardware-adaptive creative AI and production suite for a wide range of suitable systems. It orchestrates existing applications and runtimes rather than replacing Unreal Engine, Godot, ComfyUI, Ollama, Blender or FFmpeg.
 
+The product components are RomyCore (the local system application and system-services manager/controller), Romy-Face (the browser interface), Romy-Know, Romy-Think, Romy-Learn and Romy-Speak. These component names are distinct from GitHub repository names. The `romy` repository contains application source; `romycore` is the Gentoo packaging repository; `romy-docs` contains project documentation and durable recall. Component integrations remain incomplete where the implementation status below says so.
+
 
 ## Project-wide design authority
 
