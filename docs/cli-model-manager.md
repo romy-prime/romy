@@ -57,14 +57,25 @@ romyctl jobs cancel <job-id>
 romyctl catalog ollama search <query>
 ```
 
-Model installation and deletion require the explicit `--yes` flag and are
-available only through Romy-managed runtimes. External registrations are
-awareness-only: probes, inventory, catalogue collection, assignments,
-installs, deletes and routing never use them. Assignments require a managed
-backend and a model confirmed in managed inventory. Deletion is refused while
-a model is assigned, loaded by a managed consumer, or has an active download in
-that managed store. `router plan` validates against managed capabilities,
-endpoints and inventories only.
+In this current CLI implementation, model installation and deletion
+require the explicit `--yes` flag and are available only through
+Romy-managed runtimes. The current provider commands treat external
+registrations as awareness-only: probes, model inventory, catalogue
+collection, assignments, installs, deletes and routing do not use them.
+Assignments require a managed backend and a model confirmed in managed
+inventory. Deletion is refused while a model is assigned, loaded by a managed
+consumer, or has an active download in that managed store. The current
+`router plan` validates against managed capabilities, endpoints and
+inventories only.
+
+These restrictions describe the present Ollama/provider CLI implementation,
+not the final ecosystem design. Romy's accepted Level 1–4 resource protection
+model includes direct management, adapter management, detected-and-utilized
+resources, and catalogued/unsupported resources. The wider connector/resource
+inventory is to include permitted Level 3 APIs, CLIs and libraries without
+Romy taking over their process or storage lifecycle. Romy chooses suitable
+resources dynamically for the user's requested pipeline; she is not limited
+to a fixed provider/model menu.
 
 ## Initial provider support and boundaries
 
@@ -77,10 +88,12 @@ This is not yet the final provider-neutral model registry. Future adapters must 
 The user selects one top-level model-storage root. The CLI can register
 provider-native stores beneath that root or external/read-only filesystem
 stores. These are path registrations, not external service registrations:
-they do not grant Romy service lifecycle ownership or authorize use of an
-external backend in normal model workflows. `ProviderModelStore.Managed`
+they do not grant Romy service lifecycle ownership. `ProviderModelStore.Managed`
 means the path is derived beneath the chosen model root; it is not the same
-field as `ProviderRuntime.Management`. `model-storage prepare --yes` creates
+field as `ProviderRuntime.Management`. Neither field determines whether a
+connector may inventory or use a resource through its API/CLI/library interface;
+that is governed by the connector's capabilities and the accepted protection
+level. `model-storage prepare --yes` creates
 only configured managed directories; saving settings, inspecting diagnostics
 or removing a store registration never moves or deletes existing files. The
 independent `romy-store-migrate` command performs a read-only hash-verified
@@ -94,10 +107,11 @@ per-model external import workflow. See [`ollama-store-migration.md`](ollama-sto
 - The lock coordinates mutations submitted through this Romy Core and other Core processes sharing its state directory. The v12.5 Gentoo Ollama 0.40.18 patch adds a provider-side cross-process lock for direct API clients after it is integrated into the existing overlay and rebuilt. `model-storage discover` reports whether each listener exposes the expected provider-lock marker; direct clients remain unprotected until that marker is present.
 - A managed backend endpoint is not proof of a hardware target. `backends probe <id>` is restricted to Romy-managed runtimes and reports process-attributed NVIDIA/DRM device evidence, Vulkan-derived device role and known Ollama visibility overrides. External registrations are not probed.
 
-A separate, explicitly approved per-model import from an external source is
-the only permitted external model interaction. The current API/CLI slice does
-not yet expose that importer; an external backend must not be used as a
-workaround through probe, inventory, install, delete, routing or assignment.
+The current API/CLI slice does not expose a per-model external-source
+importer, and its external backend probe/inventory/routing/assignment paths
+remain disabled. This is the current provider implementation gap described
+above. It must not be read as a permanent ban on inventory or authorized use
+of Level 3 resources through the broader connector system.
 
 See [`task-routing.md`](task-routing.md) for the internal tiny-model dispatcher, route validation and current proposal-only boundary.
 
