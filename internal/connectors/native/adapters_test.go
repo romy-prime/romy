@@ -66,7 +66,7 @@ func TestOllamaGenerateTranslatesCommonRequestAndResponse(t *testing.T) {
 		t.Fatalf("unexpected Ollama options: %#v", got.Options)
 	}
 	if response.Text != "hello from Ollama" || !response.Done || response.FinishReason != "stop" ||
-		response.Usage.PromptTokens != 11 || response.Usage.CompletionTokens != 7 || response.Usage.TotalTokens != 18 {
+		response.Usage == nil || response.Usage.PromptTokens != 11 || response.Usage.CompletionTokens != 7 || response.Usage.TotalTokens != 18 {
 		t.Fatalf("unexpected normalized Ollama response: %#v", response)
 	}
 }
@@ -124,7 +124,7 @@ func TestLlamaCPPGenerateTranslatesCommonRequestAndResponse(t *testing.T) {
 		t.Fatalf("unexpected llama.cpp options: %#v", got)
 	}
 	if response.Text != "hello from llama.cpp" || !response.Done || response.FinishReason != "stop" ||
-		response.Usage.PromptTokens != 13 || response.Usage.CompletionTokens != 9 || response.Usage.TotalTokens != 22 {
+		response.Usage == nil || response.Usage.PromptTokens != 13 || response.Usage.CompletionTokens != 9 || response.Usage.TotalTokens != 22 {
 		t.Fatalf("unexpected normalized llama.cpp response: %#v", response)
 	}
 }
