@@ -60,21 +60,31 @@ The initial implementation verifies the Core service identity and displays
 the API version, health-check time, hardware summary, backend counts, runtime
 registration counts and recent-job counts.
 
-The Backends page shows configured endpoint records alongside explicit
-runtime ownership. An endpoint is Romy-managed only when its provider lifecycle
-is registered as managed. External entries are read-only awareness records:
-Manager offers no probe, edit, removal, inventory, assignment or provider
-lifecycle actions for them. Core does not query external services or inspect
-their processes or model stores.
+The Backends page is part of Romy's integrated configuration and
+management environment. It presents the resources and connector instances
+known to Core, their operational protection level, interfaces, capabilities,
+runtime observations and lifecycle ownership. The current build exposes only
+the subset of those controls implemented by Core; the current external
+awareness-only behavior is an implementation limitation, not the target
+resource policy.
 
-The Models page lists inventory, exposes the unified catalogue, and offers
-install/removal/job operations only for Romy-managed runtimes. Routing and
-capability assignments use managed runtimes only. External services are never
-normal model-operation targets. The sole permitted external interaction is an
-explicit model import into Romy's managed store; it must leave the source
-service, models and workflows untouched. A dedicated per-model import API and
-Manager workflow are not yet implemented in this branch; the whole-store
-migration utility is not a substitute.
+The Models page presents the resource inventory and model catalogue. Romy's
+target behavior is request-driven: Core resolves suitable resources and models
+for the requested pipeline from their connector facts and verified compatibility,
+rather than requiring the user to choose from a fixed provider/model menu.
+Romy marks a pipeline unavailable for a particular model when its required
+operations, formats, operators, runtime/device support or resource constraints
+are not met, and records why. Romy can use an authorized Level 3 interface
+without taking ownership of the external process or store; installation,
+updates, removal and other lifecycle operations remain subject to the resource's
+protection level and explicit operation authorization.
+
+The current build still limits model inventory, assignment, installation and
+deletion to Romy-managed provider runtimes. The dedicated external resource
+inventory/use path and per-model import API/UI are not yet implemented. These
+are known implementation gaps; they do not redefine the accepted target
+architecture. The whole-store migration utility is not a substitute for
+connector-based resource access.
 
 The Storage page edits Romy-owned application locations through Core, displays
 Core-owned mount/filesystem/capacity/write-access diagnostics, and configures
@@ -107,10 +117,14 @@ capabilities must be checked before each screen is built.
 1. Establish the native Qt application shell and a tested connection to the
    existing Core health endpoint.
 2. Map current OpenAPI operations to Manager views and identify actual gaps.
-3. Add model inventory, unified catalogue, approved install/removal and job
-   progress for Romy-managed runtimes only.
-4. Add capability assignments and runtime administration for Romy-managed
-   runtimes only; keep external registrations awareness-only.
+3. Continue Core-backed resource inventory and model catalogue integration,
+   preserving the current managed-provider install/removal safeguards while
+   extending discovery and authorized use according to the four protection
+   levels.
+4. Add capability assignment and runtime operations through Core. Determine
+   model/pipeline availability from actual connector, model, runtime, device
+   and workload compatibility; lifecycle actions remain limited by the
+   resource's protection level and operation authorization.
 5. Add management actions only where Core already owns the operation and its
    safety/approval rules.
 6. Add repeatable subsystem tests and structured logs through Core-owned
