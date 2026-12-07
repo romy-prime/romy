@@ -95,12 +95,21 @@ func (s *Service) PlanTask(ctx context.Context, task string) (routing.Plan, erro
 		}
 	}
 
+	// The small dispatcher is advisory. Core enforces unavailable media
+	// integrations deterministically so a text-only classifier cannot be
+	// substituted for an image-generation adapter.
+	unavailableIntegration := applyUnavailableIntegrationGuard(task, &proposal)
+
 	// Tiny local models can emit valid JSON while confusing neighboring text
 	// capabilities, adding speculative steps, or turning a generic request for
 	// routing advice into a clarification. Core grounds steps and questions in
 	// explicit task wording before validating the plan.
-	correctedCapability := applyExplicitCapabilityGuard(task, &proposal)
-	normalizedExplicitPlan := normalizeExplicitProposal(task, endpoints, &proposal)
+	correctedCapability := false
+	normalizedExplicitPlan := false
+	if !unavailableIntegration {
+		correctedCapability = applyExplicitCapabilityGuard(task, &proposal)
+		normalizedExplicitPlan = normalizeExplicitProposal(task, endpoints, &proposal)
+	}
 
 	plan := routing.Plan{
 		Task: task, Intent: strings.TrimSpace(proposal.Intent), Summary: strings.TrimSpace(proposal.Summary),
@@ -108,6 +117,9 @@ func (s *Service) PlanTask(ctx context.Context, task string) (routing.Plan, erro
 		Clarification: strings.TrimSpace(proposal.Clarification), Confidence: clampConfidence(proposal.Confidence),
 		RequiresApproval: true, DispatcherBackendID: dispatcher.backend.ID, DispatcherModel: modelID(dispatcher.model),
 		Candidates: endpoints, PlannedAt: time.Now().UTC(),
+	}
+	if unavailableIntegration {
+		plan.Warnings = append(plan.Warnings, "Core rejected image.intent.classify as a substitute for image generation; the ComfyUI image-generation adapter is unavailable")
 	}
 	if correctedCapability {
 		plan.Warnings = append(plan.Warnings, "Core corrected a mismatched dispatcher capability using explicit task wording")
@@ -151,6 +163,42 @@ func (s *Service) PlanTask(ctx context.Context, task string) (routing.Plan, erro
 		plan.Clarification = "The available capabilities could not form a supported pipeline for this request."
 	}
 	return plan, nil
+}
+
+// applyUnavailableIntegrationGuard prevents a text capability from
+// masquerading as an unavailable media-generation adapter. The dispatcher
+// prompt already describes this boundary; Core enforces it independently of
+// whether the model follows the prompt.
+func applyUnavailableIntegrationGuard(task string, proposal *routing.Proposal) bool {
+	if proposal == nil || !requestsImageGeneration(task) {
+		return false
+	}
+	proposal.Intent = "image generation"
+	proposal.Summary = "Image generation is not available because the ComfyUI image-generation adapter is not implemented in this Core build."
+	proposal.Steps = nil
+	proposal.Clarification = ""
+	proposal.MissingIntegrations = uniqueStrings(append(proposal.MissingIntegrations, "ComfyUI image-generation adapter"))
+	return true
+}
+
+func requestsImageGeneration(task string) bool {
+	t := " " + strings.ToLower(strings.TrimSpace(task)) + " "
+	t = strings.NewReplacer("-", " ", "_", " ", "’", "'", "\n", " ", "\t", " ").Replace(t)
+	for strings.Contains(t, "  ") {
+		t = strings.ReplaceAll(t, "  ", " ")
+	}
+	// Explicit classification/intent questions are served by the text
+	// classifier. They are not requests to generate an image.
+	if containsAnyPhrase(t,
+		"classify whether", "classification of whether", "determine whether",
+		"identify whether", "detect whether", "image intent", "image generation intent",
+		"should enter image generation",
+	) {
+		return false
+	}
+	verb := containsAnyPhrase(t, " generate ", " create ", " make ", " draw ", " render ", " paint ", " produce ")
+	artifact := containsAnyPhrase(t, " image ", " picture ", " illustration ", " artwork ", " painting ", " graphic ")
+	return verb && artifact
 }
 
 func (s *Service) routingCandidates(ctx context.Context) ([]routing.EndpointCandidate, map[string][]providers.ModelArtifact, error) {
