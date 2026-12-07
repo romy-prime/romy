@@ -348,6 +348,44 @@ func TestPlanTaskReportsMissingComfyUIIntegrationInsteadOfRoutingToTextModel(t *
 	}
 }
 
+func TestPlanTaskRejectsImageIntentClassifierForImageGenerationRequest(t *testing.T) {
+	// The live small model sometimes ignores the prompt rule and proposes the
+	// text-only intent classifier as if it could generate an image.
+	response := `{"intent":"image generation","summary":"Generate the requested image","steps":[{"capability_id":"image.intent.classify","backend_id":"ollama-cpu","model":"qwen2.5:0.5b","purpose":"Generate a cinematic image"}],"confidence":0.9}`
+	s, _ := newRoutingTestService(t, "", response)
+	plan, err := s.PlanTask(context.Background(), "Generate a cinematic image of a mountain observatory at night.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Steps) != 0 {
+		t.Fatalf("text-only image intent classifier must not be used as an image generator: %#v", plan.Steps)
+	}
+	if !containsAnyPhrase(strings.ToLower(strings.Join(plan.MissingIntegrations, " ")), "comfyui image-generation adapter") {
+		t.Fatalf("image generation must report its missing ComfyUI integration: %#v", plan.MissingIntegrations)
+	}
+	if plan.Feasible || plan.ReadyToExecute || plan.Clarification != "" {
+		t.Fatalf("unsupported image generation must be clearly unavailable, not executable or clarification-blocked: %#v", plan)
+	}
+	if !containsAnyPhrase(strings.ToLower(strings.Join(plan.Warnings, " ")), "rejected image.intent.classify") {
+		t.Fatalf("Core should disclose rejection of the classifier substitution: %#v", plan.Warnings)
+	}
+}
+
+func TestPlanTaskKeepsExplicitImageIntentClassificationAvailable(t *testing.T) {
+	response := `{"intent":"image intent classification","summary":"Classify the prompt intent","steps":[{"capability_id":"image.intent.classify","backend_id":"ollama-cpu","model":"qwen2.5:0.5b","purpose":"Determine whether image generation is requested"}],"confidence":0.9}`
+	s, _ := newRoutingTestService(t, "", response)
+	plan, err := s.PlanTask(context.Background(), "Classify whether this prompt expresses image-generation intent.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Steps) != 1 || plan.Steps[0].CapabilityID != "image.intent.classify" {
+		t.Fatalf("explicit image intent classification should still use its registered capability: %#v", plan.Steps)
+	}
+	if len(plan.MissingIntegrations) != 0 || !plan.Feasible || !plan.RequiresApproval {
+		t.Fatalf("intent classification must remain distinct from unsupported image generation: %#v", plan)
+	}
+}
+
 func TestPlanTaskFailsClearlyWhenNoTinyTextModelIsInstalled(t *testing.T) {
 	s, _ := newRoutingTestService(t, "", `{}`)
 	if err := s.Config.Update(func(c *config.Config) error {
