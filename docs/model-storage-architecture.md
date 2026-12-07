@@ -22,7 +22,18 @@ The three legacy endpoints in the supplied Romy source (`11434`, `11435`, `11436
 
 Romy resolves only enabled backends explicitly registered as managed against the configured provider stores. An explicit managed backend `storage_path` takes precedence; otherwise a single enabled provider store is the unambiguous mapping. When several stores exist and a managed backend has no explicit mapping, Romy refuses to guess. The canonical provider + path becomes the managed store identity, and only managed backends resolving to that identity are recorded as consumers. External registrations are not path-resolved and never join a managed consumer group.
 
-For the ZN2 v12.5 configuration, `ollama-primary` is the single configured Ollama store at `/srv/models/providers/ollama/models`. The CUDA, AMD Vulkan and CPU endpoints are three execution consumers of that one store, not three physical model stores. Store membership is resolved from each managed runtime's configured environment while it is stopped or running, and explicit managed store mappings. Romy does not inspect listener processes for external registrations. Existing managed directories are grouped by filesystem device+inode where available; a path-only identity is clearly marked as weaker evidence.
+For the ZN2 v12.5 configuration, `ollama-primary` is the single configured
+Ollama store at `/srv/models/providers/ollama/models`. The CUDA, AMD Vulkan
+and CPU endpoints are three execution consumers of that one store, not three
+physical model stores. While a managed Ollama runtime is running, Romy resolves
+the effective store from that managed listener's `OLLAMA_MODELS` or `HOME`
+environment. When stopped or not inspectable, it uses the managed runtime's
+configured environment, explicit managed backend path or one unambiguous
+managed provider-store mapping. A live/configured mismatch is reported, with
+the managed listener's actual path authoritative. External registrations are
+never inspected. Existing managed directories are grouped by filesystem
+device+inode where available; a path-only identity is clearly marked as
+weaker evidence.
 
 Romy v12.5 Core coordinates its own model-store mutations centrally:
 

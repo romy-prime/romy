@@ -92,6 +92,31 @@ func (s *Service) DiscoverModelStores(ctx context.Context) ModelStoreDiscovery {
 
 		path, source, pathErr := backendStorePath(cfg, backend)
 		if strings.EqualFold(backend.Provider, "ollama") {
+			process, processErr := storage.DiscoverTCPListenerProcess("/proc", backend.BaseURL)
+			if processErr != nil {
+				info.ProcessInspection = processErr.Error()
+				if path != "" {
+					info.Warning = appendWarning(info.Warning, "effective managed model path could not be independently confirmed from the listener process")
+				}
+			} else {
+				info.PID = process.PID
+				livePath, liveSource, liveErr := ollamaListenerStorePath(process.Environment)
+				if liveErr != nil {
+					info.ProcessInspection = liveErr.Error()
+					info.Warning = appendWarning(info.Warning, "managed listener was found but its effective Ollama model directory could not be established")
+				} else {
+					info.ProcessInspection = "managed listener process environment inspected"
+					expectedPath, expectedSource, expectedErr := configuredModelStorePath(cfg, backend)
+					if expectedErr == nil && expectedPath != "" {
+						expectedIdentity, expectedIdentityErr := storage.IdentifyPhysicalStore(backend.Provider, expectedPath)
+						liveIdentity, liveIdentifyErr := storage.IdentifyPhysicalStore(backend.Provider, livePath)
+						if expectedIdentityErr == nil && liveIdentifyErr == nil && expectedIdentity.Key != liveIdentity.Key {
+							info.Warning = appendWarning(info.Warning, "live managed listener model directory differs from configured "+expectedSource+" path; live process path is authoritative")
+						}
+					}
+					path, source, pathErr = livePath, liveSource, nil
+				}
+			}
 			if info.RuntimeState == "running" {
 				lockStatus, lockVersion, lockErr := inspectOllamaProviderLock(ctx, backend.BaseURL)
 				info.ProviderLockStatus, info.ProviderLockVersion = lockStatus, lockVersion

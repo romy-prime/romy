@@ -181,6 +181,15 @@ func backendStorePath(cfg config.Config, backend config.Backend) (string, string
 	if !hasManagedRuntime(cfg, backend.ID) {
 		return "", "external-backend-not-inspected", nil
 	}
+	if provider == "ollama" {
+		if process, err := storage.DiscoverTCPListenerProcess("/proc", backend.BaseURL); err == nil {
+			path, source, pathErr := ollamaListenerStorePath(process.Environment)
+			if pathErr != nil {
+				return "", source, pathErr
+			}
+			return path, source, nil
+		}
+	}
 	for _, runtime := range cfg.Runtime.Providers {
 		if runtime.BackendID != backend.ID || !strings.EqualFold(runtime.Management, "managed") {
 			continue
@@ -198,6 +207,18 @@ func backendStorePath(cfg config.Config, backend config.Backend) (string, string
 		return path, "backend-storage-path", err
 	}
 	return "", "unresolved", nil
+}
+
+func ollamaListenerStorePath(environment map[string]string) (string, string, error) {
+	if raw := strings.TrimSpace(environment["OLLAMA_MODELS"]); raw != "" {
+		path, err := canonicalModelStorePath(raw)
+		return path, "managed-listener-process-environment", err
+	}
+	if home := strings.TrimSpace(environment["HOME"]); home != "" {
+		path, err := canonicalModelStorePath(filepath.Join(home, ".ollama", "models"))
+		return path, "managed-listener-process-home-default", err
+	}
+	return "", "managed-listener-process-environment", fmt.Errorf("Ollama listener process environment has neither OLLAMA_MODELS nor HOME")
 }
 
 func ollamaRuntimeStorePath(environment map[string]string) (string, string, error) {
