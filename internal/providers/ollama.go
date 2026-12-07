@@ -19,6 +19,10 @@ func (OllamaAdapter) Info() Info {
 
 func (OllamaAdapter) ValidateModelID(modelID string) error { return ollama.ValidateModelName(modelID) }
 
+func (OllamaAdapter) NormalizeModelID(modelID string) string {
+	return ollama.NormalizeModelName(modelID)
+}
+
 func (OllamaAdapter) Version(ctx context.Context, backend config.Backend) (string, error) {
 	version, err := ollama.New(backend.BaseURL).Version(ctx)
 	return version.Version, err
