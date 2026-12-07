@@ -219,6 +219,109 @@ paths:
       responses:
         '200': { description: Store registration removed }
         '409': { $ref: '#/components/responses/Error' }
+  /connector-types:
+    get:
+      operationId: listConnectorTypes
+      summary: List connector definitions available to this Romy installation
+      description: >-
+        Returns the installed connector type profiles. A type profile describes
+        declared native protocols, operations, schemas, modalities, endpoint
+        bindings and limitations. It does not assert that any configured
+        connector instance is currently reachable or verified.
+      responses:
+        '200':
+          description: Available connector type profiles
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, connector_types]
+                properties:
+                  ok: { type: boolean, const: true }
+                  connector_types:
+                    type: array
+                    items: { $ref: '#/components/schemas/ConnectorTypeSummary' }
+  /connector-types/{type_id}:
+    parameters:
+      - name: type_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      operationId: getConnectorType
+      summary: Get a connector type profile
+      responses:
+        '200':
+          description: Complete connector definition and native operation mappings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConnectorTypeProfile' }
+        '404': { $ref: '#/components/responses/Error' }
+  /connectors:
+    get:
+      operationId: listConnectorInstances
+      summary: List configured connector instances
+      description: >-
+        Returns configured instances and their lifecycle ownership separately
+        from API connectivity and capability verification. Listing instances
+        does not imply that Romy has probed them.
+      responses:
+        '200':
+          description: Configured connector instances
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, connectors]
+                properties:
+                  ok: { type: boolean, const: true }
+                  connectors:
+                    type: array
+                    items: { $ref: '#/components/schemas/ConnectorInstanceSummary' }
+  /connectors/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      operationId: getConnectorInstance
+      summary: Get a configured connector instance
+      responses:
+        '200':
+          description: Connector instance configuration and latest observations
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConnectorInstanceSummary' }
+        '404': { $ref: '#/components/responses/Error' }
+  /connectors/{id}/capabilities:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      operationId: getConnectorCapabilities
+      summary: Get declared and observed capabilities for a connector instance
+      description: >-
+        Declared support is returned separately from detected and verified
+        instance state. Unknown or unverified capabilities must not be
+        represented as currently available.
+      responses:
+        '200':
+          description: Capability declarations and latest runtime observations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, connector_id, capabilities]
+                properties:
+                  ok: { type: boolean, const: true }
+                  connector_id: { type: string }
+                  capabilities:
+                    type: array
+                    items: { $ref: '#/components/schemas/ConnectorCapability' }
+        '404': { $ref: '#/components/responses/Error' }
   /providers:
     get:
       operationId: listRegisteredProviders
@@ -502,6 +605,109 @@ components:
               ok: { type: boolean, const: false }
               error: { type: string }
   schemas:
+    ConnectorTypeSummary:
+      type: object
+      required: [id, name, category, definition_version]
+      properties:
+        id: { type: string, description: Stable connector type identifier }
+        name: { type: string }
+        category:
+          type: string
+          enum: [inference, image-generation, speech, media-processing, knowledge, application, other]
+        definition_version: { type: string }
+        description: { type: string }
+        protocols:
+          type: array
+          items: { type: string }
+    ConnectorTypeProfile:
+      allOf:
+        - { $ref: '#/components/schemas/ConnectorTypeSummary' }
+        - type: object
+          required: [operations, limitations]
+          properties:
+            version_constraints:
+              type: array
+              items:
+                type: object
+                properties:
+                  component: { type: string }
+                  minimum: { type: string }
+                  maximum: { type: string }
+                  notes: { type: string }
+            modalities:
+              type: array
+              items: { type: string }
+            resources:
+              type: array
+              items: { type: string }
+            operations:
+              type: array
+              items: { $ref: '#/components/schemas/ConnectorOperation' }
+            limitations:
+              type: array
+              items: { type: string }
+            lifecycle:
+              type: object
+              description: Lifecycle actions supported by the connector type; independent of instance ownership.
+              properties:
+                start: { type: boolean }
+                stop: { type: boolean }
+                install: { type: boolean }
+                update: { type: boolean }
+    ConnectorOperation:
+      type: object
+      required: [id, support, modality]
+      properties:
+        id: { type: string, description: Stable Romy operation identifier }
+        support: { type: string, enum: [native, translated, conditional, unsupported] }
+        modality: { type: string }
+        description: { type: string }
+        native_bindings:
+          type: array
+          items:
+            type: object
+            required: [protocol, method, path]
+            properties:
+              protocol: { type: string }
+              method: { type: string }
+              path: { type: string }
+              request_schema: { type: string }
+              response_schema: { type: string }
+              request_transform: { type: string }
+              response_transform: { type: string }
+              streaming: { type: boolean }
+              version_conditions:
+                type: array
+                items: { type: string }
+        input_schema: { type: object, additionalProperties: true }
+        output_schema: { type: object, additionalProperties: true }
+        limitations:
+          type: array
+          items: { type: string }
+    ConnectorInstanceSummary:
+      type: object
+      required: [id, type_id, name, enabled, ownership, connectivity]
+      properties:
+        id: { type: string }
+        type_id: { type: string }
+        name: { type: string }
+        enabled: { type: boolean }
+        base_url: { type: string, format: uri }
+        ownership: { type: string, enum: [managed, external] }
+        connectivity: { type: string, enum: [unknown, reachable, unreachable] }
+        version: { type: string }
+        last_checked_at: { type: string, format: date-time }
+        detail: { type: string }
+    ConnectorCapability:
+      type: object
+      required: [operation_id, declared, observed]
+      properties:
+        operation_id: { type: string }
+        declared: { type: string, enum: [supported, unsupported, conditional] }
+        observed: { type: string, enum: [unknown, detected, verified, unavailable] }
+        checked_at: { type: string, format: date-time }
+        evidence: { type: string }
+        detail: { type: string }
     TaskRoutePlan:
       type: object
       required: [task, steps, feasible, ready_to_execute, requires_approval, confidence, dispatcher_backend_id, dispatcher_model, candidates, planned_at]
