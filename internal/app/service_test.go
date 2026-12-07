@@ -850,3 +850,82 @@ func TestConnectorOnlyBackendCanBeRegisteredWithoutModelLifecycleAdapter(t *test
 		t.Fatalf("connector-only backend unexpectedly acquired model inventory semantics: %v", err)
 	}
 }
+
+
+func TestModelCatalogueIncludesLlamaCPPServedModelWithoutLifecycleMutations(t *testing.T) {
+	var inventoryRequests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
+			t.Errorf("unexpected llama.cpp inventory request: %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusNotFound)
+			return
+		}
+		inventoryRequests++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": "list",
+			"data": []any{map[string]any{
+				"id": "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M",
+				"meta": map[string]any{"size": 3_000_000_000, "n_params": 4_000_000_000},
+			}},
+		})
+	}))
+	defer server.Close()
+
+	root := t.TempDir()
+	configPath := filepath.Join(root, "config.json")
+	store, err := config.NewStore(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(c *config.Config) error {
+		c.Backends = append(c.Backends, config.Backend{
+			ID: "llama-managed", Name: "llama.cpp server", Provider: "llama.cpp",
+			BaseURL: server.URL, Enabled: true,
+		})
+		c.Runtime.Providers = append(c.Runtime.Providers, config.ProviderRuntime{
+			BackendID: "llama-managed", Management: "managed", Executable: "/usr/bin/llama-server",
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewServiceWithProviders(configPath, filepath.Join(root, "jobs.json"), providers.OllamaAdapter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close(context.Background()) })
+
+	catalogue := service.ModelCatalogue(context.Background())
+	if len(catalogue.Errors) != 0 {
+		t.Fatalf("catalogue reported inventory errors: %#v", catalogue.Errors)
+	}
+	if len(catalogue.Entries) != 1 {
+		t.Fatalf("catalogue entries = %#v, want the one served llama.cpp model", catalogue.Entries)
+	}
+	entry := catalogue.Entries[0]
+	if entry.Name != "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M" || len(entry.Artifacts) != 1 {
+		t.Fatalf("unexpected catalogue entry: %#v", entry)
+	}
+	artifact := entry.Artifacts[0]
+	if len(artifact.Providers) != 1 || artifact.Providers[0] != "llama.cpp" ||
+		len(artifact.Installations) != 1 || artifact.Installations[0].BackendID != "llama-managed" ||
+		artifact.Installations[0].ModelID != entry.Name {
+		t.Fatalf("llama.cpp installation was not represented in the existing catalogue: %#v", artifact)
+	}
+	if artifact.SizeBytes != 3_000_000_000 || artifact.ParameterSize != "4.00B" {
+		t.Fatalf("served-model metadata was not adapted: %#v", artifact)
+	}
+	if artifact.Digest != "" || artifact.Format != "" || artifact.Quantization != "" {
+		t.Fatalf("connector inventory invented unavailable artifact identity/format metadata: %#v", artifact)
+	}
+
+	if _, err := service.InstallModel("llama-managed", entry.Name, true); err == nil || !strings.Contains(err.Error(), "no installed adapter") {
+		t.Fatalf("connector inventory unexpectedly gained model installation semantics: %v", err)
+	}
+	if err := service.DeleteModelContext(context.Background(), "llama-managed", entry.Name, true); err == nil || !strings.Contains(err.Error(), "no installed adapter") {
+		t.Fatalf("connector inventory unexpectedly gained model deletion semantics: %v", err)
+	}
+	if inventoryRequests != 1 {
+		t.Fatalf("expected exactly one read-only inventory request, got %d", inventoryRequests)
+	}
+}
