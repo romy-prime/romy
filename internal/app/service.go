@@ -546,6 +546,9 @@ func (s *Service) InstallModel(id, model string, approved bool) (jobs.Job, error
 	s.pullCancels[job.ID] = pullCancel
 	s.pullsMu.Unlock()
 	go s.runModelPull(pullCtx, job.ID, b, model, adapter, binding, pullCancel)
+	// Return the provider's canonical identifier while retaining the exact
+	// submitted value in persisted job history and assignment records.
+	job.Model = normalizeProviderModelID(adapter, model)
 	return job, nil
 }
 
