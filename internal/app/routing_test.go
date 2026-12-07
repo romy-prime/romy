@@ -308,6 +308,22 @@ func TestExplicitCapabilityResolverDoesNotTreatImageIntentAsProofreading(t *test
 	}
 }
 
+func TestPlanTaskRejectsIncompleteExplicitMultiCapabilityProposal(t *testing.T) {
+	response := `{"intent":"research extraction","summary":"Extract key facts","steps":[{"capability_id":"research.extract","backend_id":"ollama-gpu","model":"qwen2.5-coder:1.5b","purpose":"Extract key facts from the PDF"}],"confidence":0.9}`
+	s, _ := newRoutingTestService(t, "", response)
+	task := "Extract the key facts from this PDF and synthesize the findings into a final answer."
+	plan, err := s.PlanTask(context.Background(), task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Feasible || plan.ReadyToExecute {
+		t.Fatalf("dispatcher must not mark an incomplete explicit multi-capability task feasible: %#v", plan)
+	}
+	if !strings.Contains(strings.Join(plan.ValidationErrors, " "), "research.synthesize") {
+		t.Fatalf("validation should identify the omitted explicit synthesis step: %#v", plan.ValidationErrors)
+	}
+}
+
 func TestPlanTaskRejectsInventedBackendAndModel(t *testing.T) {
 	response := `{"intent":"proofread text","steps":[{"capability_id":"text.proofread","backend_id":"ollama-nonexistent","model":"made-up-model"}],"confidence":0.99}`
 	s, _ := newRoutingTestService(t, "", response)
