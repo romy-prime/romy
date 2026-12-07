@@ -19,6 +19,10 @@
 - Assignment is rejected unless the model is confirmed in a Romy-managed
   backend's inventory. External backends are never assignment targets.
 - A model cannot be deleted while assigned to a Romy capability or while its own pull is active.
+- Provider adapters define model-ID normalization when a provider has equivalent
+  identifiers. Ollama IDs without an explicit tag are canonicalized to
+  `:latest`, so `model` and `model:latest` refer to the same installation for
+  duplicate checks, assignments, runtime residency, deletion and pull verification.
 - A backend cannot be removed while it has active jobs.
 - Ollama owns its model-store location and native file layout; Romy asks a
   selected Romy-managed Ollama endpoint to pull/delete models rather than
