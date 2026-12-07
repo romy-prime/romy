@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feature/romy-manager-qt6-foundation
+      - feature/connector-api-foundation
     paths:
       - "manager/**"
       - ".github/workflows/manager-qt6.yml"
