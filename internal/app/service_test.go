@@ -15,6 +15,7 @@ import (
 
 	"romy/internal/config"
 	"romy/internal/connectors"
+	"romy/internal/connectors/native"
 	"romy/internal/hardware"
 	"romy/internal/jobs"
 	"romy/internal/ollama"
@@ -811,5 +812,30 @@ func TestCoreConnectorDispatchRequiresEnabledManagedInstance(t *testing.T) {
 	}
 	if adapter.calls != 1 {
 		t.Fatalf("disabled connector reached adapter: calls=%d", adapter.calls)
+	}
+}
+
+
+func TestConnectorOnlyBackendCanBeRegisteredWithoutModelLifecycleAdapter(t *testing.T) {
+	s := newTestService(t, "http://127.0.0.1:11434")
+	execution, err := connectors.NewExecutionRegistry(connectors.BuiltinRegistry(), native.LlamaCPP{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ConnectorExecution = execution
+
+	backend := config.Backend{
+		ID: "llama-local", Name: "llama.cpp local", Provider: "llama.cpp",
+		BaseURL: "http://127.0.0.1:8080", Enabled: true,
+	}
+	if err := s.AddBackend(backend); err != nil {
+		t.Fatalf("register connector-only backend: %v", err)
+	}
+	registerTestManagedRuntime(t, s, "llama-local")
+	if !s.IsManagedBackend("llama-local") {
+		t.Fatal("connector-only backend runtime was not recognized as managed")
+	}
+	if _, err := s.ListModels(context.Background(), "llama-local"); err == nil || !strings.Contains(err.Error(), "no installed adapter") {
+		t.Fatalf("connector-only backend unexpectedly acquired model inventory semantics: %v", err)
 	}
 }
