@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -333,7 +334,7 @@ void RuntimePage::showSelectedDetails()
     if (!startedAt.isEmpty()) {
         const QDateTime started = QDateTime::fromString(startedAt, Qt::ISODateWithMs);
         lines << tr("Started: %1").arg(started.isValid()
-            ? started.toLocalTime().toString(Qt::DefaultLocaleLongDate) : startedAt);
+            ? QLocale().toString(started.toLocalTime(), QLocale::LongFormat) : startedAt);
     }
     if (!registration.isEmpty()) {
         lines << QString();
