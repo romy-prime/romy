@@ -451,10 +451,6 @@ func (s *Server) probeBackend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("backend %q not found", id))
 		return
 	}
-	if !s.app.IsManagedBackend(id) {
-		writeError(w, http.StatusConflict, "external services are not probed or managed by Romy")
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 18*time.Second)
 	defer cancel()
 	out, err := s.app.ProbeBackend(ctx, r.PathValue("id"))
@@ -473,10 +469,6 @@ func (s *Server) listBackendModels(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if _, ok := s.app.GetBackend(id); !ok {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("backend %q not found", id))
-		return
-	}
-	if !s.app.IsManagedBackend(id) {
-		writeError(w, http.StatusConflict, "external service model inventory is not queried by Romy")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 18*time.Second)
