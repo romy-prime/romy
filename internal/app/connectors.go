@@ -7,7 +7,6 @@ import (
 	"fmt"
 
 	"romy/internal/connectors"
-	"romy/internal/config"
 )
 
 // ExecuteConnectorOperation is the Core dispatch boundary for native connector
@@ -33,11 +32,10 @@ func (s *Service) ExecuteConnectorOperation(
 		return nil, fmt.Errorf("connector instance %q is disabled", backendID)
 	}
 
-	// Backends are local execution targets. Process ownership is independent:
-	// a locally running package-managed service may be used without Romy
-	// acquiring authority to start, stop or mutate its lifecycle.
-	if err := config.ValidateLocalBackendURL(backend.BaseURL); err != nil {
-		return nil, fmt.Errorf("backend %q is not a local execution target: %w", backend.ID, err)
+	// External endpoints remain awareness-only until API-use authorization is
+	// represented independently from process/model lifecycle ownership.
+	if err := requireManagedBackend(s.Config.Snapshot(), backend.ID); err != nil {
+		return nil, err
 	}
 	if s.ConnectorExecution == nil {
 		return nil, errors.New("connector execution is not configured")
