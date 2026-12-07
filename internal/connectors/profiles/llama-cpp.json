@@ -16,24 +16,21 @@
     },
     {
       "id": "resource.models.list",
-      "support": "conditional",
+      "support": "native",
       "modality": "models",
       "native_bindings": [
         {
           "protocol": "openai-compatible",
           "method": "GET",
           "path": "/v1/models",
-          "response_transform": "openai-model-list-to-romy-resources",
-          "conditions": ["Reports served/routed models, not a filesystem-wide model catalogue"]
-        },
-        {
-          "protocol": "http-json",
-          "method": "GET",
-          "path": "/props",
-          "response_transform": "single-served-model-properties"
+          "response_transform": "served-model-list-to-romy-resources",
+          "conditions": ["The standard single-model server reports the served model; metadata may be null while it is loading."]
         }
       ],
-      "limitations": ["Standard single-model server reports the served model, not every GGUF file on disk."]
+      "limitations": [
+        "Standard single-model server reports the served model, not every model file on disk.",
+        "The inventory does not include model files that are not served by this endpoint."
+      ]
     },
     {
       "id": "inference.generate",
