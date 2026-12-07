@@ -2,7 +2,7 @@
 
 Release version: `12.5`. See [`CHANGELOG-v12.5.md`](CHANGELOG-v12.5.md) for this release. v12.5 builds on the v12 system installation, the v11.1 Go Core runtime manager and the v12.4 task-router normalization; it preserves configuration schema 4 and the existing ZN2 migration.
 
-This repository is the first isolated backend rebuild of Romy. It is a development foundation, not yet a full replacement for the existing Romy Studio installation. The original source archive is not modified by this project.
+This repository is the first isolated backend rebuild of Romy. It is a development foundation, not yet a full replacement for the existing Romy-Face installation. The original source archive is not modified by this project.
 
 
 ## Project design authority
@@ -48,17 +48,17 @@ romyctl capabilities list
 romyctl assignments list
 ```
 
-Model installation and deletion require explicit `--yes` approval. See [`docs/cli-model-manager.md`](docs/cli-model-manager.md) for model commands and [`docs/runtime-management.md`](docs/runtime-management.md) for provider lifecycle commands and current limitations. Romy Manager is the native C++/Qt 6 desktop client for configuration, administration, maintenance and diagnostics. It operates this existing Core through the same API; it does not implement backend management logic or manage providers independently. Romy Studio remains the separate browser-based creative interface. Both graphical applications and `romyctl` use the same Core operations. Gentoo systemd installation uses the `romycore:romycore` service identity and the single `romy.service` unit; see [`docs/systemd-installation.md`](docs/systemd-installation.md).
+Model installation and deletion require explicit `--yes` approval. See [`docs/cli-model-manager.md`](docs/cli-model-manager.md) for model commands and [`docs/runtime-management.md`](docs/runtime-management.md) for provider lifecycle commands and current limitations. RomyCore is Romy's local system application: the system-services stack, manager and controller, with a native C++/Qt 6 interface for configuration, administration, maintenance and diagnostics. The existing Go Core service provides the local operations/API used by that interface and `romyctl`; it is an internal service layer, not a separate product. Romy-Face is the browser interface and uses the same Core operations. Romy-Know, Romy-Think, Romy-Learn and Romy-Speak are distinct Romy components; their integrations and capabilities must be reported according to their actual implementation status. Gentoo systemd installation uses the `romycore:romycore` service identity and the single `romy.service` unit; see [`docs/systemd-installation.md`](docs/systemd-installation.md).
 
 ## API contract
 
-The versioned HTTP API is defined in [`api/openapi.yaml`](api/openapi.yaml). Romy Manager and Romy Studio must use this contract rather than invent route names, capability IDs or request fields.
+The versioned HTTP API is defined in [`api/openapi.yaml`](api/openapi.yaml). RomyCore's native interface and Romy-Face must use this contract rather than invent route names, capability IDs or request fields.
 
 The agreed ecosystem/resource model and request-time compatibility rules are documented in [`docs/ai-ecosystem-api-scope.md`](docs/ai-ecosystem-api-scope.md), [`docs/connector-api-foundation.md`](docs/connector-api-foundation.md) and [`docs/model-manager.md`](docs/model-manager.md). The single project rulebook is [`docs/project-governance.md`](docs/project-governance.md); the project's current work order is the Implementation order in [`docs/architecture-status.md`](docs/architecture-status.md).
 
-## Romy Manager
+## RomyCore native interface
 
-The native C++/Qt 6 desktop client is a separate CMake project under [`manager/`](manager/). It is Romy's configuration and backend-management client for the existing Core API. The current screens expose only the operations currently implemented by Core; the target is the unified, dynamically discovered resource inventory and request-driven management model, not a fixed menu of providers/tools. See [`manager/README.md`](manager/README.md), [`docs/manager-architecture.md`](docs/manager-architecture.md) and [`docs/manager-api-map.md`](docs/manager-api-map.md). It does not replace or launch the Go Core.
+The native C++/Qt 6 system interface is implemented as a separate CMake project under [`manager/`](manager/). It is the local system-application interface for RomyCore, not a separate product or competing backend. It uses the Go Core service operations for configuration, resource/backend administration, maintenance and diagnostics. The current screens expose only operations actually implemented by Core. See [`manager/README.md`](manager/README.md), [`docs/manager-architecture.md`](docs/manager-architecture.md) and [`docs/manager-api-map.md`](docs/manager-api-map.md). Romy-Face is the browser interface.
 
 ## Build
 
