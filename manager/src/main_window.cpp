@@ -223,10 +223,13 @@ QWidget *MainWindow::buildOverviewPage()
     createSummaryPanel(tr("Backends"), backendsSummaryLabel_, 0, 1);
     createSummaryPanel(tr("Runtime"), runtimeSummaryLabel_, 1, 0);
     createSummaryPanel(tr("Recent jobs"), jobsSummaryLabel_, 1, 1);
-    overviewLayout->setRowStretch(0, 1);
-    overviewLayout->setRowStretch(1, 1);
+    // Summary panels stay compact; unused page space remains below them rather
+    // than stretching four short summaries into oversized empty cards.
     overviewLayout->setColumnStretch(0, 1);
     overviewLayout->setColumnStretch(1, 1);
+    overviewLayout->setRowStretch(0, 0);
+    overviewLayout->setRowStretch(1, 0);
+    overviewLayout->setRowStretch(2, 1);
     return page;
 }
 
@@ -411,16 +414,15 @@ QWidget *MainWindow::buildStorageLocationsPage()
     storageDiagnosticsTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     storageDiagnosticsTable_->horizontalHeader()->setSectionResizeMode(9, QHeaderView::Stretch);
     storageDiagnosticsTable_->setMinimumHeight(170);
-    storageDiagnosticsTable_->setMaximumHeight(260);
+    storageDiagnosticsTable_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     diagnosticsLayout->addWidget(storageDiagnosticsTable_);
 
-    auto *sections = new QSplitter(Qt::Vertical, page);
-    sections->addWidget(locationsGroup);
-    sections->addWidget(diagnosticsGroup);
-    sections->setStretchFactor(0, 3);
-    sections->setStretchFactor(1, 2);
-    sections->setSizes({430, 230});
-    outerLayout->addWidget(sections, 1);
+    // The settings form has a predictable natural height. Keep it visible and
+    // give the diagnostics table the remaining page height.
+    locationsGroup->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
+    diagnosticsGroup->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    outerLayout->addWidget(locationsGroup);
+    outerLayout->addWidget(diagnosticsGroup, 1);
 
     connect(saveLocationsButton, &QPushButton::clicked,
             this, &MainWindow::saveStorageSettings);
