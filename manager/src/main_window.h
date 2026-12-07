@@ -98,6 +98,7 @@ private:
     QPushButton *probeBackendButton_ = nullptr;
     QJsonArray backends_;
     QJsonArray providers_;
+    QJsonArray connectorTypes_;
     QJsonArray runtimeProviders_;
 
     QTableWidget *installedModelsTable_ = nullptr;
