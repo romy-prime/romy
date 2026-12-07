@@ -16,6 +16,7 @@ class QTabWidget;
 class QTableWidget;
 class QTimer;
 class AssignmentsPage;
+class RuntimePage;
 
 class MainWindow final : public QMainWindow
 {
@@ -90,6 +91,7 @@ private:
 
     QTabWidget *pages_ = nullptr;
     AssignmentsPage *assignmentsPage_ = nullptr;
+    RuntimePage *runtimePage_ = nullptr;
     QTableWidget *backendsTable_ = nullptr;
     QPushButton *editBackendButton_ = nullptr;
     QPushButton *removeBackendButton_ = nullptr;
