@@ -147,6 +147,16 @@ func (r *ExecutionRegistry) Execute(
 	return append(json.RawMessage(nil), output...), nil
 }
 
+// HasAdapter reports whether an executable adapter is registered for a
+// connector type. It does not imply that every declared operation is implemented.
+func (r *ExecutionRegistry) HasAdapter(typeID string) bool {
+	if r == nil {
+		return false
+	}
+	_, ok := r.adapters[strings.ToLower(strings.TrimSpace(typeID))]
+	return ok
+}
+
 // TypeIDs returns the connector types for which executable adapters are
 // installed. It does not imply that every declared operation is implemented.
 func (r *ExecutionRegistry) TypeIDs() []string {
