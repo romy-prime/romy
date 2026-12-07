@@ -9,6 +9,37 @@ Romy is a reproducible, hardware-adaptive creative AI and production suite for a
 
 All work in this repository follows [the project governance rules](project-governance.md). The documented and explicitly agreed design is authoritative. Missing information must be requested rather than guessed, and any proposed change to the design or direction must be discussed and explicitly agreed with the owner before implementation. These rules apply across all Romy subsystems, not only connector work.
 
+## Accepted resource-management and compatibility design
+
+Romy is the full backend management and operation system for the selected AI
+ecosystem. The inventory covers models and model sources, inference engines,
+runtimes, applications, media and speech tools, libraries, utilities, formats
+and related assets. Romy maintains the unified resource inventory, connector
+facts, endpoint resolution, compatibility state and pipeline orchestration.
+
+The accepted protection levels are: **Level 1**, directly managed by Romy;
+**Level 2**, managed through an adapter; **Level 3**, detected and utilized
+without Romy owning installation/lifecycle; **Level 4**, catalogued/unsupported.
+These levels govern the degree of management authority, not whether a resource
+belongs in the inventory. An external lifecycle owner does not automatically
+make an otherwise permitted API/CLI/library interface unavailable.
+
+On a user's request, Romy dynamically selects and operates appropriate
+resources through Core. She is not constrained to a fixed menu of preselected
+providers, models or utilities. She checks every candidate model against the
+actual requested pipeline and records whether each model/pipeline pairing is
+suitable. If a required stage is unsupported or incompatible, that pipeline is
+marked unavailable for that model with the specific reason and evidence.
+
+The current build's managed-only provider/model restrictions and proposal-only
+router are implementation gaps against this target. Preserve the existing
+implementation facts in the status sections below; do not mistake those
+limitations for Romy's final resource-management policy. See
+[the ecosystem API scope](ai-ecosystem-api-scope.md),
+[the connector API foundation](connector-api-foundation.md),
+[the model manager contract](model-manager.md) and
+[the task router contract](task-routing.md).
+
 ## Current foundation
 
 - Go application service and versioned HTTP API, with API-only `romyctl` client.
