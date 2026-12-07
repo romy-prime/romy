@@ -234,6 +234,41 @@ func TestPlanTaskDropsParaphraseClarificationAndSelectsOneEndpointForAtomicTask(
 	}
 }
 
+func TestPlanTaskDropsUnrequestedCapabilityAndGenericPipelineQuestion(t *testing.T) {
+	response := `{"intent":"proofread","summary":"Proofread the supplied paragraph","steps":[{"capability_id":"text.proofread","backend_id":"ollama-gpu","model":"qwen2.5-coder:1.5b","purpose":"Correct spelling and grammar"},{"capability_id":"image.intent.classify","backend_id":"ollama-cpu","model":"qwen2.5:0.5b","purpose":"Classify image-generation intent"}],"clarification":"The user wants to proofread the paragraph and preserve its original meaning. Can you suggest a pipeline that meets these requirements?","confidence":0.9}`
+	s, _ := newRoutingTestService(t, "", response)
+	task := "Proofread this paragraph, correct spelling and grammar, and preserve its original meaning: Romy should choose the best available model and runtime for each task."
+	plan, err := s.PlanTask(context.Background(), task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Clarification != "" {
+		t.Fatalf("generic dispatcher pipeline request must not block an explicit task: %q", plan.Clarification)
+	}
+	if len(plan.Steps) != 1 || plan.Steps[0].CapabilityID != "text.proofread" {
+		t.Fatalf("explicit atomic proofreading task must retain only its requested capability: %#v", plan.Steps)
+	}
+	if !plan.Feasible || !plan.ReadyToExecute || !plan.RequiresApproval {
+		t.Fatalf("normalized proofreading plan should be feasible and approval-gated: %#v", plan)
+	}
+}
+
+func TestPlanTaskPreservesDistinctExplicitCapabilities(t *testing.T) {
+	response := `{"intent":"research extraction and synthesis","summary":"Extract source facts and synthesize them","steps":[{"capability_id":"research.extract","backend_id":"ollama-gpu","model":"qwen2.5-coder:1.5b","purpose":"Extract key facts from the PDF"},{"capability_id":"research.synthesize","backend_id":"ollama-cpu","model":"qwen2.5:0.5b","purpose":"Synthesize the extracted findings"}],"confidence":0.9}`
+	s, _ := newRoutingTestService(t, "", response)
+	task := "Extract the key facts from this PDF and synthesize the findings into a final answer."
+	plan, err := s.PlanTask(context.Background(), task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Steps) != 2 || plan.Steps[0].CapabilityID != "research.extract" || plan.Steps[1].CapabilityID != "research.synthesize" {
+		t.Fatalf("distinct explicitly requested capabilities must remain in pipeline order: %#v", plan.Steps)
+	}
+	if !plan.Feasible || !plan.ReadyToExecute || !plan.RequiresApproval {
+		t.Fatalf("explicit multi-capability plan should remain feasible and approval-gated: %#v", plan)
+	}
+}
+
 func TestPlanTaskPreservesActualClarificationQuestion(t *testing.T) {
 	response := `{"intent":"proofread","summary":"Proofread text","steps":[{"capability_id":"text.proofread","backend_id":"ollama-cpu","model":"qwen2.5:0.5b"}],"clarification":"Should I use US or UK spelling?","confidence":0.9}`
 	s, _ := newRoutingTestService(t, "", response)
