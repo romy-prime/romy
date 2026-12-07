@@ -127,6 +127,16 @@ func (s *Service) PlanTask(ctx context.Context, task string) (routing.Plan, erro
 		plan.Warnings = append(plan.Warnings, "Tiny dispatcher failed to produce a valid structured plan after the initial and compact attempts; Core used deterministic resource ranking for this explicit capability. The route remains approval-gated.")
 	}
 	plan.ValidationErrors = validateRoutingSteps(plan.Steps, endpoints)
+	proposedCapabilities := make(map[string]bool, len(plan.Steps))
+	for _, step := range plan.Steps {
+		proposedCapabilities[step.CapabilityID] = true
+	}
+	for _, capabilityID := range explicitCapabilitiesForTask(task) {
+		if !proposedCapabilities[capabilityID] {
+			plan.ValidationErrors = append(plan.ValidationErrors, fmt.Sprintf("explicit task wording requires capability %q, but the dispatcher omitted that step", capabilityID))
+		}
+	}
+	plan.ValidationErrors = uniqueStrings(plan.ValidationErrors)
 	for _, step := range plan.Steps {
 		for _, endpoint := range endpoints {
 			if endpoint.BackendID == step.BackendID && !endpoint.TargetVerified {
@@ -612,11 +622,12 @@ func normalizeExplicitProposal(task string, endpoints []routing.EndpointCandidat
 		requested[capabilityID] = true
 	}
 	matchedRequestedCapability := false
+	removedUnrequestedCapability := false
 	capabilityOrder := make([]string, 0, len(explicit))
 	groupedSteps := make(map[string][]routing.Step, len(explicit))
 	for _, step := range proposal.Steps {
 		if !requested[step.CapabilityID] {
-			changed = true
+			removedUnrequestedCapability = true
 			continue
 		}
 		matchedRequestedCapability = true
@@ -629,6 +640,9 @@ func normalizeExplicitProposal(task string, endpoints []routing.EndpointCandidat
 	// its proposal intact for ordinary validation rather than inventing a route.
 	if !matchedRequestedCapability {
 		return changed
+	}
+	if removedUnrequestedCapability {
+		changed = true
 	}
 
 	endpointByID := make(map[string]routing.EndpointCandidate, len(endpoints))
