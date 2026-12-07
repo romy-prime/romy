@@ -16,6 +16,7 @@ import (
 	"romy/internal/config"
 	"romy/internal/hardware"
 	"romy/internal/jobs"
+	"romy/internal/ollama"
 	"romy/internal/providers"
 )
 
@@ -491,7 +492,7 @@ func newCoordinatedOllamaServer(t *testing.T, state *coordinatedOllamaState) *ht
 		state.mu.Unlock()
 		time.Sleep(80 * time.Millisecond)
 		state.mu.Lock()
-		state.models[body.Model] = true
+		state.models[ollama.NormalizeModelName(body.Model)] = true
 		state.activePulls--
 		state.mu.Unlock()
 		w.Header().Set("Content-Type", "application/x-ndjson")
@@ -503,7 +504,7 @@ func newCoordinatedOllamaServer(t *testing.T, state *coordinatedOllamaState) *ht
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		state.mu.Lock()
-		delete(state.models, body.Model)
+		delete(state.models, ollama.NormalizeModelName(body.Model))
 		state.mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	})
@@ -575,6 +576,39 @@ func TestModelPullsAcrossSharedStoreAreSerializedAndVerifiedForEveryEndpoint(t *
 	}
 	if installed != 2 {
 		t.Fatalf("expected both model artifacts in the shared store, got %d", installed)
+	}
+}
+
+func TestModelPullNormalizesOllamaDefaultLatestTagAcrossSharedStoreConsumers(t *testing.T) {
+	state := &coordinatedOllamaState{models: map[string]bool{}, running: map[string]bool{}}
+	server := newCoordinatedOllamaServer(t, state)
+	defer server.Close()
+	s := newSharedStoreTestService(t, server.URL, state)
+
+	job, err := s.InstallModel("ollama-gpu", "dolphin-mixtral", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.Model != "dolphin-mixtral:latest" {
+		t.Fatalf("job did not persist canonical Ollama model ID: %q", job.Model)
+	}
+	finished := waitForJob(t, s, job.ID)
+	if finished.Status != "succeeded" {
+		t.Fatalf("default-tag model pull failed shared-store verification: status=%s error=%s", finished.Status, finished.Error)
+	}
+
+	state.mu.Lock()
+	installed := state.models["dolphin-mixtral:latest"]
+	state.mu.Unlock()
+	if !installed {
+		t.Fatal("Ollama test server did not expose the model with its default :latest tag")
+	}
+
+	if _, err := s.InstallModel("ollama-cpu", "dolphin-mixtral", true); err == nil || !strings.Contains(err.Error(), "already installed") {
+		t.Fatalf("expected an untagged duplicate request to recognize the existing :latest model, got %v", err)
+	}
+	if _, err := s.InstallModel("ollama-cpu", "dolphin-mixtral:latest", true); err == nil || !strings.Contains(err.Error(), "already installed") {
+		t.Fatalf("expected an explicitly tagged duplicate request to be rejected, got %v", err)
 	}
 }
 
