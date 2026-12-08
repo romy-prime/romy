@@ -61,9 +61,9 @@ The plan is read-only. It:
 - follows manifest-list child-manifest digests recursively, then hashes every referenced manifest/config/layer blob and checks declared sizes;
 - reports missing and corrupt blobs, invalid manifests, conflicting model references, already-present blobs and manifests, and the number of bytes that would be copied;
 - reuses destination orphan blobs only when their content hash and size exactly match the source digest;
-- checks local process state to determine whether an Ollama server is still using either store.
+- does not inspect system processes or external services; process inspection is outside this utility's scope.
 
-The process check fails closed when an Ollama server's store cannot be determined. Run as root so `/proc` environment inspection is not blocked by service-account permissions. A running provider is an execution blocker; the plan itself remains read-only.
+The plan does not establish whether any external service uses either path. Use this utility only for Romy-owned stores and stop Romy's own runtimes through Core before copying. Never run it against a store that remains externally owned or shared.
 
 ## Approved copy
 

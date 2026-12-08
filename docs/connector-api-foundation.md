@@ -244,7 +244,7 @@ The current implementation adds an executable boundary without replacing the pro
 
 This execution boundary is internal to Core. Connector adapters and public operation routes may be used only for Romy-owned instances. The configured endpoint and declared operation contract are never sufficient authority for external use.
 
-Tests cover registry construction, definition/operation resolution, dispatch, conditional and unsupported rejection, malformed JSON, adapter errors, context cancellation, and Core ownership checks. External-dispatch and external-inventory tests were changed to assert rejection and zero requests. The current owner-boundary test changes have not yet been executed.
+Tests cover registry construction, definition/operation resolution, dispatch, conditional and unsupported rejection, malformed JSON, adapter errors, context cancellation, and Core ownership checks. External-dispatch and external-inventory tests assert rejection and zero requests. GitHub Actions Go tests run #13 passed on commit `94af541a646af585bc38e09d7ca3727134b66e80`.
 
 
 ## First shared operation: `inference.generate`
@@ -331,8 +331,8 @@ v1, including operation-bound request/response schema references. The
 previous external inventory and execution behavior has been removed because
 it violated the owner's full-lifecycle rule. Core now rejects non-owned
 instances before inventory or operation dispatch. The rewritten tests assert
-that external Ollama and llama.cpp endpoints receive no requests; current
-validation is pending.
+that external Ollama and llama.cpp endpoints receive no requests. GitHub Actions
+Go tests run #13 passed on source commit `94af541a646af585bc38e09d7ca3727134b66e80`.
 
 Continue the agreed connector sequence without reopening settled design:
 
@@ -441,11 +441,7 @@ not the conversational Face interface. The user chooses whether to decline,
 import and leave the original in place, or import and remove the original
 after successful verification of the Romy-owned copy.
 
-Implementation head: `ebe0728c17cf47b9aaf3e8ef220875a56a8f4fab` before this
-documentation update. The connector execution and model inventory paths now
-reject non-owned instances. Runtime startup checks local port occupancy without
-sending a request to an existing listener. Store migration no longer scans
-system processes or reads external process environments.
+Source corrections are recorded in commits `bd1c3a6289cfabf8c1724c28776ec37ce103c1b0` (connector execution/inventory gates), `ebe0728c17cf47b9aaf3e8ef220875a56a8f4fab` (no startup probe of an existing listener), and `94af541a646af585bc38e09d7ca3727134b66e80` (remove external process/environment scanning from migration). GitHub Actions Go tests run #13 passed on the last source commit.
 
 The external inventory/dispatch behavior described in the historical
 2026-12-07 sections was superseded. Tests were rewritten to assert that
