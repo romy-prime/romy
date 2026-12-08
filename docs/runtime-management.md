@@ -11,40 +11,30 @@ Romy supports two installation modes:
 
 There is no per-provider Linux account model. The v12 systemd package (retained in v12.3) provisions `romycore:romycore`; the existing v11.1 Core runtime manager remains responsible for managed Ollama process lifecycle.
 
-## Resource inventory and interface-use boundary
+## Resource ownership and observation boundary
 
-This document governs **process lifecycle ownership**. Its `managed` and
-`external` values do not, by themselves, determine whether Romy may discover,
-inventory or use a resource's API/CLI/library interface. That broader decision
-belongs to the connector/resource model and its four accepted protection
-levels:
+The `managed` and `external` runtime values describe ownership only when the
+resource has actually been installed or imported into Romy's managed
+environment. A runtime registration alone does not establish ownership and
+does not authorize use of its endpoint.
 
-- Level 1: directly managed by Romy.
-- Level 2: managed through an adapter.
-- Level 3: detected and utilized, without Romy owning installation/lifecycle.
-- Level 4: catalogued/unsupported.
+Romy may passively observe the presence and basic identifying metadata of a
+non-owned local resource. She must not probe, query, connect to, use, route
+through, assign, monitor operationally, configure, update, repair, start, stop
+or remove it. Connector APIs, CLIs and libraries are used only for Romy-owned
+instances.
 
-Romy's target is a unified, request-driven backend manager. She inventories
-resources and selects suitable models, applications, tools and utilities for
-the requested pipeline. An external lifecycle owner does not automatically
-make an accessible connector unusable. Romy may use an explicitly configured
-or safely discovered interface when its operation and permissions allow it,
-without adopting or changing the external process, store, database or
-workflow. Installation, start/stop, update, removal and other lifecycle
-operations remain restricted to resources Romy is authorized to manage.
-
-The current Ollama runtime/provider APIs have narrower external restrictions;
-those are current implementation boundaries, not a general ban on using
-external connector interfaces. See
-[`connector-api-foundation.md`](connector-api-foundation.md) and
-[`ai-ecosystem-api-scope.md`](ai-ecosystem-api-scope.md) for the shared
-resource and connector contract.
+**Discovery creates an opportunity to offer; it does not create permission to
+act.** Manage alone offers import of discovered local models and utilities.
+The user chooses whether to decline, import and leave the original in place,
+or import and remove the original after Romy verifies the imported copy. The
+conversational Face interface does not offer or initiate import/cleanup.
 
 ## Existing lifecycle implementation
 
 The existing v11.1 process supervisor supports **managed local Ollama** runtimes. It launches an executable directly with an argument vector (not through a shell), applies an explicit environment overlay, writes a private log, starts the process in its own Unix process group (so runner children receive lifecycle signals), waits for `GET /api/version` readiness, and records the child PID. Romy Core stops the child processes it launched during orderly shutdown. A configured `auto_start` runtime starts when Core starts.
 
-A managed endpoint must be a local loopback `http://host:port` URL with an explicit port. If the endpoint already responds, Romy refuses to adopt it. During cutover, the old package-managed Ollama units are stopped first; the existing backend registrations are then changed to `managed`, and Core launches new Ollama child processes under `romycore`.
+A Romy-owned managed endpoint must be a local loopback `http://host:port` URL with an explicit port. If the endpoint already responds, Romy refuses to adopt it. Any old package-managed Ollama service remains external and must be handled separately by its owner; Romy does not stop, disable or modify it. Romy launches only her own installed/imported runtime as a child process under the configured Core identity.
 
 The default runtime environment inherits Core's environment. Operator-specified overrides are limited to `OLLAMA_*`, `CUDA_*`, `ROCR_*`, `HIP_*`, `GGML_*`, `VK_*`, `VULKAN_*`, `HOME`, `PATH` and `LD_LIBRARY_PATH`. The configured backend URL is authoritative: Romy replaces any inherited Core-level `OLLAMA_HOST` with the managed runtime's endpoint, while rejecting a conflicting per-runtime `OLLAMA_HOST` override. This allows a user's shell to have a default Ollama endpoint without redirecting or blocking an independently managed provider. The model store is never guessed: use `--models` (which sets `OLLAMA_MODELS`) only when the intended store path is known. Romy does not move, copy, chown, delete or initialize model files as part of runtime registration.
 
@@ -66,7 +56,7 @@ romyctl runtime stop <backend-id>
 romyctl runtime remove <backend-id>
 ```
 
-`runtime register` is an explicit ownership decision. Use `--management external` to record an external service. Use `--management managed` only when Romy is intended to launch that local Ollama instance. If the managed registration omits `--models`, the provider uses its ordinary inherited/default model-store behavior; Romy does not infer a path from other backends.
+`runtime register` records runtime configuration; registration alone is not an ownership transfer. Use `--management external` for a non-owned service, which remains observation-only. Use `--management managed` only for an Ollama instance Romy has installed or imported into her managed environment and will launch/own through Core. A discovered external service cannot be made Romy-owned merely by changing this flag. If the managed registration omits `--models`, the provider uses its ordinary inherited/default model-store behavior; Romy does not infer a path from other backends.
 
 `runtime mode system` only changes the configured mode. The v12 `romy.service` unit supplies the account identity and device groups; the command itself does not switch the current process UID. Starting a managed runtime in system mode is accepted only when Core is already running as `romycore`.
 

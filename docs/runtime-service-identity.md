@@ -23,11 +23,11 @@ Romy supports two intended deployment modes:
 
 ## Existing distro-managed services
 
-A provider installed and managed by the operating system may already have a dedicated package account (for example, the existing `ollama` account on ZN2). During the migration to Romy-managed execution, its old service is stopped and disabled, then the existing backend registration is switched to managed so the v11.1 supervisor launches the provider as `romycore`. Romy does not silently adopt a still-running process or change its files.
+A provider installed and managed by the operating system may already have a dedicated package account (for example, the existing `ollama` account on ZN2). That service remains externally owned and untouched by Romy. Romy does not stop, disable, adopt, reconfigure or change its files. If a Romy-owned replacement is desired, it must be installed/imported into Romy's environment and launched as a separate Romy-managed instance; the original service is handled only by its owner.
 
-Before cutover, a package-managed provider still running under its package account is reported as external and may have a different UID from Core. The backend probe reports the Core UID and listener socket UID(s), then explains the identity boundary. It must not claim that aggregate provider VRAM proves which GPU executed the model.
+A package-managed provider running under its package account is external. Romy may record its presence and basic identifying metadata, but does not inspect its process, environment, listener identity or API. Process/UID and GPU diagnostics are performed only for Romy-owned runtimes launched by Core; they must not infer which GPU executed a model from aggregate provider VRAM.
 
-v12 replaces the old package-owned Ollama systemd units with explicitly managed child processes launched by the existing Core runtime manager. The old units are stopped and retired during cutover; their model store is migrated independently. Other package-owned applications remain external until their Core runtime adapters are implemented.
+Romy-owned Ollama instances are launched as child processes by the Core runtime manager. Existing package-owned Ollama services remain external and untouched unless their owner separately retires them. Their model stores are not adopted; any desired model transfer uses the Manage-only import flow and the user's explicit original-retention/removal choice.
 
 ## Process attribution and privacy
 
@@ -39,4 +39,4 @@ v12 replaces the old package-owned Ollama systemd units with explicitly managed 
 
 ## Current implementation boundary
 
-The existing v11.1 Core implements a child-process supervisor for local Ollama runtimes. Existing backends remain external unless explicitly registered as managed. Single-user mode is the default and launches providers under the logged-in Core identity. System mode requires Core to run as the shared `romycore` service account. The v12 systemd package provisions that account and the single `romy.service` unit with `render` and `video` supplementary groups. Package-owned daemons are migrated into the existing Core runtime manager only through explicit backend registrations. See [`runtime-management.md`](runtime-management.md) for supported lifecycle operations and limitations.
+The existing v11.1 Core implements a child-process supervisor for local Ollama runtimes. Existing backends remain external unless explicitly registered as managed. Single-user mode is the default and launches providers under the logged-in Core identity. System mode requires Core to run as the shared `romycore` service account. The v12 systemd package provisions that account and the single `romy.service` unit with `render` and `video` supplementary groups. Package-owned daemons are not adopted by backend registration; Romy may launch only instances installed or imported into her managed environment. See [`runtime-management.md`](runtime-management.md) for supported lifecycle operations and limitations.

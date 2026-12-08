@@ -21,16 +21,15 @@ not invent compatibility or silently route around the failed requirement.
 A different model or resource may be selected only when its own compatibility
 is established.
 
-The dispatcher uses the accepted resource protection levels: Level 1 directly
-managed by Romy; Level 2 managed through an adapter; Level 3 detected and
-utilized without lifecycle ownership; Level 4 catalogued/unsupported.
-Lifecycle ownership is not the same as permission to use an available
-connector interface. Romy may use permitted Level 3 interfaces without
-adopting their process, database or model store.
+The dispatcher selects only from Romy-owned endpoints and inventories.
+A non-owned local resource is not a candidate, even when its endpoint is
+configured or reachable. Romy does not query or probe it. Its presence and
+basic identifying metadata may be shown as a Manage import candidate; the user
+must explicitly choose import before it can enter Romy's owned inventory.
 
-The current router remains proposal-only and currently limits candidates to
-Romy-managed endpoints/inventories. That is a current implementation gap, not
-the target rule for the full resource inventory and dispatcher.
+The router's managed/owned-only boundary is required policy, not an
+implementation gap. A configured endpoint, connector profile or discovered
+resource never grants permission to use it.
 
 ## Goal
 
