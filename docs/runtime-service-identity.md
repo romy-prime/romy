@@ -32,7 +32,7 @@ Romy-owned Ollama instances are launched as child processes by the Core runtime 
 ## Process attribution and privacy
 
 - Process inspection is limited to Romy-owned processes and is read-only.
-- The probe reads only the environment allowlist needed for device visibility diagnostics; it does not return arbitrary process environment variables.
+- When inspecting a Romy-owned process, the probe reads only the environment allowlist needed for device visibility diagnostics; it does not return arbitrary process environment variables or inspect a non-owned process.
 - A UID mismatch is reported as a runtime-identity condition, not as a GPU-placement result.
 - A missing process ID, missing DRM fdinfo or unavailable NVIDIA telemetry remains unverified.
 - Romy must never infer CPU execution from the absence of GPU telemetry.

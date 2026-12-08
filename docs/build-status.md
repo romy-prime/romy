@@ -220,8 +220,10 @@ completed successfully on commit `94af541a646af585bc38e09d7ca3727134b66e80`.
 This validates the full Go test workflow after the ownership and migration
 corrections. It does not validate the still-unimplemented Manage import UI.
 
-**Current workbench head at this documentation update:** `0ee7d0fab901432f9244e00c426e679cb39a1d3c`.
-The application repository documentation has also been aligned on
-`romy-prime/romy`, branch `feature/connector-api-foundation`, with append-only
-patch history under `docs/patches/`. No implementation source was promoted
-from this isolated workbench to the application repository.
+The latest source-code correction commit is
+`94af541a646af585bc38e09d7ca3727134b66e80`; subsequent workbench commits in
+this sequence update documentation only. The application repository
+documentation has also been aligned on `romy-prime/romy`, branch
+`feature/connector-api-foundation`, with append-only patch history under
+`docs/patches/`. No implementation source was promoted from this isolated
+workbench to the application repository.
