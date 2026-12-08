@@ -78,9 +78,9 @@ sudo ./romy-store-migrate copy \
   --owner-group romycore
 ```
 
-Do not run this until the dry-run has no data-integrity blockers and an explicit maintenance window has been arranged so no Ollama server is using either store. The tool does not stop services. It refuses to copy if a matching `ollama serve` process is running. This is intentionally conservative: it prevents an uncoordinated writer from changing manifests or blobs while the migration is in progress.
+Use this utility only for Romy-owned source and destination stores. Before running it, stop Romy's own runtimes through Core and arrange a maintenance window. The utility does not scan system processes or inspect external services. It cannot establish whether a non-owned process uses a path; do not use it on an externally owned/shared store. A selected external model must use the Manage import workflow.
 
-The copy operation acquires an exclusive `flock(2)` on the destination model-store directory inode itself, matching the current `flock-directory-v1` Ollama provider patch. It then rechecks that no local Ollama server has started against either store, re-plans under the lock, copies only missing SHA-256 blobs using temporary files and atomic no-replace links, then copies legacy manifests and recreates v2 manifest symlinks only after their target blobs are present. It verifies the completed destination, including recursive manifest-list references. Directory ownership/modes on newly created destination paths are set to the requested owner/group and setgid `2770`; copied files are `0660`. The existing destination content is never overwritten. Conflicts, corruption or symlinks escaping the store stop the operation.
+The copy operation acquires an exclusive `flock(2)` on the destination model-store directory inode itself, matching the current `flock-directory-v1` Ollama provider patch. It re-plans under the lock, copies only missing SHA-256 blobs using temporary files and atomic no-replace links, then copies legacy manifests and recreates v2 manifest symlinks only after their target blobs are present. It verifies the completed destination, including recursive manifest-list references. Directory ownership/modes on newly created destination paths are set to the requested owner/group and setgid `2770`; copied files are `0660`. The existing destination content is never overwritten. Conflicts, corruption, changing source content or symlinks escaping the store stop the operation. The utility never scans system processes or contacts provider endpoints.
 
 ## Resume and rollback
 
@@ -90,12 +90,13 @@ For stronger rollback before a large migration, take an appropriate filesystem/s
 
 ## Import versus whole-store migration
 
-The only permitted external model interaction is an explicitly selected,
-source-preserving import into Romy's managed store. That operation must not
-stop, reconfigure, probe or otherwise change the external service or its
-workflows. This utility is not that per-model import workflow: it copies an
-entire Ollama store as a separately approved data migration.
+A discovered external model may be imported only through the user-selected
+Manage workflow. The user chooses whether to leave the original installation
+in place or remove it after Romy verifies the imported copy. Romy never stops,
+reconfigures, probes or otherwise changes the external service or its
+workflows. This utility is not the per-model import workflow; it is limited to
+migration between Romy-owned stores and never deletes the source.
 
 ## ZN2 boundaries
 
-The production endpoints 11434, 11435 and 11436 share `/srv/models/providers/ollama/models`. The external v10 test endpoint 11437 must remain a separate development service; this utility never stops it. If it is using the destination store, the process check blocks a copy. The v10 Core process itself is not a cleanup target. ComfyUI and `/srv/aistor` are outside this Ollama migration. The 8 TB `vault` volume is outside the Romy storage plan entirely.
+The production endpoints 11434, 11435 and 11436 are Romy-owned runtimes sharing `/srv/models/providers/ollama/models`. The external v10 test endpoint 11437 remains outside Romy's ownership and is never queried, inspected or stopped. If a store is shared with that external service, it is not eligible for this Romy-owned whole-store migration utility. The v10 Core process itself is not a cleanup target. ComfyUI and `/srv/aistor` are outside this Ollama migration. The 8 TB `vault` volume is outside the Romy storage plan entirely.
