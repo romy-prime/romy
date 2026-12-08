@@ -2,39 +2,35 @@
 
 ## Principles
 
-- Romy is the full backend manager for the AI ecosystem: she owns the unified
-  resource inventory, connector facts, compatibility decisions, endpoint
-  resolution, model/pipeline selection and Core-mediated operation.
+- Romy is self-contained and owns the complete lifecycle of the resources she
+  installs or explicitly imports into her managed environment.
+- She may interact with and use only resources she owns. Ownership covers
+  installation, configuration, operation, monitoring, updates, repair, storage
+  and removal—not merely connection or process supervision.
 - The inventory covers models and model sources, inference engines, runtimes,
   applications, media tools, speech tools, libraries, conversion utilities,
   formats and other selected assets. Resource types remain distinct; a
   ComfyUI application is not represented as a model, and a model is not
   represented as an inference runtime.
-- Resource discovery and inventory are not restricted to Romy-managed
-  processes. The four accepted protection levels classify what Romy may do:
-  Level 1 directly managed by Romy; Level 2 managed through an adapter;
-  Level 3 detected and utilized without lifecycle ownership; Level 4
-  catalogued/unsupported.
-- External means Romy does not own the process lifecycle. It does not
-  automatically prohibit inventory, a safe probe, API/CLI/library use or
-  request-time routing through an explicitly available and authorized
-  interface. Romy must not silently adopt or modify an external process,
-  its database, model store or workflow.
-- Romy acquires, installs, configures, starts, invokes, monitors, updates and
-  removes tools/assets on request, where the protection level and the
-  operation-specific ownership/authorization allow it. Discovery alone does
-  not cause installation or mutation. Acquisition and destructive mutations
-  retain the explicit user-request/approval protections of the Core
-  operations.
-- Resource selection is dynamic and request-driven. A fixed menu of allowed
-  providers, models or tools is not the authority for deciding what Romy can
-  use.
+- Non-owned local resources may be passively observed by presence and basic
+  identifying metadata only. They are not queried, probed, connected to,
+  loaded, routed through, assigned, monitored operationally or modified.
+- **Discovery creates an opportunity to offer; it does not create permission
+  to act.** Manage alone offers import. The user may decline, import and leave
+  the original in place, or import and remove the original after Romy verifies
+  the imported copy. The conversational Face interface does not offer or
+  initiate import/cleanup.
+- Import establishes Romy's ownership only over the imported copy or
+  installation. It does not transfer ownership of the original.
+- Resource selection is dynamic and request-driven among Romy-owned resources.
+  A fixed menu of allowed providers, models or tools is not the authority for
+  deciding what Romy can use.
 - Model-to-capability assignment and pipeline selection are based on actual
   model, application, runtime, device and workload compatibility—not merely
   on a provider name, model label, file extension or detected device.
-- Romy records declared support separately from detected, available and
-  verified runtime facts. Installed does not mean available; available does
-  not mean usable; usable does not mean suitable.
+- Romy records declared support separately from installed and verified facts.
+  External availability or suitability is never inferred by querying a
+  non-owned resource.
 - When a model cannot meet a required pipeline stage, Romy marks that
   pipeline unavailable for that model and records the specific unsupported
   operation, format, operator, dependency, device or resource constraint.
@@ -44,61 +40,58 @@
   or while its own pull is active.
 - Provider adapters preserve native model identifiers and storage layouts.
   Ollama IDs without an explicit tag are canonicalized to `:latest`, so
-  `model` and `model:latest` refer to the same installation for duplicate
+  model and model:latest refer to the same installation for duplicate
   checks, assignments, runtime residency, deletion and pull verification.
 - A backend/resource cannot be removed while it has active jobs.
-- Romy uses the owning provider's supported API/adapter to mutate its model
-  store; she does not manipulate provider-owned blob files or application
-  databases directly. Shared-store coordination applies to Romy-managed
+- Romy uses the owning provider's supported API/adapter to mutate her own
+  model store; she does not manipulate provider-owned blob files or application
+  databases directly. Shared-store coordination applies only to Romy-owned
   consumers of the same physical store.
 
 ## Request-driven model and pipeline operation
 
-1. Romy maintains the resource inventory from catalogued definitions,
-   configured instances, local discovery and connector-reported resources,
-   recording each resource's protection level and the evidence for its
-   installed, detected, available and verified state.
+1. Romy maintains an inventory of resource types and resources she owns.
+   Passive discovery may record only the presence and basic identifying
+   metadata of non-owned local resources.
 2. When the user requests work, Romy identifies the required pipeline
-   capabilities and evaluates the available model, application, runtime,
-   utility, device and asset combinations.
-3. Romy validates the selected model against every required pipeline stage:
+   capabilities and evaluates only owned models, applications, runtimes,
+   utilities, devices and assets.
+3. Romy validates each selected model against every required pipeline stage:
    architecture/operators, modality, input/output contract, artifact format,
    quantization and precision, dependencies, runtime/build support, hardware
    support, memory and other workload constraints.
-4. Romy selects suitable resources dynamically through the connector and
-   endpoint registries. A static provider/model menu is not used as the
+4. Romy selects suitable owned resources dynamically through the connector
+   and endpoint registries. A static provider/model menu is not used as the
    capability authority.
 5. If a model fails a required stage, Romy marks that pipeline unavailable
    for that model and records the exact reason/evidence. She does not route
    execution through an incompatible combination or imply that an unverified
    fallback is supported.
-6. If a required model, tool or utility is missing, Romy can identify the
-   missing resource and determine whether it can be acquired or installed
-   under its protection level. Acquisition or changes to installed assets
-   happen only on the user's request and through the applicable approval
-   operation.
-7. Execution is submitted through Core's common operation/connector path.
+6. If a required model, tool or utility is missing, Romy may offer to install
+   her own instance or present a discovered local candidate for import in
+   Manage. Discovery alone never imports or mutates anything.
+7. For import, the user explicitly chooses whether to leave the original
+   installation in place or remove it after Romy verifies the imported copy.
+   No original is removed by default or implication.
+8. Execution is submitted through Core's common operation/connector path.
    Native endpoints and translations remain inside the connector integration,
    not in Studio, Manager or client-specific code.
-8. Asynchronous work uses Core jobs for progress, cancellation and failure
+9. Asynchronous work uses Core jobs for progress, cancellation and failure
    reporting where the resource exposes those behaviors. Outputs retain
    artifact references and provenance for the models, applications, utilities
    and settings used.
-9. Deletion checks assignments, active jobs, runtime residency and shared
-   storage before invoking the provider's native delete operation.
+10. Deletion checks assignments, active jobs, runtime residency and owned
+    storage before invoking the provider's native delete operation.
 
 ### Current implementation status
 
 The current model/provider implementation is narrower than this target:
-Ollama is the only implemented provider lifecycle adapter, the live model
-catalogue and assignments use Romy-managed provider inventories, and
-external registrations are currently excluded from probing, inventory,
-routing and assignments. The connector foundation has an initial Ollama and
-llama.cpp profile and limited llama.cpp served-model inventory; its current
-execution gate also requires managed ownership. These are current build
-limitations, not the intended meaning of external ownership or the four
-protection levels. Extend these paths through the agreed connector/API
-sequence; do not silently treat current limitations as permanent design.
+Ollama is the only implemented provider lifecycle adapter, and the model
+catalogue and assignments use Romy-owned provider inventories only. External
+registrations are excluded from probing, inventory queries, routing and
+assignments by design. The connector foundation has initial Ollama and
+llama.cpp profiles. The Manage-only passive-discovery/import workflow is not
+yet implemented. Do not add external endpoint use as a substitute.
 
 ## Shared-store mutation coordination
 
@@ -132,13 +125,10 @@ fails compatibility is marked unavailable for the affected model with its
 reason; unsupported or unverified capabilities are not invented.
 
 The planner is read-only in the current build: it proposes a route and does
-not execute workflow jobs. The current router and model assignments are
-restricted to Romy-managed endpoints; external resources are not yet included.
-That is an implementation gap against the accepted Level 1–4 protection
-model, not a permanent exclusion rule. The final dispatcher will use permitted
-Level 1/2 resources and usable Level 3 interfaces while respecting the
-lifecycle boundary. Runtime labels remain hints, not proof of hardware
-placement.
+not execute workflow jobs. The router and model assignments are restricted to
+Romy-owned endpoints. Non-owned resources are not routing candidates and are
+not queried; their passive presence may be shown as Manage import candidates.
+Runtime labels remain hints, not proof of hardware placement.
 
 ## Hardware placement
 
