@@ -10,7 +10,7 @@ invent client-side equivalents.
 |---|---|---|
 | Core overview | `GET /api/v1/health`, `GET /api/v1/runtime`, `GET /api/v1/system/hardware`, `GET /api/v1/backends`, `GET /api/v1/models/catalog`, `GET /api/v1/jobs` | Read-only service, runtime, hardware, backend, catalogue and job snapshots. |
 | Hardware | `GET /api/v1/system/hardware` | Returns CPU, memory, devices and compute/runtime observations. Device presence alone is not proof that a backend can execute on that device. |
-| Providers and backends | `GET /api/v1/providers`, `GET /api/v1/backends`, `POST /api/v1/backends`, `PUT /api/v1/backends/{id}`, `DELETE /api/v1/backends/{id}`, `GET /api/v1/backends/{id}/probe`, `GET /api/v1/backends/{id}/models` | Backend registrations store connection/configuration and lifecycle-ownership facts; registration does not itself establish ownership. Runtime status distinguishes Romy-managed runtimes from external registrations. In the current implementation, the existing probe and model-inventory endpoints return 409 for external entries. This is an API implementation gap, not a restriction on Romy's target inventory or permitted connector use. Backend CRUD changes Romy's registration only. |
+| Providers and backends | `GET /api/v1/providers`, `GET /api/v1/backends`, `POST /api/v1/backends`, `PUT /api/v1/backends/{id}`, `DELETE /api/v1/backends/{id}`, `GET /api/v1/backends/{id}/probe`, `GET /api/v1/backends/{id}/models` | Backend registrations store identifying/configuration metadata; registration alone does not establish ownership. Only resources Romy has installed or explicitly imported into her managed environment are eligible for operations. External registrations are passive metadata; probe/model-inventory endpoints return 409 for them by design. Backend CRUD changes Romy's registration only. |
 | Model catalogue and lifecycle | `GET /api/v1/models/catalog`, `GET /api/v1/models`, `GET /api/v1/backends/{id}/models`, `POST /api/v1/backends/{id}/models/install`, `POST /api/v1/backends/{id}/models/delete`, `GET /api/v1/catalog/ollama/search` | Inventory/catalogue, install and delete include Romy-managed runtimes only. Per-backend operations reject external registrations with 409. Installs/deletes require `approved: true`; Core coordinates only managed stores. |
 | Capability assignments | `GET /api/v1/capabilities`, `GET /api/v1/models/assignments`, `PUT /api/v1/models/assignments/{capability}`, `DELETE /api/v1/models/assignments/{capability}` | Assignments may target managed backends only. Core rejects external targets; a pre-existing external assignment is shown as unavailable until the Romy-side assignment is cleared. |
 | Runtime | `GET /api/v1/runtime`, `GET /api/v1/runtime/settings`, `PUT /api/v1/runtime/settings`, `POST /api/v1/runtime/providers`, `DELETE /api/v1/runtime/providers/{id}`, `POST /api/v1/runtime/providers/{id}/start`, `POST /api/v1/runtime/providers/{id}/stop` | Runtime supervision currently supports explicitly managed local Ollama child processes. Existing endpoints are external by default; Core does not adopt or signal external processes. Removing a runtime registration does not stop or delete an external service. |
@@ -19,49 +19,36 @@ invent client-side equivalents.
 
 ## Lifecycle ownership and resource-use policy
 
-This document records what the current RomyCore native-interface/Core implementation does; it
-does not narrow Romy's accepted target design.
+Romy is self-contained. She owns the complete lifecycle of resources she
+installs or explicitly imports into her managed environment. She may interact
+with and use only resources she owns; ownership covers installation,
+configuration, operation, monitoring, updates, repair, storage and removal.
 
-The accepted resource protection levels are:
+Non-owned local resources may be passively observed by presence and basic
+identifying metadata only. Romy does not probe, query, connect to, use, route
+through, assign, operationally monitor, configure, update, repair, start, stop
+or remove them. A configured endpoint, executable, port, connector definition
+or registration is not permission or ownership.
 
-- **Level 1 — Directly managed by Romy:** Romy owns installation,
-  configuration, lifecycle, state and diagnostics through Core operations.
-- **Level 2 — Managed through an adapter:** Romy controls the resource's
-  native lifecycle/API through its adapter.
-- **Level 3 — Detected and utilized:** Romy discovers the resource and can
-  use its available interface, but does not own its installation or lifecycle.
-- **Level 4 — Catalogued / unsupported:** Romy records the resource and its
-  facts, but cannot currently use or manage it.
+**Discovery creates an opportunity to offer; it does not create permission to
+act.** Manage is the only place where Romy offers to import discovered local
+models, utilities or applications. The user may decline, import and leave the
+original in place, or import and request removal of the original after Romy
+verifies that the imported copy is complete and usable. The conversational
+Face interface does not initiate import or cleanup. Import establishes
+ownership only over the imported copy; it does not silently transfer ownership
+of the original.
 
-These levels classify permitted management authority; they do not filter the
-ecosystem inventory and do not create a fixed menu of tools or models. Romy
-owns the unified inventory, connector/endpoint facts, compatibility decisions
-and request-time pipeline selection. On a user request, Romy determines which
-models, applications, runtimes, utilities and assets are suitable and operates
-them through Core, subject to their protection level and operation-specific
-authorization.
+The selected ecosystem describes resource types Romy may acquire, install or
+import and then operate as her own. It does not authorize use of external
+instances. There is no Level 1–4 authority model or equivalent permission tier.
 
-External means Romy does not own the service's process lifecycle. It does not,
-by itself, mean that the service is invisible, cannot be inventoried, or may
-never be used. An explicitly configured or safely discovered external
-interface can be probed, inventoried and utilized when its connector contract,
-available permissions and verified capabilities allow it. Romy must not
-silently adopt, stop, alter or take ownership of an external process, its
-database, model store or workflow.
-
-**Current implementation gap:** this branch's existing RomyCore native-interface/Core API
-behavior is narrower than the target. The backend-registration endpoints
-record connection/configuration and ownership facts, but the current
-backend-specific probe/model-inventory paths and model assignments reject
-external registrations; the initial connector execution path also requires
-managed ownership. These are limitations of the currently implemented
-operations, not a policy that external resources are merely for awareness or
-excluded from Romy's unified inventory. The target is to inventory resources
-at all four protection levels and use an external resource through its
-available connector interface when that operation is supported, verified and
-permitted, without taking over its lifecycle. The whole-store
-`romy-store-migrate` utility is a separate verified data copy and does not
-grant ongoing API or lifecycle ownership.
+**Current implementation boundary:** external registrations are recorded as
+passive metadata. Probe, model inventory, connector execution, routing and
+assignment must reject non-owned instances. The Manage import workflow and
+passive local-resource discovery UI are not yet implemented in this API slice.
+The whole-store migration utility is a separate verified copy operation and
+does not grant ongoing ownership of an external service.
 
 ## Storage ownership boundaries
 
@@ -88,11 +75,9 @@ integrity workflow.
 ### Repeatable diagnostic tests
 
 Core currently exposes read-only hardware diagnostics, managed-backend
-probes and managed-backend model inventory. The existing backend-specific
-probe and inventory endpoints reject external registrations; connector-based
-external discovery/inventory and permitted interface use are not yet wired
-through the common contract in this build. This is an implementation gap, not
-an exclusion from Romy's unified resource inventory. Storage diagnostics
+probes and managed-backend model inventory. Backend-specific probes and model inventory reject external registrations by
+design. The remaining gap is passive local-resource discovery and the
+Manage-only import workflow; external interface use is not permitted. Storage diagnostics
 inspect Romy-owned locations; model-store discovery currently groups
 Romy-managed provider stores only.
 The API does not yet expose a first-class diagnostic test registry, test-run
