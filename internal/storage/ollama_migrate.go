@@ -24,21 +24,6 @@ type OllamaMigrationResult struct {
 	SourcePreserved  bool     `json:"source_preserved"`
 }
 
-// CheckOllamaStoreProcesses reports whether any local Ollama server is still
-// using either store. The check is read-only and fails closed if a server's
-// store path cannot be established.
-func CheckOllamaStoreProcesses(ctx context.Context, source, destination string) error {
-	src, err := CanonicalPath(source)
-	if err != nil {
-		return err
-	}
-	dst, err := CanonicalPath(destination)
-	if err != nil {
-		return err
-	}
-	return ensureNoOllamaProcessUsing(ctx, src, dst)
-}
-
 // CopyOllamaStore copies only verified blobs and manifests that are missing
 // from the destination. It never deletes or modifies the source. Destination
 // files are created with no-replace semantics and verified after the copy.
@@ -51,22 +36,12 @@ func CopyOllamaStore(ctx context.Context, source, destination string, ownerUID, 
 		return OllamaMigrationResult{}, fmt.Errorf("migration plan is not safe to execute: missing=%d corrupt_source=%d corrupt_destination=%d invalid_manifests=%d conflicts=%d", len(plan.MissingSourceBlobs), len(plan.CorruptSourceBlobs), len(plan.CorruptDestinationBlobs), len(plan.Source.InvalidManifests)+len(plan.Destination.InvalidManifests), len(plan.ManifestConflicts))
 	}
 	srcRoot, dstRoot := plan.Source.Path, plan.Destination.Path
-	if err := ensureNoOllamaProcessUsing(ctx, srcRoot, dstRoot); err != nil {
-		return OllamaMigrationResult{}, err
-	}
 	release, err := acquireStoreLocks(ctx, dstRoot, ownerUID, ownerGID)
 	if err != nil {
 		return OllamaMigrationResult{}, err
 	}
 	defer release()
 
-	// Recheck process ownership after acquiring the destination lock. This
-	// narrows the start-up race between the initial maintenance-window check
-	// and the first write; operators must still keep both stores quiescent for
-	// the duration of the copy.
-	if err := ensureNoOllamaProcessUsing(ctx, srcRoot, dstRoot); err != nil {
-		return OllamaMigrationResult{}, err
-	}
 
 	// Re-plan after acquiring the destination provider lock to detect changes
 	// since the initial preflight. No write starts unless this second check is clean.
