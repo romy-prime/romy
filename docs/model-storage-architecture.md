@@ -3,17 +3,15 @@
 ## The problem this solves
 
 This document defines physical model-store ownership, path resolution and
-mutation safety. It does not define the full AI resource inventory or every
-permitted way Romy can use a model exposed by another resource.
+mutation safety for Romy-owned stores. It does not authorize Romy to inspect
+or use a non-owned model store.
 
-Romy's accepted protection levels are: Level 1 directly managed by Romy;
-Level 2 managed through an adapter; Level 3 detected and utilized without
-Romy owning installation/lifecycle; Level 4 catalogued/unsupported. Romy may
-inventory and use a Level 3 resource through its permitted connector/API
-without taking ownership of its process or native store. Physical store
-mutation, provider lifecycle and file layout remain governed by the resource's
-protection level and native API. Romy does not directly change another
-application's database, model store or workflow.
+Romy may query and mutate only model stores she owns. Non-owned local model
+stores may be observed passively by presence and basic identifying metadata;
+Romy does not query their APIs, inspect their private layouts, or use their
+models. Manage may offer an explicit import. The user chooses whether to leave
+the original source in place or remove it after the imported copy is verified.
+Import establishes ownership only over the copied artifact in Romy's store.
 
 Several Romy-managed Ollama instances may use different execution targets
 while sharing one managed store. Model-store consumer groups below are
@@ -81,17 +79,15 @@ ComfyUI checkout. The central store must preserve ComfyUI's category structure
 (for example checkpoints, diffusion models, text encoders, LoRAs, VAEs,
 ControlNet and upscale models).
 
-Each provider/application must be integrated through its documented native
-interface and actual resource profile. Romy may use an available Level 3 API,
-CLI or library without managing that resource's installation or process
-lifecycle. Installation, update, deletion and native store mutation remain
-restricted to the management level and operations Romy owns. Romy must not
-assume an Ollama GGUF store can be used for ComfyUI, or that a ComfyUI
-checkpoint can be registered as an Ollama model. The catalogue may unify
-artifact metadata while preserving format, provider identity, compatibility
-and installation references. Each connector/provider integration records its
-native compatibility and lifecycle behavior; external resources are not
-silently adopted or directly modified.
+Each provider/application must be installed or explicitly imported into
+Romy's managed environment before Romy uses its documented native interface.
+Romy must not query or use an external API, CLI or library. Import is offered
+in Manage only and requires the user's choice about retaining or removing the
+original after verification. Romy must not assume an Ollama GGUF store can be
+used for ComfyUI, or that a ComfyUI checkpoint can be registered as an Ollama
+model. The catalogue may unify metadata for Romy-owned artifacts while
+preserving format, provider identity, compatibility and installation
+references.
 
 ## Storage roles exposed to the user
 
@@ -110,7 +106,7 @@ Because the current `/srv/kb` SSD also hosts Knowledge Library data and a bounde
 ## Download and deduplication policy
 
 - The user explicitly approves each model installation, managed target provider and destination.
-- The current Ollama model-download workflow queries inventories from Romy-managed provider runtimes. The wider resource inventory may also contain connector-reported Level 3 resources; those do not become managed-store mutation consumers merely because Romy can use them.
+- The current Ollama model-download workflow queries inventories from Romy-managed provider runtimes. Non-owned resources are not queried or included in the model catalogue or managed-store consumer groups. Their passive presence may be represented separately as Manage import candidates.
 - Romy compares known provider identity, digest and file metadata where available; names alone are not proof that two artifacts are identical.
 - A download is performed once per authoritative managed provider store; endpoint selection chooses which compatible Romy-managed process performs the pull.
 - Only Romy-managed endpoints sharing a store are registered as consumers; Core verifies inventory across those managed consumers after installation and before deletion.
@@ -132,20 +128,17 @@ resolve store identity only for Romy-managed provider runtimes from their
 configured runtime environment and managed store mappings. The current
 implementation does not inspect external registrations' process, API or
 model paths and does not include them in managed-store consumer groups.
-That restriction applies to physical-store path resolution and mutation
-coordination; it does not prohibit Romy from separately inventorying or using
-a Level 3 resource through its permitted connector interface. Provider-lock
+That restriction reflects the full ownership boundary: non-owned resources
+remain observation-only and are not queried or used through connector interfaces. Manage import is the only user-selected transition into Romy's ownership. Provider-lock
 verification is performed only against running Romy-managed Ollama runtimes
 and recognizes `flock-directory-v1` and the legacy `flock-v1` marker.
 
-`romy-store-migrate` is an explicit whole-store migration/copy utility, not the
-per-model external import workflow. Its plan inventories manifests and hashes
-referenced blobs without writing files; its approved copy preserves the source
-and refuses to run while an Ollama `serve` process uses either store. It never
-stops, reconfigures or deletes an external service or its data. An interrupted
-copy can be re-planned and resumed because existing blobs/manifests are reused
-only after verification. A separate, explicit cleanup decision is required
-after applications have been verified on the destination.
+`romy-store-migrate` is an explicit whole-store migration/copy utility for
+Romy-owned stores; it is not the Manage per-resource import workflow. It must
+not inspect or interact with an external service or its store. The future
+Manage import workflow copies a selected non-owned resource into Romy's store,
+verifies the copy, then follows the user's explicit choice to leave the
+original untouched or remove it. No cleanup is implied by import.
 
 Romy does not install or modify Ollama provider binaries; the provider patch is
 delivered through Gentoo packaging. The patch is active on the three production
