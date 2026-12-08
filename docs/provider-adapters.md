@@ -2,10 +2,12 @@
 
 ## Purpose
 
-Romy's model manager is provider-neutral. The API, CLI and future GUI operate on stable Romy concepts; provider-specific API calls and native model lifecycle operations remain inside adapters.
+Romy's model manager is provider-neutral. The API, CLI and future GUI operate
+on stable Romy concepts; provider-specific API calls and native model lifecycle
+operations remain inside adapters.
 
 The initial `providers.Adapter` contract covers operations for provider
-runtimes whose lifecycle Romy explicitly owns:
+runtimes Romy owns:
 
 - provider metadata and advertised modalities/operations/formats;
 - provider-specific model identifier validation;
@@ -14,36 +16,21 @@ runtimes whose lifecycle Romy explicitly owns:
 - user-approved install/pull with progress events;
 - provider-mediated deletion.
 
-These operations describe the current `providers.Adapter` lifecycle
-contract. They are only invoked for provider runtimes whose relevant lifecycle
-Romy owns. This provider-specific contract is not the whole resource connector
-system and must not be used to decide whether every external resource can be
-inventoried or utilized.
+These operations are invoked only for resources installed or explicitly
+imported into Romy's managed environment. A registration, URL or enabled flag
+does not establish ownership. Non-owned local resources are observation-only;
+Romy does not probe, query, connect to, or use their APIs, CLIs or libraries.
 
-Romy's accepted protection levels classify all selected AI resources:
-Level 1 is directly managed by Romy; Level 2 is managed through an adapter;
-Level 3 is detected and utilized without Romy owning installation/lifecycle;
-Level 4 is catalogued/unsupported. The unified resource inventory includes
-resources at every level. An external lifecycle owner does not automatically
-prohibit a connector from safely probing, inventorying or using an explicitly
-available API, CLI or library interface. That use is governed by the connector's
-declared/verified capabilities and operation permissions. Romy must not
-silently adopt, stop or mutate an external process, database, model store or
-workflow.
+**Discovery creates an opportunity to offer; it does not create permission to
+act.** Manage alone offers import of discovered local models and utilities.
+The user may decline, import and leave the original in place, or import and
+remove the original after the Romy-owned copy is verified. The conversational
+Face interface does not initiate import or cleanup.
 
 Romy selects and operates suitable resources on the user's request rather
-than through a fixed provider/model menu. The provider lifecycle adapter
-remains responsible for native model install/delete where Romy has the
-required ownership. Other connector types can expose read-only inventory or
-execution without pretending to implement provider install/delete semantics.
-
-**Current implementation limitation:** the current provider/model paths still
-treat external backend registrations as awareness-only and restrict normal
-model inventory, routing and assignment to Romy-managed runtimes. That behavior
-is the state of this implementation, not the accepted target for the wider
-connector/resource inventory.
-
-`providers.Registry` registers adapters by provider ID. A backend can only be registered if its provider adapter is present in the current Romy build. `NewServiceWithProviders` allows a build to supply its available adapters without changing model-management logic. The convenience `NewService` currently registers the Ollama adapter.
+than through a fixed provider/model menu. Connector-only types may expose
+operations supported by the Romy-owned instance without pretending to
+implement provider install/delete semantics.
 
 ## Catalogue identity rules
 
@@ -68,9 +55,9 @@ not merely against a capability label or provider. It checks all required
 stages, modalities, operations, artifact formats, operators, runtime/device
 support and resource constraints. If a model cannot satisfy a stage, Romy
 marks that pipeline unavailable for that model and records the reason.
-A resource may be usable at Level 3 without becoming a lifecycle-managed
-provider. This request-time compatibility and Level 3 assignment/use path is
-not yet implemented in the current provider-only assignment API.
+Only Romy-owned resources are eligible for assignment or request-time use. A
+non-owned resource is not a candidate merely because its interface is
+available; it must first be imported through Manage or installed by Romy.
 
 The first implementation only has an Ollama adapter. Its optional text-generation interface is used by the internal task router; this is not yet the full unified inference execution contract. Execution adapters and richer per-model capability discovery will be added as providers are integrated.
 
@@ -87,14 +74,11 @@ root is not assumed to be `/srv/models` or any other machine-specific path.
 Saving settings is non-destructive. `model-storage prepare --yes` creates only
 configured managed directories and never moves files. External/read-only
 filesystem stores are inspected as configured paths but are not created or
-modified. The current provider storage implementation does not query external
-backend services for model inventory/store information and performs downloads
-through Romy-managed runtimes only. This is a current implementation boundary.
-The wider connector design may inventory and utilize an external resource via
-its authorized native interface without taking ownership of its process or
-storage. Romy must use the owning connector/provider API for any supported
-operation and must not directly mutate another application's database or
-native model store.
+modified. The current provider storage implementation does not query external backend
+services for model inventory/store information and performs downloads through
+Romy-owned runtimes only. This is the required ownership boundary. Non-owned
+resources may be observed passively and offered for import in Manage; they are
+never queried or used through an external native interface.
 
 ## Shared-store coordination boundary
 
@@ -111,12 +95,11 @@ store.
 - automatic discovery of systemd service environments and existing provider store paths;
 - provider-level lock enforcement for all Ollama API clients;
 - ComfyUI, llama.cpp, vLLM, LocalAI, InvokeAI, Diffusers, audio and other provider adapters;
-- model backup/export, the dedicated source-preserving external model-import workflow, migration and cross-machine restore;
+- model backup/export, the Manage-only source-preserving import workflow with explicit original-retention/removal choice, migration and cross-machine restore;
 - unified execution requests across model providers.
 
-The dedicated external model-import workflow is not implemented in this API
-slice. Keep that fact separate from the broader connector target: resource
-discovery and safe interface use across Levels 1–3 are part of Romy's inventory
-and request-time operation design, while model-store/process lifecycle
-mutations remain restricted by the resource's protection level and
-operation-specific authorization.
+The Manage-only import workflow is not implemented in this API slice. Passive
+local-resource discovery and user-selected import remain future work. Import
+must verify the Romy-owned copy before following the user's separate choice to
+leave the original in place or remove it. No general external API/CLI/library
+use is part of Romy's design.
