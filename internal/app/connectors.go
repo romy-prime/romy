@@ -32,8 +32,12 @@ func (s *Service) ExecuteConnectorOperation(
 		return nil, fmt.Errorf("connector instance %q is disabled", backendID)
 	}
 
-	// A configured, enabled endpoint authorizes use of its declared and
-	// implemented connector operations. Runtime lifecycle ownership is separate.
+	// Connector operations are permitted only for a provider runtime whose
+	// complete lifecycle is owned and managed by Romy. A configured or enabled
+	// endpoint is not permission to interact with an external service.
+	if err := requireManagedBackend(s.Config.Snapshot(), backendID); err != nil {
+		return nil, err
+	}
 	if s.ConnectorExecution == nil {
 		return nil, errors.New("connector execution is not configured")
 	}

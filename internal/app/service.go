@@ -453,8 +453,11 @@ func (s *Service) ListModels(ctx context.Context, id string) ([]providers.ModelA
 	if !b.Enabled {
 		return nil, fmt.Errorf("backend %q is disabled", id)
 	}
-	// Inventory is read-only. A configured, enabled external endpoint may
-	// expose its resources without transferring lifecycle ownership to Romy.
+	// Even read-only provider/model inventory is an interaction with the
+	// resource. Only Romy-owned runtimes may be queried.
+	if err := requireManagedBackend(s.Config.Snapshot(), id); err != nil {
+		return nil, err
+	}
 	adapter, ok := s.providerAdapter(b.Provider)
 	if ok {
 		return adapter.ListModels(ctx, b)
@@ -467,11 +470,16 @@ func (s *Service) ListModels(ctx context.Context, id string) ([]providers.ModelA
 // as proof that artifacts from different providers are identical.
 func (s *Service) ModelCatalogue(ctx context.Context) modelcatalog.Snapshot {
 	cfg := s.Config.Snapshot()
-	backends := cfg.Backends
+	backends := make([]config.Backend, 0, len(cfg.Backends))
+	for _, backend := range cfg.Backends {
+		if hasManagedRuntime(cfg, backend.ID) {
+			backends = append(backends, backend)
+		}
+	}
 	inventories := make(map[string][]providers.ModelArtifact)
 	failures := make(map[string]error)
-	// Include configured external endpoints in the read-only catalogue.
-	// ListModels selects the provider or connector inventory interface.
+	// The model catalogue contains only resources Romy owns. External
+	// registrations remain visible as passive metadata in the connector inventory.
 	for _, backend := range backends {
 		if !backend.Enabled {
 			failures[backend.ID] = errors.New("backend is disabled")
