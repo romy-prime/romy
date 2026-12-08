@@ -37,9 +37,9 @@ selects the managed model directory; otherwise Ollama uses its documented
 platform default. The current Ollama provider implementation uses the Ollama
 API for pulls, inventory and deletion only on managed runtimes and does not
 query external Ollama services or inspect their model stores. This is a
-current provider/store implementation boundary, not a rule excluding
-externally managed resources from Romy's wider connector inventory or
-request-time use where a permitted interface is available.
+required ownership boundary: external model services are never queried or
+used. Non-owned local model presence may be observed passively and offered for
+Manage import only.
 
 The three legacy endpoints in the supplied Romy source (`11434`, `11435`, `11436`) are three configured server endpoints. Their port numbers do not prove they have three different model stores or three different hardware execution targets.
 
