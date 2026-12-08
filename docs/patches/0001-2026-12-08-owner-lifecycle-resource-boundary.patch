@@ -1,0 +1,1143 @@
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -20,8 +20,8 @@ The project-wide rules for following the documented design, handling missing or
+ - `romyctl`, an API-only command-line client for providers, model catalogue, model-storage settings, backend lifecycle, runtime management, model lifecycle, capability assignments and jobs.
+ - Provider runtime ownership and supervision: explicit managed/external registrations, single-user/system modes, local Ollama start/stop/status, readiness checks, auto-start and Core shutdown cleanup.
+ - User approval required for model downloads and deletion through Romy-managed runtimes only; Core coordinates managed shared-store mutations using a cancellable per-store exclusive lock, persistent advisory locks for Core processes sharing state, duplicate-pull prevention and managed-consumer inventory checks. v12.5 adds managed-store discovery and a hash-verified, resumable whole-store Ollama migration utility that never deletes the source.
+-- Current task-router proof: proposes pipelines from the live Core capabilities, Romy-managed endpoints, managed model inventories and runtime state. It is proposal-only in this build and does not yet include Level 3 external resources; that is an implementation gap, not the target resource policy.
+-- Legacy configuration can be imported. In the current v12.5 implementation, external Ollama registrations are recorded but the existing backend-specific probe, model-inventory, routing and assignment paths do not yet use them. This is an implementation gap, not an awareness-only target policy: Romy's agreed connector/resource design inventories resources across the accepted Level 1–4 protection levels and uses available external interfaces when supported, verified and permitted, without taking ownership of their process or storage lifecycle.
++- Current task-router proof: proposes pipelines from live Core capabilities, Romy-owned endpoints, Romy-owned model inventories and runtime state. It is proposal-only in this build. Non-owned external resources are excluded from routing by design; they are observation-only until the user explicitly imports a copy through Manage.
++- Legacy configuration can be imported. External Ollama registrations are recorded as passive metadata only. Romy does not probe them, query their model inventories, route through them, assign them or otherwise use them. This is the intended ownership boundary, not an implementation gap. A local resource becomes eligible for Romy's operations only after Romy installs it or the user explicitly imports it into Romy's managed environment through Manage.
+ - Linux CPU/GPU/runtime inventory, with DRM render nodes mapped individually to PCI devices; probes correlate process activity only for Romy-managed local Ollama runtimes using DRM fdinfo, NVIDIA telemetry and Vulkan device identities.
+ - Configurable storage locations for fast workspace, render staging, Projects, document intake and optional asset archive. Storage discovery is advisory: new installations use per-user XDG defaults and never silently claim a detected mount.
+ - Read-only storage diagnostics for path existence, nearest existing parent, write access, mount, filesystem and free space.
+@@ -123,7 +123,7 @@ Saving path settings does not move existing content or create directories. Model
+ - `POST /api/v1/runtime/providers/{id}/stop`
+ - `DELETE /api/v1/runtime/providers/{id}`
+ 
+-Existing provider runtime registrations are external by default as a **process-lifecycle ownership** setting. In the current v12.5 provider implementation, external registrations are not probed, inventoried, routed or assigned; Romy-managed local Ollama instances are the only provider lifecycle targets. That is a current implementation limitation, not the wider connector design. Romy's accepted target uses four protection levels: Level 1 directly managed; Level 2 managed through an adapter; Level 3 detected and utilized without lifecycle ownership; Level 4 catalogued/unsupported. An external lifecycle owner does not automatically prohibit use of an available, authorized connector interface. See [`docs/runtime-management.md`](docs/runtime-management.md), [`docs/ai-ecosystem-api-scope.md`](docs/ai-ecosystem-api-scope.md) and [`docs/connector-api-foundation.md`](docs/connector-api-foundation.md).
++Existing provider runtime registrations are external by default. An external registration is informational metadata only: Romy does not probe, query, connect to, use, route through, assign, monitor or change that service. A managed runtime is an instance Romy has installed or imported into her own environment and for which she owns the complete lifecycle. Registration or configuration alone does not transfer ownership. See [`docs/runtime-management.md`](docs/runtime-management.md), [`docs/ai-ecosystem-api-scope.md`](docs/ai-ecosystem-api-scope.md) and [`docs/connector-api-foundation.md`](docs/connector-api-foundation.md).
+ 
+ ## Model/provider API
+ 
+@@ -145,7 +145,7 @@ Existing provider runtime registrations are external by default as a **process-l
+ - `GET /api/v1/jobs/{id}`
+ - `POST /api/v1/jobs/{id}/cancel` (currently supported for active model pulls)
+ 
+-Provider adapters own provider-specific model installation and native store layout. The current provider/model APIs resolve and mutate only stores used by explicitly managed runtimes; external backend services are not queried or treated as store consumers in this build. The wider target is for Romy to inventory and use authorized connector interfaces across the accepted protection levels while keeping process/store lifecycle ownership separate. Romy selects models and resources dynamically for the requested pipeline and marks a pipeline unavailable for a model when verified compatibility requirements are not met. The current adapter set contains Ollama only; other provider/resource adapters are not yet implemented. Shared-store coordination protects mutations submitted through this Core. v12.5 includes the tested Ollama 0.40.18 directory-inode provider patch, which is active on the three production ZN2 endpoints and is packaged in the Romy-maintained `sci-ml/romy-ollama` ebuild in the separate `romycore` repository. Fresh Portage resolution/build validation of the renamed provider package and virtual dependencies remains pending. The internal router is proposal-only and the single-window chat UI/workflow executor remain future work.
++Provider adapters own provider-specific model installation and native store layout. Provider/model APIs resolve, query and mutate only Romy-owned stores and runtimes. Non-owned local resources are not queried or treated as store consumers; their presence may be shown as passive metadata and offered for import through Manage. Romy selects among owned resources for the requested pipeline and marks a pipeline unavailable for a model when verified compatibility requirements are not met. The current adapter set contains Ollama only; other provider/resource adapters are not yet implemented. Shared-store coordination protects mutations submitted through this Core. v12.5 includes the tested Ollama 0.40.18 directory-inode provider patch, which is active on the three production ZN2 endpoints and is packaged in the Romy-maintained `sci-ml/romy-ollama` ebuild in the separate `romycore` repository. Fresh Portage resolution/build validation of the renamed provider package and virtual dependencies remains pending. The internal router is proposal-only and the single-window chat UI/workflow executor remain future work.
+ 
+ ## Current limitations
+ 
+diff --git a/docs/ai-ecosystem-api-scope.md b/docs/ai-ecosystem-api-scope.md
+--- a/docs/ai-ecosystem-api-scope.md
++++ b/docs/ai-ecosystem-api-scope.md
+@@ -5,7 +5,7 @@
+ 
+ This document records the selected ecosystem from the 2026-12-07 planning discussion. It expands the connector API's target beyond the initial Ollama and llama.cpp examples. Those two profiles are the first implementation slice used to prove the contract; they are not the intended limits of the API.
+ 
+-A selection of **Yes** or **Maybe** means the ecosystem item is in Romy's support/integration scope. It does not mean it is installed, implemented, compatible with every device, or tested. The API and registry must report those states separately.
++A selection of **Yes** or **Maybe** means the ecosystem item is a resource type Romy may support by acquiring, installing or explicitly importing it into her own environment. It does not authorize Romy to use another owner's local installation or service. It does not mean the resource is installed, implemented, compatible with every device, or tested. The API and registry must report those states separately.
+ 
+ ## 1. Confirmed candidate scope
+ 
+@@ -232,7 +232,7 @@ The following shared capability families were identified across the selected eco
+ - **Artifacts:** reference, inspect, validate, store/retrieve and relate input/output artifacts.
+ - **Diagnostics:** health, errors, capability detection/verification and evidence.
+ - **Events:** publish resource, capability and job state changes.
+-- **Permissions and ownership:** authorize each operation independently; distinguish API use from lifecycle/administrative ownership.
++- **Ownership:** only Romy-owned resources are eligible for connector operations. Ownership covers the full lifecycle; non-owned local resources are passive observation metadata and may be offered for import in Manage only.
+ - **Provenance:** record the models, versions, resources, tools and configurations that produced an output.
+ 
+ Not every resource implements every family. The profile declares support and the adapter implements the available subset.
+@@ -249,7 +249,7 @@ The ecosystem contains different kinds of software. The connector/profile struct
+ - Artifact formats and inspectors.
+ - Workflow/agent frameworks.
+ 
+-A single Romy API is the interface used by Romy subsystems and clients. The connector adapter may call a native HTTP endpoint, invoke a CLI, use a library or inspect/transform an artifact. Do not force every integration into a network-service shape.
++A single Romy API is the interface used by Romy subsystems and clients. The connector adapter may call a native HTTP endpoint, invoke a CLI, use a library or inspect/transform an artifact only for a resource Romy owns. Non-owned resources are never queried or used through those mechanisms. Do not force every integration into a network-service shape.
+ 
+ ## 5. Compatibility, status, ownership and request-time operation
+ 
+@@ -262,24 +262,34 @@ Keep these facts distinct:
+ - **Verified:** a safe test established that the declared operation works.
+ - **Suitable:** the resource is compatible with the particular model, pipeline, device and workload constraints.
+ 
+-Installed does not mean available; available does not mean usable; usable does not mean suitable.
++Installed does not mean available; available does not mean usable; usable does not mean suitable. For non-owned resources, only passive presence/identity metadata is observed; availability, verification and suitability are not established by querying their interfaces.
+ 
+-### Accepted operational protection levels
++### Ownership and passive discovery
+ 
+-These four levels classify what Romy may manage. They do not limit what belongs in the ecosystem inventory, and they are not a fixed user-facing menu.
++Romy is self-contained and owns the complete lifecycle of resources she installs
++or imports into her managed environment. She interacts with and uses only
++those resources. A non-owned local resource may be observed passively by
++presence and basic identifying metadata only. No external API/HTTP, CLI,
++library, health check, inventory query, connection, inference, routing,
++assignment, operational monitoring, configuration or lifecycle action is
++permitted.
+ 
+-- **Level 1 — Directly managed by Romy:** Romy owns installation, configuration, lifecycle, state and diagnostics through Core service operations.
+-- **Level 2 — Managed through an adapter:** the application or runtime has its own native lifecycle/API, and Romy controls it through its defined adapter.
+-- **Level 3 — Detected and utilized:** Romy discovers a device, library, application or capability and can use its available interface, but does not own its installation or lifecycle.
+-- **Level 4 — Catalogued / unsupported:** Romy knows the resource, its purpose and potential integration, but cannot currently use or manage it.
+-
+-Romy owns the unified resource inventory, connector facts, compatibility decisions, endpoint resolution and pipeline orchestration. A resource being externally managed or Level 3 does **not** automatically make it invisible, inventory-only or unusable. Lifecycle ownership and permission to use an available API, CLI or library are separate facts. Romy must not silently adopt or alter another owner's process, database, model store or workflow; she may use an explicitly configured or discovered interface where its capabilities and access permit it.
++**Discovery creates an opportunity to offer; it does not create permission to
++act.** Discovered local models, utilities and applications may be offered for
++import in Manage only. The user may decline, import and leave the original in
++place, or import and request removal of the original after Romy verifies the
++imported copy is complete and usable. The conversational Face interface does
++not initiate import or cleanup. Import establishes ownership only over the
++imported copy; it does not transfer ownership of the original.
+ 
+ ### Request-driven resource management
+ 
+-Romy is the full backend management and operation system for the selected AI ecosystem. In response to the user's request, Romy determines which models, runtimes, applications, utilities, libraries and assets are appropriate, resolves their connectors and operates them through Core. She is not constrained to a hand-authored list of tools or a static menu of preselected models/providers.
+-
+-Romy may acquire, install, configure, launch, use, monitor, update or remove resources when requested and when their protection level, ownership and operation permissions allow it. Discovery alone must not trigger installation, mutation or removal. Operations that acquire or alter software, model assets or user data retain the explicit request/approval safeguards defined by their Core operations.
++Romy dynamically selects from the resources she owns for the requested work.
++The selected ecosystem is the catalogue of resource types she may acquire,
++install or import—not permission to use external instances. If a required
++resource is missing, Romy may offer installation or a Manage import flow.
++Discovery never triggers an import or mutation. Installation, import and
++original-source cleanup require the user's explicit choice through Manage/Core.
+ 
+ ### Pipeline and model suitability
+ 
+diff --git a/docs/architecture-status.md b/docs/architecture-status.md
+--- a/docs/architecture-status.md
++++ b/docs/architecture-status.md
+@@ -13,31 +13,36 @@ All work in this repository follows [the project governance rules](project-gover
+ 
+ ## Accepted resource-management and compatibility design
+ 
+-Romy is the full backend management and operation system for the selected AI
+-ecosystem. The inventory covers models and model sources, inference engines,
+-runtimes, applications, media and speech tools, libraries, utilities, formats
+-and related assets. Romy maintains the unified resource inventory, connector
+-facts, endpoint resolution, compatibility state and pipeline orchestration.
+-
+-The accepted protection levels are: **Level 1**, directly managed by Romy;
+-**Level 2**, managed through an adapter; **Level 3**, detected and utilized
+-without Romy owning installation/lifecycle; **Level 4**, catalogued/unsupported.
+-These levels govern the degree of management authority, not whether a resource
+-belongs in the inventory. An external lifecycle owner does not automatically
+-make an otherwise permitted API/CLI/library interface unavailable.
+-
+-On a user's request, Romy dynamically selects and operates appropriate
+-resources through Core. She is not constrained to a fixed menu of preselected
+-providers, models or utilities. She checks every candidate model against the
++Romy is self-contained. She owns the complete lifecycle of the resources she
++installs or imports into her managed environment, and she interacts with and
++uses only resources she owns. Ownership is not merely a connection setting or
++permission to call an external interface; it covers installation, configuration,
++operation, monitoring, updates, repair, storage and removal.
++
++Romy may passively observe the presence and basic identifying metadata of
++resources she does not own. Observation is informational only. She must not
++probe, query APIs/HTTP endpoints, run CLIs, call libraries, load models, inspect
++private application data/stores/workflows, connect to, use, route through,
++assign, monitor operationally, configure, update, repair, start, stop or remove
++non-owned resources.
++
++**Discovery creates an opportunity to offer; it does not create permission to
++act.** Discovered local models, utilities and applications may be offered for
++import in Manage only, never through the conversational Face interface. The
++user chooses whether to decline, import and leave the original in place, or
++import and remove the original after Romy verifies that the imported copy is
++complete and usable. Import establishes Romy's ownership only over the
++imported copy; it does not silently transfer ownership of the original.
++
++The selected ecosystem inventory describes resource types Romy may acquire,
++install or import and then operate as her own. It does not authorize using
++another owner's installation or service. Romy dynamically selects among her
++owned resources for the requested pipeline. She checks each model against the
+ actual requested pipeline and records whether each model/pipeline pairing is
+ suitable. If a required stage is unsupported or incompatible, that pipeline is
+ marked unavailable for that model with the specific reason and evidence.
+ 
+-The current build's managed-only provider/model restrictions and proposal-only
+-router are implementation gaps against this target. Preserve the existing
+-implementation facts in the status sections below; do not mistake those
+-limitations for Romy's final resource-management policy. See
+-[the ecosystem API scope](ai-ecosystem-api-scope.md),
++See [the ecosystem API scope](ai-ecosystem-api-scope.md),
+ [the connector API foundation](connector-api-foundation.md),
+ [the model manager contract](model-manager.md) and
+ [the task router contract](task-routing.md).
+@@ -65,7 +70,7 @@ limitations for Romy's final resource-management policy. See
+ - The v12.5 migration utility is implemented and tested in the source, but the actual ZN2 76 GB legacy-store copy has not been executed. It remains a separately approved maintenance operation and never deletes the source. A general snapshot/backup scheduler is not implemented.
+ - Catalogue artifact deduplication remains digest+format based. Physical shared-store membership is determined separately by configured canonical provider-store paths and per-endpoint mappings.
+ - Store locks coordinate operations sent through this Core and Core processes that share its state directory. Direct calls to provider APIs and independent Core installations with different state directories bypass the application-level lock; the tested `flock-directory-v1` provider patch adds cross-process locking for direct Ollama API mutations. The ZN2 external v10 test endpoint 11437 remains unverified and is not included in the three-endpoint production lock-validation result.
+-- Linux local-Ollama probes can now correlate backend process trees with NVIDIA per-process telemetry and DRM fdinfo allocations. Vulkan physical-device type can classify a PCI device when the vendor/device identity is unique. Probes report the Core/listener UID relationship, but process attribution across independently managed service accounts remains unavailable in the current Linux probe. This is a limitation of that process/telemetry diagnostic, not a ban on other authorized Level 3 connector use. Extending that diagnostic must follow the accepted protection levels rather than inventing a parallel ownership system. This is conservative evidence, not full per-model scheduling; CPU-only verification, remote providers, complete PCI correlation for duplicate device IDs, and guided repair remain incomplete.
++- Linux local-Ollama probes can now correlate backend process trees with NVIDIA per-process telemetry and DRM fdinfo allocations. Vulkan physical-device type can classify a PCI device when the vendor/device identity is unique. Probes report the Core/listener UID relationship, but process attribution across independently managed service accounts remains unavailable in the current Linux probe. Process/telemetry diagnostics are restricted to Romy-owned runtimes. Non-owned services remain observation-only and are never probed or included in execution candidates. This is the required ownership boundary, not a connector limitation. This is conservative evidence, not full per-model scheduling; CPU-only verification, remote providers, complete PCI correlation for duplicate device IDs, and guided repair remain incomplete.
+ - Runtime identity policy and the v11 Core-owned process supervisor are implemented for local Ollama: same login account in single-user mode, or one shared `romycore` account in system mode. The v12 systemd package provisions the `romycore` account, Core unit and GPU device supplementary groups. For the ZN2 systemd cutover, the existing three Ollama service wrappers are retired and their backend registrations become managed child processes of this Core. Other applications still need their own adapters in the same Core-managed architecture.
+ - Legacy endpoint names are imported as unverified preferences. A port number is not evidence that a backend uses CPU, iGPU or a particular discrete GPU.
+ - Job persistence currently marks in-flight jobs interrupted on restart. It does not yet resume safe operations or provide complete cancellation/pause controls.
+@@ -94,7 +99,7 @@ explicitly changes priority, resume the broader implementation order below.
+ 1. Complete RomyCore's native C++/Qt 6 system interface for the operations already exposed by Core: overview, hardware, backends, model inventory/lifecycle, assignments, runtime and storage. Keep every operation behind the existing API.
+ 2. Add Core-owned repeatable diagnostic tests and a structured log-query interface, then expose those real operations through RomyCore's native interface. Do not simulate destructive operations as tests or read provider stores directly from the GUI.
+ 3. Add Core-owned backup, export, import, verification and restore-test operations; expose them in Manager only when the safety and integrity behavior is implemented and tested.
+-4. Validate the imported `romycore` Ollama provider ebuild and virtual-provider resolver graph with a fresh Portage pretend/build cycle. Stage 3 validation remains the gate for claiming a reproducible Gentoo installation. Any legacy-store copy remains a separate, explicitly approved maintenance operation after all store consumers, including external endpoint 11437, have been safely accounted for.
++4. Validate the imported `romycore` Ollama provider ebuild and virtual-provider resolver graph with a fresh Portage pretend/build cycle. Stage 3 validation remains the gate for claiming a reproducible Gentoo installation. Any legacy-store copy remains a separate, explicitly approved operation over a Romy-owned store. External endpoint 11437 remains outside Romy's operations: it must not be queried, inspected or treated as a Romy store consumer. Importing from an external source must use the Manage-only, user-selected import flow.
+ 5. Add ComfyUI and additional provider adapters without changing the model-manager and routing contracts.
+ 6. Complete model-specific capability checks, resource estimation and dispatcher ranking from live hardware/runtime data.
+ 7. Connect the task router to the durable workflow engine so approved plans become executable jobs with dependencies, retries, cancellation and output manifests.
+diff --git a/docs/build-status.md b/docs/build-status.md
+--- a/docs/build-status.md
++++ b/docs/build-status.md
+@@ -59,7 +59,7 @@ The OpenAPI 3.1 YAML parses successfully and includes the model-storage, provide
+ - The tested Ollama 0.40.18 directory-inode patch was installed first as a Portage user patch under `/etc/portage/patches/sci-ml/ollama-0.40.18/`, built with `--buildpkgonly`, and installed from the resulting binary package. The exact patch is now included in `romycore/sci-ml/romy-ollama`; the renamed ebuild has not yet had a fresh Portage build validation from the imported repository.
+ - The production endpoints 11434, 11435 and 11436 are managed by the single `romy.service` under `romycore:romycore`. All three resolve to `/srv/models/providers/ollama/models` with filesystem device 43 and inode 261, and all three advertise `flock-directory-v1`.
+ - A held external directory-inode `flock` blocked `/api/pull` on all three endpoints (3/3). A second test covered `/api/push`, `/api/create`, `/api/blobs/<digest>`, `/api/copy` and `/api/delete` on each endpoint (15/15). Test requests intentionally used invalid/incomplete payloads and returned HTTP 400 after lock release; no model changes were made. These tests validate middleware acquisition/serialization, not successful mutations or startup-maintenance contention.
+-- The external v10 test endpoint 11437 remains external by design. Its lock was not verified by v12.5 discovery; because it maps to the same store, it remains an unverified external writer and a blocker for any claim of store-wide protection or migration execution while active.
++- The external v10 test endpoint 11437 remains outside Romy's ownership and operations. Its store relationship is not treated as a managed consumer, and Romy does not query or inspect it. No migration or store-wide protection claim applies to a store still owned/used externally; a user-selected import must follow the Manage import workflow.
+ - Romy discovery was updated to recognize `flock-directory-v1` while retaining recognition of the older `flock-v1` marker. The current migration utility locks the destination directory inode; the older lock-file protocol is a distinct lock object and must not be mixed with the directory-inode protocol on one shared store.
+ 
+ ## Explicitly not complete
+@@ -102,30 +102,29 @@ The copy operation requires a separate explicit maintenance decision and `--exec
+ This document records the v12.5 development baseline and the ZN2 validation state as of 2026-12-06. The repository import is a separate source-control migration: the application source belongs in `romy`, Gentoo package definitions belong in `romycore`, and machine-specific runtime facts remain validation context rather than portable defaults. The existing Ollama services and model store are not modified by the source import.
+ 
+ 
+-## Design clarification — resource ownership and request-time operation (2026-12-07)
+-
+-This file is a factual snapshot of the v12.5 implementation as of 2026-12-06.
+-Its managed-only external-backend restrictions describe that implementation;
+-they are not the accepted final design for Romy's resource inventory.
+-
+-Romy's accepted design uses four protection levels: Level 1 directly managed
+-by Romy; Level 2 managed through an adapter; Level 3 detected and utilized
+-without Romy owning installation/lifecycle; Level 4 catalogued/unsupported.
+-The inventory includes resources at all levels. An external process owner does
+-not automatically prohibit safe inventory or use through an authorized API,
+-CLI or library interface.
+-
+-Romy is the full backend manager for the selected AI ecosystem. On request she
+-selects and operates suitable models, applications, runtimes, utilities and
+-assets through Core rather than relying on a fixed provider/model menu. She
+-validates each model against the actual pipeline requirements and marks a
+-pipeline unavailable for that model when a required stage is incompatible,
+-recording the reason and evidence. Lifecycle mutations remain constrained by
+-the resource's protection level and operation-specific authorization.
+-
+-The current provider/Core implementation still excludes external registrations
+-from normal probing, model inventory, routing and assignment, and the current
+-router is proposal-only. Those are outstanding implementation gaps, not
+-design rules. The authoritative design is recorded in
+-`docs/project-governance.md`, `docs/architecture-status.md`,
+-`docs/ai-ecosystem-api-scope.md` and `docs/connector-api-foundation.md`.
++## Owner design clarification — resource ownership (2026-12-08)
++
++This file remains a factual snapshot of the v12.5 implementation and ZN2
++validation state as of 2026-12-06. The later assistant-authored Level 1–4
++protection model and external-interface-use policy are superseded by the
++owner's 2026-12-08 directive and are not Romy's target design.
++
++Romy is self-contained and may interact with or use only resources she owns.
++Ownership covers the complete lifecycle. Non-owned local resources may be
++passively observed by presence/basic identifying metadata only; they may not
++be probed, queried, connected to, used, routed through, assigned, monitored,
++configured, updated, repaired, started, stopped or removed.
++
++**Discovery creates an opportunity to offer; it does not create permission to
++act.** Local models, utilities and applications may be offered for import in
++Manage only. The user chooses whether to decline, import and leave the original
++in place, or import and remove the original after successful verification of
++the Romy-owned copy. The conversational Face interface does not initiate
++import or cleanup.
++
++Historical implementation facts in this snapshot remain historical facts;
++they do not grant authority to use external resources. Current connector
++implementation and validation status must be checked against the active
++isolated phase repository and its latest commit. No test result is implied by
++this design clarification.
++
+diff --git a/docs/cli-model-manager.md b/docs/cli-model-manager.md
+--- a/docs/cli-model-manager.md
++++ b/docs/cli-model-manager.md
+@@ -68,14 +68,14 @@ consumer, or has an active download in that managed store. The current
+ `router plan` validates against managed capabilities, endpoints and
+ inventories only.
+ 
+-These restrictions describe the present Ollama/provider CLI implementation,
+-not the final ecosystem design. Romy's accepted Level 1–4 resource protection
+-model includes direct management, adapter management, detected-and-utilized
+-resources, and catalogued/unsupported resources. The wider connector/resource
+-inventory is to include permitted Level 3 APIs, CLIs and libraries without
+-Romy taking over their process or storage lifecycle. Romy chooses suitable
+-resources dynamically for the user's requested pipeline; she is not limited
+-to a fixed provider/model menu.
++These restrictions express the owner-approved resource boundary, not a
++temporary provider limitation. Romy may operate only resources she owns across
++their complete lifecycle. Non-owned local resources are observation-only;
++Romy does not query their APIs, CLIs or libraries. Discovery may create an
++import offer in Manage only. The user chooses whether to decline, import and
++leave the original in place, or import and remove the original after the
++Romy-owned copy is verified. Romy selects suitable resources dynamically from
++her own managed inventory.
+ 
+ ## Initial provider support and boundaries
+ 
+@@ -90,10 +90,9 @@ provider-native stores beneath that root or external/read-only filesystem
+ stores. These are path registrations, not external service registrations:
+ they do not grant Romy service lifecycle ownership. `ProviderModelStore.Managed`
+ means the path is derived beneath the chosen model root; it is not the same
+-field as `ProviderRuntime.Management`. Neither field determines whether a
+-connector may inventory or use a resource through its API/CLI/library interface;
+-that is governed by the connector's capabilities and the accepted protection
+-level. `model-storage prepare --yes` creates
++field as `ProviderRuntime.Management`. Neither field establishes resource ownership or grants permission to query or
++use a provider service. Only resources installed or imported into Romy's
++managed environment are eligible for connector operations. `model-storage prepare --yes` creates
+ only configured managed directories; saving settings, inspecting diagnostics
+ or removing a store registration never moves or deletes existing files. The
+ independent `romy-store-migrate` command performs a read-only hash-verified
+@@ -107,11 +106,11 @@ per-model external import workflow. See [`ollama-store-migration.md`](ollama-sto
+ - The lock coordinates mutations submitted through this Romy Core and other Core processes sharing its state directory. The v12.5 Gentoo Ollama 0.40.18 patch adds a provider-side cross-process lock for direct API clients after it is integrated into the existing overlay and rebuilt. `model-storage discover` reports whether each listener exposes the expected provider-lock marker; direct clients remain unprotected until that marker is present.
+ - A managed backend endpoint is not proof of a hardware target. `backends probe <id>` is restricted to Romy-managed runtimes and reports process-attributed NVIDIA/DRM device evidence, Vulkan-derived device role and known Ollama visibility overrides. External registrations are not probed.
+ 
+-The current API/CLI slice does not expose a per-model external-source
+-importer, and its external backend probe/inventory/routing/assignment paths
+-remain disabled. This is the current provider implementation gap described
+-above. It must not be read as a permanent ban on inventory or authorized use
+-of Level 3 resources through the broader connector system.
++The current API/CLI slice does not yet expose the owner-directed Manage import
++workflow. External backend probe/inventory/routing/assignment paths remain
++disabled by design. The future import flow must be Manage-only and let the user
++choose whether the original installation remains or is removed after verified
++import; it must not enable general external API/CLI/library use.
+ 
+ See [`task-routing.md`](task-routing.md) for the internal tiny-model dispatcher, route validation and current proposal-only boundary.
+ 
+diff --git a/docs/connector-api-foundation.md b/docs/connector-api-foundation.md
+--- a/docs/connector-api-foundation.md
++++ b/docs/connector-api-foundation.md
+@@ -95,23 +95,36 @@ The endpoint registry is the only routing authority for connector traffic. It re
+ 
+ The registry must not expose secrets in descriptions or diagnostics. Native endpoint URLs and methods are configuration/adapter data, not hard-coded in Romy-Face, RomyCore's native interface, `romyctl` or other clients.
+ 
+-A connector instance may expose several native endpoints for different operations. Multiple connector instances may implement the same Romy operation. Selection is a routing decision based on capability, health, policy and caller context—not on a hard-coded provider name.
+-
+-## Lifecycle, protection level and ownership
+-
+-API capability, permission to use an interface, and lifecycle ownership are separate facts.
+-
+-The accepted operational protection levels apply to every resource represented by the connector system:
+-
+-- **Level 1 — Directly managed by Romy:** Romy owns installation, configuration, lifecycle, state and diagnostics through Core operations.
+-- **Level 2 — Managed through an adapter:** Romy controls an application's or runtime's native lifecycle/API through its adapter.
+-- **Level 3 — Detected and utilized:** Romy discovers a resource and can use its available API, CLI, library or hardware interface, but does not own its installation or lifecycle.
+-- **Level 4 — Catalogued / unsupported:** Romy records the resource and its facts, but cannot currently use or manage it.
+-
+-These are protection/operational classifications, not inventory filters and not a fixed menu. Romy maintains the resource inventory and uses the connector facts to determine what she can do. A resource described as externally managed is not automatically forbidden from API use, probing or inventory. Its interface can be used when the connection is configured or discovered through an authorized mechanism and the declared/verified operation permits it. External status means Romy does not silently take over that owner's process lifecycle, application database, model store or workflow.
+-
+-Romy operates the ecosystem on the user's request. She may acquire, install, configure, launch, invoke, monitor, update or remove a resource only where its protection level and operation-specific ownership/authorization allow it. Discovery alone does not trigger a mutation. No static provider/tool menu is the authority for resource selection.
+-
++A Romy-owned connector instance may expose several native endpoints for different operations. Multiple owned instances may implement the same Romy operation. Selection is a routing decision among Romy-owned instances based on their verified capability and compatibility—not on a hard-coded provider name. Non-owned resources are not endpoint candidates.
++
++## Ownership and observation boundary
++
++Romy is self-contained and owns the complete lifecycle of the resources she
++installs or explicitly imports into her managed environment. She may interact
++with and use only resources she owns. Ownership covers installation,
++configuration, operation, monitoring, updates, repair, storage and removal;
++it is not merely permission to connect to an endpoint.
++
++Romy may passively observe the presence and basic identifying metadata of a
++non-owned local resource. That observation does not permit health checks,
++API/HTTP requests, CLI execution, library calls, model loading, private
++application/store/workflow inspection, connection, inference, inventory
++queries, routing, assignment, operational monitoring or lifecycle changes.
++
++**Discovery creates an opportunity to offer; it does not create permission to
++act.** Manage is the only place to offer import of a discovered local model,
++utility or application. The user chooses whether to decline, import and leave
++the original installation in place, or import and remove the original after
++Romy verifies the imported copy is complete and usable. The conversational
++Face interface does not offer or initiate import/cleanup. Import establishes
++ownership only over the imported copy; it does not transfer ownership of the
++original.
++
++Connector definitions may describe what Romy can do with a resource type.
++They do not authorize interaction with a particular non-owned instance.
++Connector execution, model inventory, health checks and endpoint resolution
++are available only for Romy-owned instances. No Level 1–4 authority model,
++equivalent tier system or separate external API-use permission layer exists.
+ 
+ ## Initial comparison: existing Ollama and llama.cpp
+ 
+@@ -155,7 +168,7 @@ Do not add llama.cpp by pretending it implements Ollama's full model lifecycle.
+ - Every common operation has a versioned request and response contract.
+ - Each native endpoint mapping and translation is owned by the connector integration and registered centrally.
+ - Native-only features and response data remain accessible without contaminating common fields.
+-- Connector health and capability observations do not imply lifecycle ownership.
++- Static connector-type descriptions may be displayed as metadata. Runtime health, endpoint verification and observed capabilities are obtained only from Romy-owned instances.
+ - A caller can ask Romy to perform a common operation without knowing the connector's native URL, route, payload or response format.
+ 
+ 
+@@ -202,7 +215,7 @@ Resume by inspecting the current implementations—not by redesigning the contra
+ 
+ 1. Inspect `internal/providers/ollama.go`, `internal/ollama/client.go`, `internal/app/service.go`, and the backend configuration types/migrations.
+ 2. Implement the connector adapter/execution boundary and central operation routing in Core. Keep native endpoint translation inside connector integrations; REST, MCP, CLI, RomyCore's native interface and Romy-Face should call the same Core operations.
+-3. Apply the accepted Level 1–4 protection model. API capability and lifecycle ownership are separate: Level 3 resources can be detected and utilized through their available connector interfaces without Romy taking lifecycle ownership. Do not silently adopt or modify external processes, databases, stores or workflows; do not invent a second ownership classification or permission system beyond the agreed protection model and operation requirements.
++3. Enforce the owner boundary at Core: only Romy-owned instances may be queried or executed. Non-owned resources are passive observation metadata only. Do not introduce Level 1–4 tiers, an external API-use permission layer or any other exception to the ownership requirement.
+ 4. Start with operations genuinely supported by both profiles, then add connector-specific/conditional operations without inventing equivalence. In particular, do not give llama.cpp Ollama-style model pull/delete semantics.
+ 5. Add execution, routing, authorization, error/timeout and capability-verification tests. Keep declared capability separate from detected/verified instance state.
+ 
+@@ -225,7 +238,7 @@ The current implementation adds an executable boundary without replacing the pro
+ - The registry resolves an instance's connector definition, checks that the requested operation is declared, and dispatches to the matching adapter.
+ - Unsupported operations are rejected. Conditional operations are also rejected until Core has instance-specific verification; a profile declaration alone does not authorize execution.
+ - `internal/app/connectors.go` adds Core-side instance resolution and dispatch. In this implementation increment it rejects unknown and disabled instances and currently requires Romy-managed ownership.
+-- **This managed-only execution gate is a current implementation limitation, not Romy's target resource policy.** The agreed target keeps inventory, safe interface use and lifecycle ownership separate and applies the four protection levels above. The Core authorization/configuration path still needs to represent API-use permission separately from lifecycle ownership so Level 3 resources can be detected and utilized without Romy adopting their processes or assets.
++- **The managed-only execution gate is required policy, not an implementation limitation.** Core must reject operations against non-owned instances even when an endpoint is configured, enabled, reachable or described by a connector profile.
+ - `NewServiceWithAdapters` allows provider lifecycle adapters and connector operation adapters to be supplied independently.
+ 
+ This is an internal execution boundary only. No connector-native request adapter, public operation route, or instance capability-verification workflow is implemented by this increment. The REST operation surface should be added with the first concrete typed common operation contract, rather than exposing an untyped arbitrary-operation endpoint.
+@@ -249,7 +262,7 @@ Native translations:
+ 
+ Both mappings are based on the connector's documented native surfaces; see the Ollama API documentation and llama.cpp server README in the respective profile source references. The operation does not yet include chat messages, system prompts, streaming events, image/audio input, structured output, or arbitrary native extensions. Those need separate typed contracts and tests rather than implicit fields in this request.
+ 
+-Core exposes the typed operation at `POST /api/v1/connectors/{id}/inference/generate`. In this implementation it applies the existing enabled/managed boundary before adapter dispatch; that is a current gap against the accepted protection-level model, not a rule that external resources are never usable. Connector-only types such as llama.cpp must expose only the inventory, inference and other operations their real profile and verified instance state support. Model inventory, model installation/deletion and model-to-pipeline suitability remain distinct capabilities; connector support for one does not imply the others.
++Core exposes the typed operation at `POST /api/v1/connectors/{id}/inference/generate`. Core must reject non-owned instances before adapter dispatch; a configured or enabled endpoint is not permission to use it. Connector-only types such as llama.cpp expose only operations supported by their profile and verified Romy-owned instance. Model inventory, model installation/deletion and model-to-pipeline suitability remain distinct capabilities; connector support for one does not imply the others.
+ 
+ The OpenAPI contract is updated in `api/openapi.yaml`. Mock HTTP tests cover both request translations, normalized responses, invalid request rejection and the Core route. They have been added but **not executed** in this environment.
+ 
+@@ -264,7 +277,7 @@ The server's `/props` endpoint is not used as a model inventory endpoint. Standa
+ 
+ Core adapts connector resources into the existing `providers.ModelArtifact` input only at the `ListModels`/catalogue boundary. The existing `internal/modelcatalog.Build` rules remain authoritative: without a digest, the llama.cpp artifact remains scoped to its provider and backend installation. Connector-only backends do not acquire provider lifecycle semantics; install and delete still fail because no lifecycle provider adapter is registered.
+ 
+-RomyCore's native interface continues to call `GET /api/v1/models/catalog` and render `catalogue.entries` through its existing catalogue view. That catalogue was not replaced or redesigned. The current implementation still limits model-install targets and delete actions to lifecycle-capable providers; that limitation must not be confused with the target design, where Romy inventories all resources allowed by their protection level and selects usable models dynamically according to the requested pipeline. A model can be visible in the resource inventory without being installable through that connector, and can be executable without granting Romy ownership of the external process/store. Pipeline availability is evaluated for each model and requested workflow from verified compatibility facts. Tests cover native inventory translation, nullable load-time metadata, registry authorization of the declared read-only inventory operation, Core catalogue adaptation, lifecycle separation, and the native-interface catalogue API response.
++RomyCore's native interface continues to call `GET /api/v1/models/catalog` and render `catalogue.entries` through its existing catalogue view. That catalogue contains only Romy-owned model inventories. Non-owned local resources are not queried or inserted into the executable model catalogue; their passive identifying metadata may instead appear as import candidates in Manage. A model becomes eligible for Romy's operations only after Romy installs or the user explicitly imports it into Romy's managed environment. Pipeline availability is evaluated for each owned model and requested workflow from verified compatibility facts. Tests cover native inventory translation, nullable load-time metadata, Core catalogue adaptation, lifecycle separation and the native-interface catalogue API response.
+ 
+ The llama.cpp API mapping follows the current upstream server documentation: `/v1/models` reports the loaded/served model, including its `id` and optional `meta.size` / `meta.n_params`; the list is not a filesystem-wide inventory. See the llama.cpp server README: https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md
+ 
+@@ -300,18 +313,17 @@ agreed connector sequence without reopening settled design:
+ 
+ 1. Finish and test the common connector definition/operation contract.
+ 2. Integrate the selected connectors into Romy's unified resource inventory
+-   and Core operations using that contract, including the accepted Level 1–4
+-   protection model. Level 3 API/CLI/library use is distinct from lifecycle
+-   ownership; the existing managed-only gate is an implementation gap.
++   and Core operations using that contract, with the full-lifecycle ownership boundary. Non-owned resources remain
++   observation-only; the managed-only execution gate is required policy.
+ 3. Centralize native endpoint mappings, operation access and translation in
+    the endpoint registry. Clients and Romy subsystems use Core operations,
+    never connector-specific native routes.
+ 
+ The wider ecosystem scope is recorded in `docs/ai-ecosystem-api-scope.md`.
+ Implement incrementally; do not attempt every selected integration at once.
+-Do not invent new ownership tiers, a fixed provider/tool menu, or a parallel
+-permission model. Preserve operation-specific safeguards and external
+-lifecycle boundaries.
++Do not invent ownership tiers, external-use exceptions, or a parallel
++permission model. Preserve explicit user choice for import and original-source
++retention/removal.
+ 
+ No implementation, build, or test result is implied by this handoff note.
+ 
+diff --git a/docs/manager-api-map.md b/docs/manager-api-map.md
+--- a/docs/manager-api-map.md
++++ b/docs/manager-api-map.md
+@@ -10,7 +10,7 @@ invent client-side equivalents.
+ |---|---|---|
+ | Core overview | `GET /api/v1/health`, `GET /api/v1/runtime`, `GET /api/v1/system/hardware`, `GET /api/v1/backends`, `GET /api/v1/models/catalog`, `GET /api/v1/jobs` | Read-only service, runtime, hardware, backend, catalogue and job snapshots. |
+ | Hardware | `GET /api/v1/system/hardware` | Returns CPU, memory, devices and compute/runtime observations. Device presence alone is not proof that a backend can execute on that device. |
+-| Providers and backends | `GET /api/v1/providers`, `GET /api/v1/backends`, `POST /api/v1/backends`, `PUT /api/v1/backends/{id}`, `DELETE /api/v1/backends/{id}`, `GET /api/v1/backends/{id}/probe`, `GET /api/v1/backends/{id}/models` | Backend registrations store connection/configuration and lifecycle-ownership facts; registration does not itself establish ownership. Runtime status distinguishes Romy-managed runtimes from external registrations. In the current implementation, the existing probe and model-inventory endpoints return 409 for external entries. This is an API implementation gap, not a restriction on Romy's target inventory or permitted connector use. Backend CRUD changes Romy's registration only. |
++| Providers and backends | `GET /api/v1/providers`, `GET /api/v1/backends`, `POST /api/v1/backends`, `PUT /api/v1/backends/{id}`, `DELETE /api/v1/backends/{id}`, `GET /api/v1/backends/{id}/probe`, `GET /api/v1/backends/{id}/models` | Backend registrations store identifying/configuration metadata; registration alone does not establish ownership. Only resources Romy has installed or explicitly imported into her managed environment are eligible for operations. External registrations are passive metadata; probe/model-inventory endpoints return 409 for them by design. Backend CRUD changes Romy's registration only. |
+ | Model catalogue and lifecycle | `GET /api/v1/models/catalog`, `GET /api/v1/models`, `GET /api/v1/backends/{id}/models`, `POST /api/v1/backends/{id}/models/install`, `POST /api/v1/backends/{id}/models/delete`, `GET /api/v1/catalog/ollama/search` | Inventory/catalogue, install and delete include Romy-managed runtimes only. Per-backend operations reject external registrations with 409. Installs/deletes require `approved: true`; Core coordinates only managed stores. |
+ | Capability assignments | `GET /api/v1/capabilities`, `GET /api/v1/models/assignments`, `PUT /api/v1/models/assignments/{capability}`, `DELETE /api/v1/models/assignments/{capability}` | Assignments may target managed backends only. Core rejects external targets; a pre-existing external assignment is shown as unavailable until the Romy-side assignment is cleared. |
+ | Runtime | `GET /api/v1/runtime`, `GET /api/v1/runtime/settings`, `PUT /api/v1/runtime/settings`, `POST /api/v1/runtime/providers`, `DELETE /api/v1/runtime/providers/{id}`, `POST /api/v1/runtime/providers/{id}/start`, `POST /api/v1/runtime/providers/{id}/stop` | Runtime supervision currently supports explicitly managed local Ollama child processes. Existing endpoints are external by default; Core does not adopt or signal external processes. Removing a runtime registration does not stop or delete an external service. |
+@@ -19,49 +19,36 @@ invent client-side equivalents.
+ 
+ ## Lifecycle ownership and resource-use policy
+ 
+-This document records what the current RomyCore native-interface/Core implementation does; it
+-does not narrow Romy's accepted target design.
+-
+-The accepted resource protection levels are:
+-
+-- **Level 1 — Directly managed by Romy:** Romy owns installation,
+-  configuration, lifecycle, state and diagnostics through Core operations.
+-- **Level 2 — Managed through an adapter:** Romy controls the resource's
+-  native lifecycle/API through its adapter.
+-- **Level 3 — Detected and utilized:** Romy discovers the resource and can
+-  use its available interface, but does not own its installation or lifecycle.
+-- **Level 4 — Catalogued / unsupported:** Romy records the resource and its
+-  facts, but cannot currently use or manage it.
+-
+-These levels classify permitted management authority; they do not filter the
+-ecosystem inventory and do not create a fixed menu of tools or models. Romy
+-owns the unified inventory, connector/endpoint facts, compatibility decisions
+-and request-time pipeline selection. On a user request, Romy determines which
+-models, applications, runtimes, utilities and assets are suitable and operates
+-them through Core, subject to their protection level and operation-specific
+-authorization.
+-
+-External means Romy does not own the service's process lifecycle. It does not,
+-by itself, mean that the service is invisible, cannot be inventoried, or may
+-never be used. An explicitly configured or safely discovered external
+-interface can be probed, inventoried and utilized when its connector contract,
+-available permissions and verified capabilities allow it. Romy must not
+-silently adopt, stop, alter or take ownership of an external process, its
+-database, model store or workflow.
+-
+-**Current implementation gap:** this branch's existing RomyCore native-interface/Core API
+-behavior is narrower than the target. The backend-registration endpoints
+-record connection/configuration and ownership facts, but the current
+-backend-specific probe/model-inventory paths and model assignments reject
+-external registrations; the initial connector execution path also requires
+-managed ownership. These are limitations of the currently implemented
+-operations, not a policy that external resources are merely for awareness or
+-excluded from Romy's unified inventory. The target is to inventory resources
+-at all four protection levels and use an external resource through its
+-available connector interface when that operation is supported, verified and
+-permitted, without taking over its lifecycle. The whole-store
+-`romy-store-migrate` utility is a separate verified data copy and does not
+-grant ongoing API or lifecycle ownership.
++Romy is self-contained. She owns the complete lifecycle of resources she
++installs or explicitly imports into her managed environment. She may interact
++with and use only resources she owns; ownership covers installation,
++configuration, operation, monitoring, updates, repair, storage and removal.
++
++Non-owned local resources may be passively observed by presence and basic
++identifying metadata only. Romy does not probe, query, connect to, use, route
++through, assign, operationally monitor, configure, update, repair, start, stop
++or remove them. A configured endpoint, executable, port, connector definition
++or registration is not permission or ownership.
++
++**Discovery creates an opportunity to offer; it does not create permission to
++act.** Manage is the only place where Romy offers to import discovered local
++models, utilities or applications. The user may decline, import and leave the
++original in place, or import and request removal of the original after Romy
++verifies that the imported copy is complete and usable. The conversational
++Face interface does not initiate import or cleanup. Import establishes
++ownership only over the imported copy; it does not silently transfer ownership
++of the original.
++
++The selected ecosystem describes resource types Romy may acquire, install or
++import and then operate as her own. It does not authorize use of external
++instances. There is no Level 1–4 authority model or equivalent permission tier.
++
++**Current implementation boundary:** external registrations are recorded as
++passive metadata. Probe, model inventory, connector execution, routing and
++assignment must reject non-owned instances. The Manage import workflow and
++passive local-resource discovery UI are not yet implemented in this API slice.
++The whole-store migration utility is a separate verified copy operation and
++does not grant ongoing ownership of an external service.
+ 
+ ## Storage ownership boundaries
+ 
+@@ -88,11 +75,9 @@ integrity workflow.
+ ### Repeatable diagnostic tests
+ 
+ Core currently exposes read-only hardware diagnostics, managed-backend
+-probes and managed-backend model inventory. The existing backend-specific
+-probe and inventory endpoints reject external registrations; connector-based
+-external discovery/inventory and permitted interface use are not yet wired
+-through the common contract in this build. This is an implementation gap, not
+-an exclusion from Romy's unified resource inventory. Storage diagnostics
++probes and managed-backend model inventory. Backend-specific probes and model inventory reject external registrations by
++design. The remaining gap is passive local-resource discovery and the
++Manage-only import workflow; external interface use is not permitted. Storage diagnostics
+ inspect Romy-owned locations; model-store discovery currently groups
+ Romy-managed provider stores only.
+ The API does not yet expose a first-class diagnostic test registry, test-run
+diff --git a/docs/manager-architecture.md b/docs/manager-architecture.md
+--- a/docs/manager-architecture.md
++++ b/docs/manager-architecture.md
+@@ -62,29 +62,26 @@ registration counts and recent-job counts.
+ 
+ The Backends page is part of Romy's integrated configuration and
+ management environment. It presents the resources and connector instances
+-known to Core, their operational protection level, interfaces, capabilities,
+-runtime observations and lifecycle ownership. The current build exposes only
+-the subset of those controls implemented by Core; the current external
+-awareness-only behavior is an implementation limitation, not the target
+-resource policy.
++known to Core, whether Romy owns them, and the metadata she may passively
++observe. The current build exposes only the subset of those controls
++implemented by Core. Non-owned resources remain observation-only by design.
+ 
+ The Models page presents the resource inventory and model catalogue. Romy's
+ target behavior is request-driven: Core resolves suitable resources and models
+ for the requested pipeline from their connector facts and verified compatibility,
+ rather than requiring the user to choose from a fixed provider/model menu.
+-Romy marks a pipeline unavailable for a particular model when its required
+-operations, formats, operators, runtime/device support or resource constraints
+-are not met, and records why. Romy can use an authorized Level 3 interface
+-without taking ownership of the external process or store; installation,
+-updates, removal and other lifecycle operations remain subject to the resource's
+-protection level and explicit operation authorization.
+-
+-The current build still limits model inventory, assignment, installation and
+-deletion to Romy-managed provider runtimes. The dedicated external resource
+-inventory/use path and per-model import API/UI are not yet implemented. These
+-are known implementation gaps; they do not redefine the accepted target
+-architecture. The whole-store migration utility is not a substitute for
+-connector-based resource access.
++Romy marks a pipeline unavailable for a particular owned model when its
++required operations, formats, operators, runtime/device support or resource
++constraints are not met, and records why. Romy operates only resources she
++owns. Discovered non-owned models and utilities may be offered for import in
++Manage; the user chooses whether the original remains or is removed after
++verified import.
++
++The current build limits model inventory, assignment, installation and
++deletion to Romy-owned provider runtimes. Passive local-resource discovery and
++the Manage-only import API/UI are not yet implemented. External resource use
++is not a target capability. The whole-store migration utility is not a
++substitute for the per-resource import workflow.
+ 
+ The Storage page edits Romy-owned application locations through Core, displays
+ Core-owned mount/filesystem/capacity/write-access diagnostics, and configures
+diff --git a/docs/model-manager.md b/docs/model-manager.md
+--- a/docs/model-manager.md
++++ b/docs/model-manager.md
+@@ -2,39 +2,35 @@
+ 
+ ## Principles
+ 
+-- Romy is the full backend manager for the AI ecosystem: she owns the unified
+-  resource inventory, connector facts, compatibility decisions, endpoint
+-  resolution, model/pipeline selection and Core-mediated operation.
++- Romy is self-contained and owns the complete lifecycle of the resources she
++  installs or explicitly imports into her managed environment.
++- She may interact with and use only resources she owns. Ownership covers
++  installation, configuration, operation, monitoring, updates, repair, storage
++  and removal—not merely connection or process supervision.
+ - The inventory covers models and model sources, inference engines, runtimes,
+   applications, media tools, speech tools, libraries, conversion utilities,
+   formats and other selected assets. Resource types remain distinct; a
+   ComfyUI application is not represented as a model, and a model is not
+   represented as an inference runtime.
+-- Resource discovery and inventory are not restricted to Romy-managed
+-  processes. The four accepted protection levels classify what Romy may do:
+-  Level 1 directly managed by Romy; Level 2 managed through an adapter;
+-  Level 3 detected and utilized without lifecycle ownership; Level 4
+-  catalogued/unsupported.
+-- External means Romy does not own the process lifecycle. It does not
+-  automatically prohibit inventory, a safe probe, API/CLI/library use or
+-  request-time routing through an explicitly available and authorized
+-  interface. Romy must not silently adopt or modify an external process,
+-  its database, model store or workflow.
+-- Romy acquires, installs, configures, starts, invokes, monitors, updates and
+-  removes tools/assets on request, where the protection level and the
+-  operation-specific ownership/authorization allow it. Discovery alone does
+-  not cause installation or mutation. Acquisition and destructive mutations
+-  retain the explicit user-request/approval protections of the Core
+-  operations.
+-- Resource selection is dynamic and request-driven. A fixed menu of allowed
+-  providers, models or tools is not the authority for deciding what Romy can
+-  use.
++- Non-owned local resources may be passively observed by presence and basic
++  identifying metadata only. They are not queried, probed, connected to,
++  loaded, routed through, assigned, monitored operationally or modified.
++- **Discovery creates an opportunity to offer; it does not create permission
++  to act.** Manage alone offers import. The user may decline, import and leave
++  the original in place, or import and remove the original after Romy verifies
++  the imported copy. The conversational Face interface does not offer or
++  initiate import/cleanup.
++- Import establishes Romy's ownership only over the imported copy or
++  installation. It does not transfer ownership of the original.
++- Resource selection is dynamic and request-driven among Romy-owned resources.
++  A fixed menu of allowed providers, models or tools is not the authority for
++  deciding what Romy can use.
+ - Model-to-capability assignment and pipeline selection are based on actual
+   model, application, runtime, device and workload compatibility—not merely
+   on a provider name, model label, file extension or detected device.
+-- Romy records declared support separately from detected, available and
+-  verified runtime facts. Installed does not mean available; available does
+-  not mean usable; usable does not mean suitable.
++- Romy records declared support separately from installed and verified facts.
++  External availability or suitability is never inferred by querying a
++  non-owned resource.
+ - When a model cannot meet a required pipeline stage, Romy marks that
+   pipeline unavailable for that model and records the specific unsupported
+   operation, format, operator, dependency, device or resource constraint.
+@@ -44,61 +40,58 @@
+   or while its own pull is active.
+ - Provider adapters preserve native model identifiers and storage layouts.
+   Ollama IDs without an explicit tag are canonicalized to `:latest`, so
+-  `model` and `model:latest` refer to the same installation for duplicate
++  model and model:latest refer to the same installation for duplicate
+   checks, assignments, runtime residency, deletion and pull verification.
+ - A backend/resource cannot be removed while it has active jobs.
+-- Romy uses the owning provider's supported API/adapter to mutate its model
+-  store; she does not manipulate provider-owned blob files or application
+-  databases directly. Shared-store coordination applies to Romy-managed
++- Romy uses the owning provider's supported API/adapter to mutate her own
++  model store; she does not manipulate provider-owned blob files or application
++  databases directly. Shared-store coordination applies only to Romy-owned
+   consumers of the same physical store.
+ 
+ ## Request-driven model and pipeline operation
+ 
+-1. Romy maintains the resource inventory from catalogued definitions,
+-   configured instances, local discovery and connector-reported resources,
+-   recording each resource's protection level and the evidence for its
+-   installed, detected, available and verified state.
++1. Romy maintains an inventory of resource types and resources she owns.
++   Passive discovery may record only the presence and basic identifying
++   metadata of non-owned local resources.
+ 2. When the user requests work, Romy identifies the required pipeline
+-   capabilities and evaluates the available model, application, runtime,
+-   utility, device and asset combinations.
+-3. Romy validates the selected model against every required pipeline stage:
++   capabilities and evaluates only owned models, applications, runtimes,
++   utilities, devices and assets.
++3. Romy validates each selected model against every required pipeline stage:
+    architecture/operators, modality, input/output contract, artifact format,
+    quantization and precision, dependencies, runtime/build support, hardware
+    support, memory and other workload constraints.
+-4. Romy selects suitable resources dynamically through the connector and
+-   endpoint registries. A static provider/model menu is not used as the
++4. Romy selects suitable owned resources dynamically through the connector
++   and endpoint registries. A static provider/model menu is not used as the
+    capability authority.
+ 5. If a model fails a required stage, Romy marks that pipeline unavailable
+    for that model and records the exact reason/evidence. She does not route
+    execution through an incompatible combination or imply that an unverified
+    fallback is supported.
+-6. If a required model, tool or utility is missing, Romy can identify the
+-   missing resource and determine whether it can be acquired or installed
+-   under its protection level. Acquisition or changes to installed assets
+-   happen only on the user's request and through the applicable approval
+-   operation.
+-7. Execution is submitted through Core's common operation/connector path.
++6. If a required model, tool or utility is missing, Romy may offer to install
++   her own instance or present a discovered local candidate for import in
++   Manage. Discovery alone never imports or mutates anything.
++7. For import, the user explicitly chooses whether to leave the original
++   installation in place or remove it after Romy verifies the imported copy.
++   No original is removed by default or implication.
++8. Execution is submitted through Core's common operation/connector path.
+    Native endpoints and translations remain inside the connector integration,
+    not in Studio, Manager or client-specific code.
+-8. Asynchronous work uses Core jobs for progress, cancellation and failure
++9. Asynchronous work uses Core jobs for progress, cancellation and failure
+    reporting where the resource exposes those behaviors. Outputs retain
+    artifact references and provenance for the models, applications, utilities
+    and settings used.
+-9. Deletion checks assignments, active jobs, runtime residency and shared
+-   storage before invoking the provider's native delete operation.
++10. Deletion checks assignments, active jobs, runtime residency and owned
++    storage before invoking the provider's native delete operation.
+ 
+ ### Current implementation status
+ 
+ The current model/provider implementation is narrower than this target:
+-Ollama is the only implemented provider lifecycle adapter, the live model
+-catalogue and assignments use Romy-managed provider inventories, and
+-external registrations are currently excluded from probing, inventory,
+-routing and assignments. The connector foundation has an initial Ollama and
+-llama.cpp profile and limited llama.cpp served-model inventory; its current
+-execution gate also requires managed ownership. These are current build
+-limitations, not the intended meaning of external ownership or the four
+-protection levels. Extend these paths through the agreed connector/API
+-sequence; do not silently treat current limitations as permanent design.
++Ollama is the only implemented provider lifecycle adapter, and the model
++catalogue and assignments use Romy-owned provider inventories only. External
++registrations are excluded from probing, inventory queries, routing and
++assignments by design. The connector foundation has initial Ollama and
++llama.cpp profiles. The Manage-only passive-discovery/import workflow is not
++yet implemented. Do not add external endpoint use as a substitute.
+ 
+ ## Shared-store mutation coordination
+ 
+@@ -132,13 +125,10 @@ fails compatibility is marked unavailable for the affected model with its
+ reason; unsupported or unverified capabilities are not invented.
+ 
+ The planner is read-only in the current build: it proposes a route and does
+-not execute workflow jobs. The current router and model assignments are
+-restricted to Romy-managed endpoints; external resources are not yet included.
+-That is an implementation gap against the accepted Level 1–4 protection
+-model, not a permanent exclusion rule. The final dispatcher will use permitted
+-Level 1/2 resources and usable Level 3 interfaces while respecting the
+-lifecycle boundary. Runtime labels remain hints, not proof of hardware
+-placement.
++not execute workflow jobs. The router and model assignments are restricted to
++Romy-owned endpoints. Non-owned resources are not routing candidates and are
++not queried; their passive presence may be shown as Manage import candidates.
++Runtime labels remain hints, not proof of hardware placement.
+ 
+ ## Hardware placement
+ 
+diff --git a/docs/model-storage-architecture.md b/docs/model-storage-architecture.md
+--- a/docs/model-storage-architecture.md
++++ b/docs/model-storage-architecture.md
+@@ -3,17 +3,15 @@
+ ## The problem this solves
+ 
+ This document defines physical model-store ownership, path resolution and
+-mutation safety. It does not define the full AI resource inventory or every
+-permitted way Romy can use a model exposed by another resource.
+-
+-Romy's accepted protection levels are: Level 1 directly managed by Romy;
+-Level 2 managed through an adapter; Level 3 detected and utilized without
+-Romy owning installation/lifecycle; Level 4 catalogued/unsupported. Romy may
+-inventory and use a Level 3 resource through its permitted connector/API
+-without taking ownership of its process or native store. Physical store
+-mutation, provider lifecycle and file layout remain governed by the resource's
+-protection level and native API. Romy does not directly change another
+-application's database, model store or workflow.
++mutation safety for Romy-owned stores. It does not authorize Romy to inspect
++or use a non-owned model store.
++
++Romy may query and mutate only model stores she owns. Non-owned local model
++stores may be observed passively by presence and basic identifying metadata;
++Romy does not query their APIs, inspect their private layouts, or use their
++models. Manage may offer an explicit import. The user chooses whether to leave
++the original source in place or remove it after the imported copy is verified.
++Import establishes ownership only over the copied artifact in Romy's store.
+ 
+ Several Romy-managed Ollama instances may use different execution targets
+ while sharing one managed store. Model-store consumer groups below are
+@@ -36,12 +34,11 @@ These are different things. A model in a Romy-managed store can be installed onc
+ Ollama controls the layout and lifecycle of its model store. For a
+ Romy-managed Ollama runtime, its configured `OLLAMA_MODELS` environment
+ selects the managed model directory; otherwise Ollama uses its documented
+-platform default. The current Ollama provider implementation uses the Ollama
+-API for pulls, inventory and deletion only on managed runtimes and does not
+-query external Ollama services or inspect their model stores. This is a
+-current provider/store implementation boundary, not a rule excluding
+-externally managed resources from Romy's wider connector inventory or
+-request-time use where a permitted interface is available.
++platform default. The current Ollama provider implementation uses the Ollama API for pulls,
++inventory and deletion only on Romy-owned runtimes. It does not query external
++Ollama services or inspect their model stores. This is the required ownership
++boundary: external model services are never queried or used. Non-owned local
++model presence may be observed passively and offered for Manage import only.
+ 
+ The three legacy endpoints in the supplied Romy source (`11434`, `11435`, `11436`) are three configured server endpoints. Their port numbers do not prove they have three different model stores or three different hardware execution targets.
+ 
+@@ -81,17 +78,15 @@ ComfyUI checkout. The central store must preserve ComfyUI's category structure
+ (for example checkpoints, diffusion models, text encoders, LoRAs, VAEs,
+ ControlNet and upscale models).
+ 
+-Each provider/application must be integrated through its documented native
+-interface and actual resource profile. Romy may use an available Level 3 API,
+-CLI or library without managing that resource's installation or process
+-lifecycle. Installation, update, deletion and native store mutation remain
+-restricted to the management level and operations Romy owns. Romy must not
+-assume an Ollama GGUF store can be used for ComfyUI, or that a ComfyUI
+-checkpoint can be registered as an Ollama model. The catalogue may unify
+-artifact metadata while preserving format, provider identity, compatibility
+-and installation references. Each connector/provider integration records its
+-native compatibility and lifecycle behavior; external resources are not
+-silently adopted or directly modified.
++Each provider/application must be installed or explicitly imported into
++Romy's managed environment before Romy uses its documented native interface.
++Romy must not query or use an external API, CLI or library. Import is offered
++in Manage only and requires the user's choice about retaining or removing the
++original after verification. Romy must not assume an Ollama GGUF store can be
++used for ComfyUI, or that a ComfyUI checkpoint can be registered as an Ollama
++model. The catalogue may unify metadata for Romy-owned artifacts while
++preserving format, provider identity, compatibility and installation
++references.
+ 
+ ## Storage roles exposed to the user
+ 
+@@ -110,7 +105,7 @@ Because the current `/srv/kb` SSD also hosts Knowledge Library data and a bounde
+ ## Download and deduplication policy
+ 
+ - The user explicitly approves each model installation, managed target provider and destination.
+-- The current Ollama model-download workflow queries inventories from Romy-managed provider runtimes. The wider resource inventory may also contain connector-reported Level 3 resources; those do not become managed-store mutation consumers merely because Romy can use them.
++- The current Ollama model-download workflow queries inventories from Romy-managed provider runtimes. Non-owned resources are not queried or included in the model catalogue or managed-store consumer groups. Their passive presence may be represented separately as Manage import candidates.
+ - Romy compares known provider identity, digest and file metadata where available; names alone are not proof that two artifacts are identical.
+ - A download is performed once per authoritative managed provider store; endpoint selection chooses which compatible Romy-managed process performs the pull.
+ - Only Romy-managed endpoints sharing a store are registered as consumers; Core verifies inventory across those managed consumers after installation and before deletion.
+@@ -132,20 +127,17 @@ resolve store identity only for Romy-managed provider runtimes from their
+ configured runtime environment and managed store mappings. The current
+ implementation does not inspect external registrations' process, API or
+ model paths and does not include them in managed-store consumer groups.
+-That restriction applies to physical-store path resolution and mutation
+-coordination; it does not prohibit Romy from separately inventorying or using
+-a Level 3 resource through its permitted connector interface. Provider-lock
++That restriction reflects the full ownership boundary: non-owned resources
++remain observation-only and are not queried or used through connector interfaces. Manage import is the only user-selected transition into Romy's ownership. Provider-lock
+ verification is performed only against running Romy-managed Ollama runtimes
+ and recognizes `flock-directory-v1` and the legacy `flock-v1` marker.
+ 
+-`romy-store-migrate` is an explicit whole-store migration/copy utility, not the
+-per-model external import workflow. Its plan inventories manifests and hashes
+-referenced blobs without writing files; its approved copy preserves the source
+-and refuses to run while an Ollama `serve` process uses either store. It never
+-stops, reconfigures or deletes an external service or its data. An interrupted
+-copy can be re-planned and resumed because existing blobs/manifests are reused
+-only after verification. A separate, explicit cleanup decision is required
+-after applications have been verified on the destination.
++`romy-store-migrate` is an explicit whole-store migration/copy utility for
++Romy-owned stores; it is not the Manage per-resource import workflow. It must
++not inspect or interact with an external service or its store. The future
++Manage import workflow copies a selected non-owned resource into Romy's store,
++verifies the copy, then follows the user's explicit choice to leave the
++original untouched or remove it. No cleanup is implied by import.
+ 
+ Romy does not install or modify Ollama provider binaries; the provider patch is
+ delivered through Gentoo packaging. The patch is active on the three production
+diff --git a/docs/provider-adapters.md b/docs/provider-adapters.md
+--- a/docs/provider-adapters.md
++++ b/docs/provider-adapters.md
+@@ -2,10 +2,12 @@
+ 
+ ## Purpose
+ 
+-Romy's model manager is provider-neutral. The API, CLI and future GUI operate on stable Romy concepts; provider-specific API calls and native model lifecycle operations remain inside adapters.
++Romy's model manager is provider-neutral. The API, CLI and future GUI operate
++on stable Romy concepts; provider-specific API calls and native model lifecycle
++operations remain inside adapters.
+ 
+ The initial `providers.Adapter` contract covers operations for provider
+-runtimes whose lifecycle Romy explicitly owns:
++runtimes Romy owns:
+ 
+ - provider metadata and advertised modalities/operations/formats;
+ - provider-specific model identifier validation;
+@@ -14,36 +16,21 @@ runtimes whose lifecycle Romy explicitly owns:
+ - user-approved install/pull with progress events;
+ - provider-mediated deletion.
+ 
+-These operations describe the current `providers.Adapter` lifecycle
+-contract. They are only invoked for provider runtimes whose relevant lifecycle
+-Romy owns. This provider-specific contract is not the whole resource connector
+-system and must not be used to decide whether every external resource can be
+-inventoried or utilized.
+-
+-Romy's accepted protection levels classify all selected AI resources:
+-Level 1 is directly managed by Romy; Level 2 is managed through an adapter;
+-Level 3 is detected and utilized without Romy owning installation/lifecycle;
+-Level 4 is catalogued/unsupported. The unified resource inventory includes
+-resources at every level. An external lifecycle owner does not automatically
+-prohibit a connector from safely probing, inventorying or using an explicitly
+-available API, CLI or library interface. That use is governed by the connector's
+-declared/verified capabilities and operation permissions. Romy must not
+-silently adopt, stop or mutate an external process, database, model store or
+-workflow.
++These operations are invoked only for resources installed or explicitly
++imported into Romy's managed environment. A registration, URL or enabled flag
++does not establish ownership. Non-owned local resources are observation-only;
++Romy does not probe, query, connect to, or use their APIs, CLIs or libraries.
+ 
+-Romy selects and operates suitable resources on the user's request rather
+-than through a fixed provider/model menu. The provider lifecycle adapter
+-remains responsible for native model install/delete where Romy has the
+-required ownership. Other connector types can expose read-only inventory or
+-execution without pretending to implement provider install/delete semantics.
+-
+-**Current implementation limitation:** the current provider/model paths still
+-treat external backend registrations as awareness-only and restrict normal
+-model inventory, routing and assignment to Romy-managed runtimes. That behavior
+-is the state of this implementation, not the accepted target for the wider
+-connector/resource inventory.
++**Discovery creates an opportunity to offer; it does not create permission to
++act.** Manage alone offers import of discovered local models and utilities.
++The user may decline, import and leave the original in place, or import and
++remove the original after the Romy-owned copy is verified. The conversational
++Face interface does not initiate import or cleanup.
+ 
+-`providers.Registry` registers adapters by provider ID. A backend can only be registered if its provider adapter is present in the current Romy build. `NewServiceWithProviders` allows a build to supply its available adapters without changing model-management logic. The convenience `NewService` currently registers the Ollama adapter.
++Romy selects and operates suitable resources on the user's request rather
++than through a fixed provider/model menu. Connector-only types may expose
++operations supported by the Romy-owned instance without pretending to
++implement provider install/delete semantics.
+ 
+ ## Catalogue identity rules
+ 
+@@ -68,9 +55,9 @@ not merely against a capability label or provider. It checks all required
+ stages, modalities, operations, artifact formats, operators, runtime/device
+ support and resource constraints. If a model cannot satisfy a stage, Romy
+ marks that pipeline unavailable for that model and records the reason.
+-A resource may be usable at Level 3 without becoming a lifecycle-managed
+-provider. This request-time compatibility and Level 3 assignment/use path is
+-not yet implemented in the current provider-only assignment API.
++Only Romy-owned resources are eligible for assignment or request-time use. A
++non-owned resource is not a candidate merely because its interface is
++available; it must first be imported through Manage or installed by Romy.
+ 
+ The first implementation only has an Ollama adapter. Its optional text-generation interface is used by the internal task router; this is not yet the full unified inference execution contract. Execution adapters and richer per-model capability discovery will be added as providers are integrated.
+ 
+@@ -87,14 +74,11 @@ root is not assumed to be `/srv/models` or any other machine-specific path.
+ Saving settings is non-destructive. `model-storage prepare --yes` creates only
+ configured managed directories and never moves files. External/read-only
+ filesystem stores are inspected as configured paths but are not created or
+-modified. The current provider storage implementation does not query external
+-backend services for model inventory/store information and performs downloads
+-through Romy-managed runtimes only. This is a current implementation boundary.
+-The wider connector design may inventory and utilize an external resource via
+-its authorized native interface without taking ownership of its process or
+-storage. Romy must use the owning connector/provider API for any supported
+-operation and must not directly mutate another application's database or
+-native model store.
++modified. The current provider storage implementation does not query external backend
++services for model inventory/store information and performs downloads through
++Romy-owned runtimes only. This is the required ownership boundary. Non-owned
++resources may be observed passively and offered for import in Manage; they are
++never queried or used through an external native interface.
+ 
+ ## Shared-store coordination boundary
+ 
+@@ -111,12 +95,11 @@ store.
+ - automatic discovery of systemd service environments and existing provider store paths;
+ - provider-level lock enforcement for all Ollama API clients;
+ - ComfyUI, llama.cpp, vLLM, LocalAI, InvokeAI, Diffusers, audio and other provider adapters;
+-- model backup/export, the dedicated source-preserving external model-import workflow, migration and cross-machine restore;
++- model backup/export, the Manage-only source-preserving import workflow with explicit original-retention/removal choice, migration and cross-machine restore;
+ - unified execution requests across model providers.
+ 
+-The dedicated external model-import workflow is not implemented in this API
+-slice. Keep that fact separate from the broader connector target: resource
+-discovery and safe interface use across Levels 1–3 are part of Romy's inventory
+-and request-time operation design, while model-store/process lifecycle
+-mutations remain restricted by the resource's protection level and
+-operation-specific authorization.
++The Manage-only import workflow is not implemented in this API slice. Passive
++local-resource discovery and user-selected import remain future work. Import
++must verify the Romy-owned copy before following the user's separate choice to
++leave the original in place or remove it. No general external API/CLI/library
++use is part of Romy's design.
+diff --git a/docs/runtime-management.md b/docs/runtime-management.md
+--- a/docs/runtime-management.md
++++ b/docs/runtime-management.md
+@@ -11,40 +11,30 @@ Romy supports two installation modes:
+ 
+ There is no per-provider Linux account model. The v12 systemd package (retained in v12.3) provisions `romycore:romycore`; the existing v11.1 Core runtime manager remains responsible for managed Ollama process lifecycle.
+ 
+-## Resource inventory and interface-use boundary
+-
+-This document governs **process lifecycle ownership**. Its `managed` and
+-`external` values do not, by themselves, determine whether Romy may discover,
+-inventory or use a resource's API/CLI/library interface. That broader decision
+-belongs to the connector/resource model and its four accepted protection
+-levels:
+-
+-- Level 1: directly managed by Romy.
+-- Level 2: managed through an adapter.
+-- Level 3: detected and utilized, without Romy owning installation/lifecycle.
+-- Level 4: catalogued/unsupported.
+-
+-Romy's target is a unified, request-driven backend manager. She inventories
+-resources and selects suitable models, applications, tools and utilities for
+-the requested pipeline. An external lifecycle owner does not automatically
+-make an accessible connector unusable. Romy may use an explicitly configured
+-or safely discovered interface when its operation and permissions allow it,
+-without adopting or changing the external process, store, database or
+-workflow. Installation, start/stop, update, removal and other lifecycle
+-operations remain restricted to resources Romy is authorized to manage.
+-
+-The current Ollama runtime/provider APIs have narrower external restrictions;
+-those are current implementation boundaries, not a general ban on using
+-external connector interfaces. See
+-[`connector-api-foundation.md`](connector-api-foundation.md) and
+-[`ai-ecosystem-api-scope.md`](ai-ecosystem-api-scope.md) for the shared
+-resource and connector contract.
++## Resource ownership and observation boundary
++
++The `managed` and `external` runtime values describe ownership only when the
++resource has actually been installed or imported into Romy's managed
++environment. A runtime registration alone does not establish ownership and
++does not authorize use of its endpoint.
++
++Romy may passively observe the presence and basic identifying metadata of a
++non-owned local resource. She must not probe, query, connect to, use, route
++through, assign, monitor operationally, configure, update, repair, start, stop
++or remove it. Connector APIs, CLIs and libraries are used only for Romy-owned
++instances.
++
++**Discovery creates an opportunity to offer; it does not create permission to
++act.** Manage alone offers import of discovered local models and utilities.
++The user chooses whether to decline, import and leave the original in place,
++or import and remove the original after Romy verifies the imported copy. The
++conversational Face interface does not offer or initiate import/cleanup.
+ 
+ ## Existing lifecycle implementation
+ 
+ The existing v11.1 process supervisor supports **managed local Ollama** runtimes. It launches an executable directly with an argument vector (not through a shell), applies an explicit environment overlay, writes a private log, starts the process in its own Unix process group (so runner children receive lifecycle signals), waits for `GET /api/version` readiness, and records the child PID. Romy Core stops the child processes it launched during orderly shutdown. A configured `auto_start` runtime starts when Core starts.
+ 
+-A managed endpoint must be a local loopback `http://host:port` URL with an explicit port. If the endpoint already responds, Romy refuses to adopt it. During cutover, the old package-managed Ollama units are stopped first; the existing backend registrations are then changed to `managed`, and Core launches new Ollama child processes under `romycore`.
++A Romy-owned managed endpoint must be a local loopback `http://host:port` URL with an explicit port. If the local port is already occupied, Romy refuses to start without contacting the existing listener. Any old package-managed Ollama service remains external and must be handled separately by its owner; Romy does not stop, disable or modify it. Romy launches only her own installed/imported runtime as a child process under the configured Core identity.
+ 
+ The default runtime environment inherits Core's environment. Operator-specified overrides are limited to `OLLAMA_*`, `CUDA_*`, `ROCR_*`, `HIP_*`, `GGML_*`, `VK_*`, `VULKAN_*`, `HOME`, `PATH` and `LD_LIBRARY_PATH`. The configured backend URL is authoritative: Romy replaces any inherited Core-level `OLLAMA_HOST` with the managed runtime's endpoint, while rejecting a conflicting per-runtime `OLLAMA_HOST` override. This allows a user's shell to have a default Ollama endpoint without redirecting or blocking an independently managed provider. The model store is never guessed: use `--models` (which sets `OLLAMA_MODELS`) only when the intended store path is known. Romy does not move, copy, chown, delete or initialize model files as part of runtime registration.
+ 
+@@ -66,7 +56,7 @@ romyctl runtime stop <backend-id>
+ romyctl runtime remove <backend-id>
+ ```
+ 
+-`runtime register` is an explicit ownership decision. Use `--management external` to record an external service. Use `--management managed` only when Romy is intended to launch that local Ollama instance. If the managed registration omits `--models`, the provider uses its ordinary inherited/default model-store behavior; Romy does not infer a path from other backends.
++`runtime register` records runtime configuration; registration alone is not an ownership transfer. Use `--management external` for a non-owned service, which remains observation-only. Use `--management managed` only for an Ollama instance Romy has installed or imported into her managed environment and will launch/own through Core. A discovered external service cannot be made Romy-owned merely by changing this flag. If the managed registration omits `--models`, the provider uses its ordinary inherited/default model-store behavior; Romy does not infer a path from other backends.
+ 
+ `runtime mode system` only changes the configured mode. The v12 `romy.service` unit supplies the account identity and device groups; the command itself does not switch the current process UID. Starting a managed runtime in system mode is accepted only when Core is already running as `romycore`.
+ 
+diff --git a/docs/runtime-service-identity.md b/docs/runtime-service-identity.md
+--- a/docs/runtime-service-identity.md
++++ b/docs/runtime-service-identity.md
+@@ -23,20 +23,20 @@ Romy supports two intended deployment modes:
+ 
+ ## Existing distro-managed services
+ 
+-A provider installed and managed by the operating system may already have a dedicated package account (for example, the existing `ollama` account on ZN2). During the migration to Romy-managed execution, its old service is stopped and disabled, then the existing backend registration is switched to managed so the v11.1 supervisor launches the provider as `romycore`. Romy does not silently adopt a still-running process or change its files.
++A provider installed and managed by the operating system may already have a dedicated package account (for example, the existing `ollama` account on ZN2). That service remains externally owned and untouched by Romy. Romy does not stop, disable, adopt, reconfigure or change its files. If a Romy-owned replacement is desired, it must be installed/imported into Romy's environment and launched as a separate Romy-managed instance; the original service is handled only by its owner.
+ 
+-Before cutover, a package-managed provider still running under its package account is reported as external and may have a different UID from Core. The backend probe reports the Core UID and listener socket UID(s), then explains the identity boundary. It must not claim that aggregate provider VRAM proves which GPU executed the model.
++A package-managed provider running under its package account is external. Romy may record its presence and basic identifying metadata, but does not inspect its process, environment, listener identity or API. Process/UID and GPU diagnostics are performed only for Romy-owned runtimes launched by Core; they must not infer which GPU executed a model from aggregate provider VRAM.
+ 
+-v12 replaces the old package-owned Ollama systemd units with explicitly managed child processes launched by the existing Core runtime manager. The old units are stopped and retired during cutover; their model store is migrated independently. Other package-owned applications remain external until their Core runtime adapters are implemented.
++Romy-owned Ollama instances are launched as child processes by the Core runtime manager. Existing package-owned Ollama services remain external and untouched unless their owner separately retires them. Their model stores are not adopted; any desired model transfer uses the Manage-only import flow and the user's explicit original-retention/removal choice.
+ 
+ ## Process attribution and privacy
+ 
+-- Process inspection is local and read-only.
++- Process inspection is limited to Romy-owned processes and is read-only.
+ - The probe reads only the environment allowlist needed for device visibility diagnostics; it does not return arbitrary process environment variables.
+ - A UID mismatch is reported as a runtime-identity condition, not as a GPU-placement result.
+ - A missing process ID, missing DRM fdinfo or unavailable NVIDIA telemetry remains unverified.
+ - Romy must never infer CPU execution from the absence of GPU telemetry.
+ 
+ ## Current implementation boundary
+ 
+-The existing v11.1 Core implements a child-process supervisor for local Ollama runtimes. Existing backends remain external unless explicitly registered as managed. Single-user mode is the default and launches providers under the logged-in Core identity. System mode requires Core to run as the shared `romycore` service account. The v12 systemd package provisions that account and the single `romy.service` unit with `render` and `video` supplementary groups. Package-owned daemons are migrated into the existing Core runtime manager only through explicit backend registrations. See [`runtime-management.md`](runtime-management.md) for supported lifecycle operations and limitations.
++The existing v11.1 Core implements a child-process supervisor for local Ollama runtimes. Existing backends remain external until Romy has installed or imported an instance into her managed environment; runtime registration alone does not transfer ownership. Single-user mode is the default and launches Romy-owned providers under the logged-in Core identity. System mode requires Core to run as the shared `romycore` service account. The v12 systemd package provisions that account and the single `romy.service` unit with `render` and `video` supplementary groups. Package-owned daemons are not adopted by backend registration; Romy may launch only instances installed or imported into her managed environment. See [`runtime-management.md`](runtime-management.md) for supported lifecycle operations and limitations.
+diff --git a/docs/task-routing.md b/docs/task-routing.md
+--- a/docs/task-routing.md
++++ b/docs/task-routing.md
+@@ -21,20 +21,19 @@ not invent compatibility or silently route around the failed requirement.
+ A different model or resource may be selected only when its own compatibility
+ is established.
+ 
+-The dispatcher uses the accepted resource protection levels: Level 1 directly
+-managed by Romy; Level 2 managed through an adapter; Level 3 detected and
+-utilized without lifecycle ownership; Level 4 catalogued/unsupported.
+-Lifecycle ownership is not the same as permission to use an available
+-connector interface. Romy may use permitted Level 3 interfaces without
+-adopting their process, database or model store.
++The dispatcher selects only from Romy-owned endpoints and inventories.
++A non-owned local resource is not a candidate, even when its endpoint is
++configured or reachable. Romy does not query or probe it. Its presence and
++basic identifying metadata may be shown as a Manage import candidate; the user
++must explicitly choose import before it can enter Romy's owned inventory.
+ 
+-The current router remains proposal-only and currently limits candidates to
+-Romy-managed endpoints/inventories. That is a current implementation gap, not
+-the target rule for the full resource inventory and dispatcher.
++The router's managed/owned-only boundary is required policy, not an
++implementation gap. A configured endpoint, connector profile or discovered
++resource never grants permission to use it.
+ 
+ ## Goal
+ 
+-The user should interact with one Romy chat window. A small local model acts as an internal dispatcher: it interprets the request, proposes the minimal pipeline and chooses from the capabilities, provider endpoints and installed models that Romy currently reports. The dispatcher is not a second manager. Core owns endpoint inventory, capabilities, job state, resource checks and execution.
++The user should interact with one Romy chat window. A small local model acts as an internal dispatcher: it interprets the request, proposes the minimal pipeline and chooses from Romy's capabilities, Romy-owned provider endpoints and Romy-owned installed models. The dispatcher is not a second manager. Core owns endpoint inventory, capabilities, job state, resource checks and execution.
+ 
+ ## Current implementation
+ 
+@@ -46,7 +45,7 @@ romyctl router plan --task "Proofread this paragraph and preserve its meaning"
+ 
+ HTTP endpoint: `POST /api/v1/router/plan` with `{"task":"..."}`.
+ 
+-For each enabled configured backend, Core obtains provider reachability, installed model inventory, running-model count/VRAM telemetry, runtime ownership/state, configured execution hints and the resolved model-store ID. The dispatcher is the smallest installed local text model with known parameter size at or below 1B, or a conservative artifact-size fallback at or below 900 MiB when parameter metadata is absent. Current selection ranks configured CPU runtimes before Vulkan and CUDA to keep larger compute resources available for user workloads, with reported VRAM use and artifact size as tie-breakers. Environment labels are hints only; they do not prove hardware execution.
++For each enabled Romy-owned backend, Core obtains provider reachability, installed model inventory, running-model count/VRAM telemetry, runtime ownership/state, configured execution hints and the resolved model-store ID. Non-owned registrations are excluded before any endpoint query. The dispatcher is the smallest installed local text model with known parameter size at or below 1B, or a conservative artifact-size fallback at or below 900 MiB when parameter metadata is absent. Current selection ranks configured CPU runtimes before Vulkan and CUDA to keep larger compute resources available for user workloads, with reported VRAM use and artifact size as tie-breakers. Environment labels are hints only; they do not prove hardware execution.
+ 
+ The prompt includes only registered Romy capabilities and live endpoint/model candidates. It tells the model not to invent IDs or capabilities and to report unsupported integrations, including ComfyUI image generation, TTS and video in this build. Core then validates every proposed step deterministically: capability exists, endpoint is configured and reachable, provider advertises the required modalities, and the exact model is installed on that endpoint. Invalid or unsupported routes are not executable. Core independently resolves clearly worded image-generation requests as unsupported when the ComfyUI adapter is unavailable, without invoking the tiny text dispatcher. It does this even if a model would propose `image.intent.classify`; that capability only classifies whether a request should enter image generation and is not a generation backend. Explicit requests to classify image-generation intent continue through the text classifier.
+ 
