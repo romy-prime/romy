@@ -123,14 +123,20 @@ pipeline unavailable for that model when a required stage is incompatible,
 recording the reason and evidence. Lifecycle mutations remain constrained by
 the resource's protection level and operation-specific authorization.
 
-The current provider/Core implementation still excludes external registrations
-from normal probing, model inventory, routing and assignment, and the current
-router is proposal-only. Those are outstanding implementation gaps, not
-design rules. The authoritative design is recorded in
+The current provider/Core implementation excludes non-owned registrations
+from probing, model inventory, connector execution, routing and assignment by
+design. The Manage-only passive-discovery/import workflow remains future work.
+The authoritative resource boundary is recorded in
 `docs/project-governance.md`, `docs/architecture-status.md`,
 `docs/ai-ecosystem-api-scope.md` and `docs/connector-api-foundation.md`.
 
-## Connector API / Level 3 Core increment — 2026-12-07
+## Historical connector API / external integration increment — 2026-12-07 (superseded)
+
+> **Historical record:** The external inventory and API-execution behavior
+> described in this section was implemented before the owner's 2026-12-08
+> full-lifecycle directive. It is not current policy and has been removed from
+> the active implementation. See the owner-boundary correction below.
+
 
 - The common `inference.generate` v1 request/response contract is versioned,
   registered against its operation ID and validated at connector dispatch.
@@ -148,7 +154,12 @@ design rules. The authoritative design is recorded in
   `feature/connector-api-foundation` worktree. The full suite reported
   18 package results. No commit or push was performed.
 
-## Connector API / inference.chat increment — 2026-12-07
+## Historical connector API / inference.chat increment — 2026-12-07 (superseded)
+
+> **Historical record:** External chat execution described below has been
+> disabled under the owner's 2026-12-08 directive. Current tests assert that
+> non-owned endpoints receive no requests.
+
 
 - Added the versioned `inference.chat` v1 common request/response contract.
   The contract is synchronous and text-only, with ordered `system`, `user`
@@ -179,3 +190,38 @@ design rules. The authoritative design is recorded in
 - Production `romy` remains at its pre-workbench baseline commit
   `81cd68dbc8dac3c2c9da8a68332a26e0313a0c61`; no production repository was
   changed.
+
+
+## Owner lifecycle-boundary correction — 2026-12-08
+
+Romy is self-contained and may interact with or use only resources she owns
+across their entire lifecycle. Non-owned local resources are observation-only:
+presence and basic identifying metadata. Discovery creates an opportunity to
+offer; it does not create permission to act. Import offers belong in Manage,
+not the conversational Face interface. The user chooses whether to decline,
+import and leave the original in place, or import and remove the original
+after successful verification of the Romy-owned copy.
+
+Implementation corrections on `feature/connector-api-foundation`:
+
+- `bd1c3a6289cfabf8c1724c28776ec37ce103c1b0`: connector execution, provider
+  model inventory and catalogue paths reject non-owned registrations; external
+  inventory and inference are not queried.
+- `ebe0728c17cf47b9aaf3e8ef220875a56a8f4fab`: runtime startup checks local
+  port occupancy without sending a request to an existing listener.
+- `94af541a646af585bc38e09d7ca3727134b66e80`: removed system-wide Ollama
+  process/environment scanning from store migration. The migration utility
+  no longer inspects non-owned processes.
+- Tests were rewritten to assert zero requests to external Ollama/llama.cpp
+  endpoints and no process inspection in migration.
+
+**Automated validation:** GitHub Actions workflow `Go tests`, run **#13**,
+completed successfully on commit `94af541a646af585bc38e09d7ca3727134b66e80`.
+This validates the full Go test workflow after the ownership and migration
+corrections. It does not validate the still-unimplemented Manage import UI.
+
+**Current workbench head at this documentation update:** `0ee7d0fab901432f9244e00c426e679cb39a1d3c`.
+The application repository documentation has also been aligned on
+`romy-prime/romy`, branch `feature/connector-api-foundation`, with append-only
+patch history under `docs/patches/`. No implementation source was promoted
+from this isolated workbench to the application repository.
