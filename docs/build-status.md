@@ -169,9 +169,13 @@ design rules. The authoritative design is recorded in
   translations, native adapter execution, external Level 3 HTTP API execution
   and the CLI request path.
 - **GitHub Actions Go tests: PASS** on workbench commit
-  `a40fc84e30d439674fa09d0a10ef589272f16dbe` (run #7). This is the full
-  repository `go test ./...` workflow. ZN2/Gentoo-local validation of this
-  new chat increment remains pending.
+  `a40fc84e30d439674fa09d0a10ef589272f16dbe` (run #7); follow-up run #8
+  on the documentation head also passed. Both run the full repository
+  `go test ./...` workflow.
+- **ZN2 Gentoo validation: PASS** after pulling workbench head
+  `23e7018b8876d42beeda5c0c43c97eacf3bf3185`: `gofmt`, `git diff --check`
+  and `go test ./...` all completed successfully. Seven local working-tree
+  modifications remain from the formatting pass; they were not committed.
 - Production `romy` remains at its pre-workbench baseline commit
   `81cd68dbc8dac3c2c9da8a68332a26e0313a0c61`; no production repository was
   changed.
