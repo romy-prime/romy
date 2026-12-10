@@ -64,14 +64,14 @@ type ChatResponse struct {
 }
 
 const (
-	GenerateOperationID       = "inference.generate"
-	GenerateSchemaVersion     = "1"
-	GenerateRequestSchemaID   = "romy.inference.generate.request"
-	GenerateResponseSchemaID  = "romy.inference.generate.response"
-	ChatOperationID           = "inference.chat"
-	ChatSchemaVersion         = "1"
-	ChatRequestSchemaID       = "romy.inference.chat.request"
-	ChatResponseSchemaID      = "romy.inference.chat.response"
+	GenerateOperationID      = "inference.generate"
+	GenerateSchemaVersion    = "1"
+	GenerateRequestSchemaID  = "romy.inference.generate.request"
+	GenerateResponseSchemaID = "romy.inference.generate.response"
+	ChatOperationID          = "inference.chat"
+	ChatSchemaVersion        = "1"
+	ChatRequestSchemaID      = "romy.inference.chat.request"
+	ChatResponseSchemaID     = "romy.inference.chat.response"
 )
 
 type operationSchemaContract struct {

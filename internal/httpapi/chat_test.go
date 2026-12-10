@@ -46,12 +46,12 @@ func TestConnectorChatAPIUsesExternalOllamaAndLlamaCPP(t *testing.T) {
 		case "/api/chat":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"message": map[string]any{"role": "assistant", "content": "external Ollama answer"},
-				"done": true, "done_reason": "stop", "prompt_eval_count": 2, "eval_count": 2,
+				"done":    true, "done_reason": "stop", "prompt_eval_count": 2, "eval_count": 2,
 			})
 		case "/v1/chat/completions":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"choices": []any{map[string]any{
-					"message": map[string]any{"role": "assistant", "content": "external llama.cpp answer"},
+					"message":       map[string]any{"role": "assistant", "content": "external llama.cpp answer"},
 					"finish_reason": "stop",
 				}},
 				"usage": map[string]any{"prompt_tokens": 2, "completion_tokens": 2, "total_tokens": 4},
@@ -93,7 +93,7 @@ func TestConnectorChatAPIUsesExternalOllamaAndLlamaCPP(t *testing.T) {
 		"max_tokens": 48,
 	}
 	for _, test := range []struct {
-		id string
+		id   string
 		want string
 	}{
 		{id: "ollama-external", want: "external Ollama answer"},
@@ -104,7 +104,7 @@ func TestConnectorChatAPIUsesExternalOllamaAndLlamaCPP(t *testing.T) {
 			t.Fatalf("%s chat status = %d, body=%s", test.id, response.Code, response.Body.String())
 		}
 		var result struct {
-			OK bool `json:"ok"`
+			OK     bool                    `json:"ok"`
 			Result connectors.ChatResponse `json:"result"`
 		}
 		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {

@@ -34,7 +34,7 @@ func TestOllamaAndLlamaCPPExecuteTypedChat(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"message": map[string]any{"role": "assistant", "content": "Ollama chat result"},
-				"done": true, "done_reason": "stop",
+				"done":    true, "done_reason": "stop",
 				"prompt_eval_count": 2, "eval_count": 3,
 			})
 		case "/v1/chat/completions":
@@ -43,7 +43,7 @@ func TestOllamaAndLlamaCPPExecuteTypedChat(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"choices": []any{map[string]any{
-					"message": map[string]any{"role": "assistant", "content": "llama.cpp chat result"},
+					"message":       map[string]any{"role": "assistant", "content": "llama.cpp chat result"},
 					"finish_reason": "stop",
 				}},
 				"usage": map[string]any{"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
@@ -60,10 +60,10 @@ func TestOllamaAndLlamaCPPExecuteTypedChat(t *testing.T) {
 		"max_tokens":32
 	}`)
 	for _, test := range []struct {
-		name string
-		adapter connectors.Adapter
+		name      string
+		adapter   connectors.Adapter
 		connector string
-		want string
+		want      string
 	}{
 		{name: "Ollama", adapter: Ollama{}, connector: "ollama", want: "Ollama chat result"},
 		{name: "llama.cpp", adapter: LlamaCPP{}, connector: "llama.cpp", want: "llama.cpp chat result"},

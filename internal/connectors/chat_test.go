@@ -69,9 +69,9 @@ func TestChatTransformsOllamaAndOpenAICompatibleRequests(t *testing.T) {
 			{Role: "user", Content: "Hello."},
 		},
 		Temperature: &temperature,
-		TopP: &topP,
-		MaxTokens: &maxTokens,
-		Stop: []string{"END"},
+		TopP:        &topP,
+		MaxTokens:   &maxTokens,
+		Stop:        []string{"END"},
 	}
 	payload, err := json.Marshal(request)
 	if err != nil {
@@ -133,7 +133,7 @@ func TestChatTransformsOllamaAndOpenAICompatibleResponses(t *testing.T) {
 		payload   json.RawMessage
 	}{
 		{
-			name: "ollama",
+			name:      "ollama",
 			connector: "ollama",
 			payload: json.RawMessage(`{
 				"message":{"role":"assistant","content":"Hello from Ollama."},
@@ -142,7 +142,7 @@ func TestChatTransformsOllamaAndOpenAICompatibleResponses(t *testing.T) {
 			}`),
 		},
 		{
-			name: "llama.cpp",
+			name:      "llama.cpp",
 			connector: "llama.cpp",
 			payload: json.RawMessage(`{
 				"choices":[{"message":{"role":"assistant","content":"Hello from llama.cpp."},"finish_reason":"stop"}],

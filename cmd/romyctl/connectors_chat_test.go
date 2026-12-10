@@ -15,13 +15,13 @@ func TestConnectorsChatUsesCommonRESTContract(t *testing.T) {
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
 		var body struct {
-			Model string `json:"model"`
+			Model    string `json:"model"`
 			Messages []struct {
-				Role string `json:"role"`
+				Role    string `json:"role"`
 				Content string `json:"content"`
 			} `json:"messages"`
 			Temperature float64 `json:"temperature"`
-			MaxTokens int `json:"max_tokens"`
+			MaxTokens   int     `json:"max_tokens"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode common chat request: %v", err)
@@ -36,7 +36,7 @@ func TestConnectorsChatUsesCommonRESTContract(t *testing.T) {
 			"ok": true,
 			"result": map[string]any{
 				"message": map[string]any{"role": "assistant", "content": "hello from Core"},
-				"done": true, "finish_reason": "stop",
+				"done":    true, "finish_reason": "stop",
 			},
 		})
 	}))
