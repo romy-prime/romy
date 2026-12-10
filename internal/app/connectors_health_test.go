@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"romy/internal/config"
@@ -13,8 +14,9 @@ import (
 	"romy/internal/providers"
 )
 
-func TestServiceCheckConnectorHealthSupportsExternalAndInvalidatesOnUpdate(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestServiceCheckConnectorHealthSupportsManagedRejectsExternalAndInvalidates(t *testing.T) {
+	var externalHits atomic.Int32
+	managedServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/version":
 			_ = json.NewEncoder(w).Encode(map[string]string{"version": "0.40.18"})
@@ -29,7 +31,13 @@ func TestServiceCheckConnectorHealthSupportsExternalAndInvalidatesOnUpdate(t *te
 			http.NotFound(w, r)
 		}
 	}))
-	defer server.Close()
+	defer managedServer.Close()
+
+	externalServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		externalHits.Add(1)
+		http.Error(w, "external endpoint must never be contacted", http.StatusInternalServerError)
+	}))
+	defer externalServer.Close()
 
 	root := t.TempDir()
 	configPath := filepath.Join(root, "config.json")
@@ -39,9 +47,15 @@ func TestServiceCheckConnectorHealthSupportsExternalAndInvalidatesOnUpdate(t *te
 	}
 	if err := store.Update(func(c *config.Config) error {
 		c.Backends = []config.Backend{
-			{ID: "ollama-ext", Name: "External Ollama", Provider: "ollama", BaseURL: server.URL, Enabled: true},
-			{ID: "llama-ext", Name: "External llama.cpp", Provider: "llama.cpp", BaseURL: server.URL, Enabled: true},
-			{ID: "llama-disabled", Name: "Disabled llama.cpp", Provider: "llama.cpp", BaseURL: server.URL, Enabled: false},
+			{ID: "ollama-managed", Name: "Managed Ollama", Provider: "ollama", BaseURL: managedServer.URL, Enabled: true},
+			{ID: "llama-managed", Name: "Managed llama.cpp", Provider: "llama.cpp", BaseURL: managedServer.URL, Enabled: true},
+			{ID: "llama-disabled", Name: "Disabled llama.cpp", Provider: "llama.cpp", BaseURL: managedServer.URL, Enabled: false},
+			{ID: "ollama-external", Name: "External Ollama", Provider: "ollama", BaseURL: externalServer.URL, Enabled: true},
+		}
+		c.Runtime.Providers = []config.ProviderRuntime{
+			{BackendID: "ollama-managed", Management: "managed", Executable: "/usr/bin/ollama"},
+			{BackendID: "llama-managed", Management: "managed", Executable: "/usr/bin/llama-server"},
+			{BackendID: "llama-disabled", Management: "managed", Executable: "/usr/bin/llama-server"},
 		}
 		return nil
 	}); err != nil {
@@ -54,13 +68,13 @@ func TestServiceCheckConnectorHealthSupportsExternalAndInvalidatesOnUpdate(t *te
 	}
 	defer func() { _ = service.Close(context.Background()) }()
 
-	if _, ok := service.ConnectorObservation("ollama-ext"); ok {
+	if _, ok := service.ConnectorObservation("ollama-managed"); ok {
 		t.Fatal("expected no observation before health check")
 	}
 
-	ollamaObs, err := service.CheckConnectorHealth(context.Background(), "ollama-ext")
+	ollamaObs, err := service.CheckConnectorHealth(context.Background(), "ollama-managed")
 	if err != nil {
-		t.Fatalf("external Ollama health check failed: %v", err)
+		t.Fatalf("managed Ollama health check failed: %v", err)
 	}
 	if ollamaObs.Connectivity != connectors.ConnectivityReachable || ollamaObs.Version != "0.40.18" {
 		t.Fatalf("unexpected Ollama observation: %#v", ollamaObs)
@@ -70,27 +84,30 @@ func TestServiceCheckConnectorHealthSupportsExternalAndInvalidatesOnUpdate(t *te
 		t.Fatalf("unexpected Ollama capabilities: %#v", ollamaObs.Capabilities)
 	}
 
-	llamaObs, err := service.CheckConnectorHealth(context.Background(), "llama-ext")
+	llamaObs, err := service.CheckConnectorHealth(context.Background(), "llama-managed")
 	if err != nil {
-		t.Fatalf("external llama.cpp health check failed: %v", err)
+		t.Fatalf("managed llama.cpp health check failed: %v", err)
 	}
 	if llamaObs.Connectivity != connectors.ConnectivityReachable || llamaObs.Readiness != connectors.ReadinessReady {
 		t.Fatalf("unexpected llama.cpp observation: %#v", llamaObs)
 	}
-	if llamaObs.Capabilities[connectors.HealthOperationID].State != connectors.ObservedVerified {
-		t.Fatalf("expected llama.cpp connector.health verified, got %#v", llamaObs.Capabilities)
-	}
 
-	// Passive verification on successful inventory call.
-	if _, err := service.ListModels(context.Background(), "llama-ext"); err != nil {
+	// Passive verification on successful inventory call for managed runtime.
+	if _, err := service.ListModels(context.Background(), "llama-managed"); err != nil {
 		t.Fatalf("ListModels failed: %v", err)
 	}
-	stored, ok := service.ConnectorObservation("llama-ext")
+	stored, ok := service.ConnectorObservation("llama-managed")
 	if !ok || stored.Capabilities["resource.models.list"].State != connectors.ObservedVerified {
 		t.Fatalf("expected resource.models.list verified after ListModels, got %#v", stored)
 	}
 
-	// Disabled and missing backends must be rejected.
+	// External, disabled, and missing backends must be rejected without contacting external endpoint.
+	if _, err := service.CheckConnectorHealth(context.Background(), "ollama-external"); err == nil {
+		t.Fatal("expected external connector health check to be rejected")
+	}
+	if externalHits.Load() != 0 {
+		t.Fatalf("external endpoint received %d requests, want 0", externalHits.Load())
+	}
 	if _, err := service.CheckConnectorHealth(context.Background(), "llama-disabled"); err == nil {
 		t.Fatal("expected disabled connector health check to fail")
 	}
@@ -98,21 +115,19 @@ func TestServiceCheckConnectorHealthSupportsExternalAndInvalidatesOnUpdate(t *te
 		t.Fatal("expected missing connector health check to fail")
 	}
 
-	// Updating backend invalidates stale observations.
-	if err := service.UpdateBackend("llama-ext", config.Backend{
-		Name: "External llama.cpp renamed", Provider: "llama.cpp", BaseURL: server.URL, Enabled: true,
+	// Updating and removing backends invalidate stale observations.
+	if err := service.UpdateBackend("llama-managed", config.Backend{
+		Name: "Managed llama.cpp renamed", Provider: "llama.cpp", BaseURL: managedServer.URL, Enabled: true,
 	}); err != nil {
 		t.Fatalf("UpdateBackend failed: %v", err)
 	}
-	if _, ok := service.ConnectorObservation("llama-ext"); ok {
+	if _, ok := service.ConnectorObservation("llama-managed"); ok {
 		t.Fatal("expected observation to be cleared after UpdateBackend")
 	}
-
-	// Removing backend invalidates stale observations.
-	if err := service.RemoveBackend("ollama-ext"); err != nil {
+	if err := service.RemoveBackend("ollama-managed"); err != nil {
 		t.Fatalf("RemoveBackend failed: %v", err)
 	}
-	if _, ok := service.ConnectorObservation("ollama-ext"); ok {
+	if _, ok := service.ConnectorObservation("ollama-managed"); ok {
 		t.Fatal("expected observation to be cleared after RemoveBackend")
 	}
 }

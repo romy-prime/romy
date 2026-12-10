@@ -68,14 +68,14 @@ consumer, or has an active download in that managed store. The current
 `router plan` validates against managed capabilities, endpoints and
 inventories only.
 
-These restrictions describe the present Ollama/provider CLI implementation,
-not the final ecosystem design. Romy's accepted Level 1–4 resource protection
-model includes direct management, adapter management, detected-and-utilized
-resources, and catalogued/unsupported resources. The wider connector/resource
-inventory is to include permitted Level 3 APIs, CLIs and libraries without
-Romy taking over their process or storage lifecycle. Romy chooses suitable
-resources dynamically for the user's requested pipeline; she is not limited
-to a fixed provider/model menu.
+These restrictions express the owner-approved resource boundary, not a
+temporary provider limitation. Romy may operate only resources she owns across
+their complete lifecycle. Non-owned local resources are observation-only;
+Romy does not query their APIs, CLIs or libraries. Discovery may create an
+import offer in Manage only. The user chooses whether to decline, import and
+leave the original in place, or import and remove the original after the
+Romy-owned copy is verified. Romy selects suitable resources dynamically from
+her own managed inventory.
 
 ## Initial provider support and boundaries
 
@@ -90,10 +90,9 @@ provider-native stores beneath that root or external/read-only filesystem
 stores. These are path registrations, not external service registrations:
 they do not grant Romy service lifecycle ownership. `ProviderModelStore.Managed`
 means the path is derived beneath the chosen model root; it is not the same
-field as `ProviderRuntime.Management`. Neither field determines whether a
-connector may inventory or use a resource through its API/CLI/library interface;
-that is governed by the connector's capabilities and the accepted protection
-level. `model-storage prepare --yes` creates
+field as `ProviderRuntime.Management`. Neither field establishes resource ownership or grants permission to query or
+use a provider service. Only resources installed or imported into Romy's
+managed environment are eligible for connector operations. `model-storage prepare --yes` creates
 only configured managed directories; saving settings, inspecting diagnostics
 or removing a store registration never moves or deletes existing files. The
 independent `romy-store-migrate` command performs a read-only hash-verified
@@ -107,11 +106,11 @@ per-model external import workflow. See [`ollama-store-migration.md`](ollama-sto
 - The lock coordinates mutations submitted through this Romy Core and other Core processes sharing its state directory. The v12.5 Gentoo Ollama 0.40.18 patch adds a provider-side cross-process lock for direct API clients after it is integrated into the existing overlay and rebuilt. `model-storage discover` reports whether each listener exposes the expected provider-lock marker; direct clients remain unprotected until that marker is present.
 - A managed backend endpoint is not proof of a hardware target. `backends probe <id>` is restricted to Romy-managed runtimes and reports process-attributed NVIDIA/DRM device evidence, Vulkan-derived device role and known Ollama visibility overrides. External registrations are not probed.
 
-The current API/CLI slice does not expose a per-model external-source
-importer, and its external backend probe/inventory/routing/assignment paths
-remain disabled. This is the current provider implementation gap described
-above. It must not be read as a permanent ban on inventory or authorized use
-of Level 3 resources through the broader connector system.
+The current API/CLI slice does not yet expose the owner-directed Manage import
+workflow. External backend probe/inventory/routing/assignment paths remain
+disabled by design. The future import flow must be Manage-only and let the user
+choose whether the original installation remains or is removed after verified
+import; it must not enable general external API/CLI/library use.
 
 See [`task-routing.md`](task-routing.md) for the internal tiny-model dispatcher, route validation and current proposal-only boundary.
 

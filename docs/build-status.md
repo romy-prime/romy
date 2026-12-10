@@ -59,7 +59,7 @@ The OpenAPI 3.1 YAML parses successfully and includes the model-storage, provide
 - The tested Ollama 0.40.18 directory-inode patch was installed first as a Portage user patch under `/etc/portage/patches/sci-ml/ollama-0.40.18/`, built with `--buildpkgonly`, and installed from the resulting binary package. The exact patch is now included in `romycore/sci-ml/romy-ollama`; the renamed ebuild has not yet had a fresh Portage build validation from the imported repository.
 - The production endpoints 11434, 11435 and 11436 are managed by the single `romy.service` under `romycore:romycore`. All three resolve to `/srv/models/providers/ollama/models` with filesystem device 43 and inode 261, and all three advertise `flock-directory-v1`.
 - A held external directory-inode `flock` blocked `/api/pull` on all three endpoints (3/3). A second test covered `/api/push`, `/api/create`, `/api/blobs/<digest>`, `/api/copy` and `/api/delete` on each endpoint (15/15). Test requests intentionally used invalid/incomplete payloads and returned HTTP 400 after lock release; no model changes were made. These tests validate middleware acquisition/serialization, not successful mutations or startup-maintenance contention.
-- The external v10 test endpoint 11437 remains external by design. Its lock was not verified by v12.5 discovery; because it maps to the same store, it remains an unverified external writer and a blocker for any claim of store-wide protection or migration execution while active.
+- The external v10 test endpoint 11437 remains outside Romy's ownership and operations. Romy does not query or inspect it. A store shared with that external service is not eligible for Romy-owned whole-store migration, and no store-wide protection claim applies to it.
 - Romy discovery was updated to recognize `flock-directory-v1` while retaining recognition of the older `flock-v1` marker. The current migration utility locks the destination directory inode; the older lock-file protocol is a distinct lock object and must not be mixed with the directory-inode protocol on one shared store.
 
 ## Explicitly not complete
@@ -123,14 +123,20 @@ pipeline unavailable for that model when a required stage is incompatible,
 recording the reason and evidence. Lifecycle mutations remain constrained by
 the resource's protection level and operation-specific authorization.
 
-The current provider/Core implementation still excludes external registrations
-from normal probing, model inventory, routing and assignment, and the current
-router is proposal-only. Those are outstanding implementation gaps, not
-design rules. The authoritative design is recorded in
+The current provider/Core implementation excludes non-owned registrations
+from probing, model inventory, connector execution, routing and assignment by
+design. The Manage-only passive-discovery/import workflow remains future work.
+The authoritative resource boundary is recorded in
 `docs/project-governance.md`, `docs/architecture-status.md`,
 `docs/ai-ecosystem-api-scope.md` and `docs/connector-api-foundation.md`.
 
-## Connector API / Level 3 Core increment — 2026-12-07
+## Historical connector API / external integration increment — 2026-12-07 (superseded)
+
+> **Historical record:** The external inventory and API-execution behavior
+> described in this section was implemented before the owner's 2026-12-08
+> full-lifecycle directive. It is not current policy and has been removed from
+> the active implementation. See the owner-boundary correction below.
+
 
 - The common `inference.generate` v1 request/response contract is versioned,
   registered against its operation ID and validated at connector dispatch.
@@ -148,7 +154,12 @@ design rules. The authoritative design is recorded in
   `feature/connector-api-foundation` worktree. The full suite reported
   18 package results. No commit or push was performed.
 
-## Connector API / inference.chat increment — 2026-12-07
+## Historical connector API / inference.chat increment — 2026-12-07 (superseded)
+
+> **Historical record:** External chat execution described below has been
+> disabled under the owner's 2026-12-08 directive. Current tests assert that
+> non-owned endpoints receive no requests.
+
 
 - Added the versioned `inference.chat` v1 common request/response contract.
   The contract is synchronous and text-only, with ordered `system`, `user`
@@ -169,27 +180,48 @@ design rules. The authoritative design is recorded in
   translations, native adapter execution, external Level 3 HTTP API execution
   and the CLI request path.
 - **GitHub Actions Go tests: PASS** on workbench commit
-  `a40fc84e30d439674fa09d0a10ef589272f16dbe` (run #7). This is the full
-  repository `go test ./...` workflow. ZN2/Gentoo-local validation of this
-  new chat increment remains pending.
+  `a40fc84e30d439674fa09d0a10ef589272f16dbe` (run #7); follow-up run #8
+  on the documentation head also passed. Both run the full repository
+  `go test ./...` workflow.
+- **ZN2 Gentoo validation: PASS** after pulling workbench head
+  `23e7018b8876d42beeda5c0c43c97eacf3bf3185`: `gofmt`, `git diff --check`
+  and `go test ./...` all completed successfully. Seven local working-tree
+  modifications remain from the formatting pass; they were not committed.
 - Production `romy` remains at its pre-workbench baseline commit
   `81cd68dbc8dac3c2c9da8a68332a26e0313a0c61`; no production repository was
   changed.
 
-## Connector API / health & capability observation increment — 2026-12-10
+## Owner lifecycle-boundary correction — 2026-12-08
+
+Romy is self-contained and may interact with or use only resources she owns
+across their entire lifecycle. Non-owned local resources are observation-only:
+presence and basic identifying metadata. Discovery creates an opportunity to
+offer; it does not create permission to act. Import offers belong in Manage,
+not the conversational Face interface. The user chooses whether to decline,
+import and leave the original in place, or import and remove the original
+after successful verification of the Romy-owned copy.
+
+Implementation corrections on `feature/connector-api-foundation`:
+
+- `bd1c3a6289cfabf8c1724c28776ec37ce103c1b0`: connector execution, provider
+  model inventory and catalogue paths reject non-owned registrations; external
+  inventory and inference are not queried.
+- `ebe0728c17cf47b9aaf3e8ef220875a56a8f4fab`: runtime startup checks local
+  port occupancy without sending a request to an existing listener.
+- `94af541a646af585bc38e09d7ca3727134b66e80`: removed system-wide Ollama
+  process/environment scanning from store migration. The migration utility
+  no longer inspects non-owned processes.
+- Tests were rewritten to assert zero requests to external Ollama/llama.cpp
+  endpoints and no process inspection in migration.
+
+**Automated validation:** GitHub Actions workflow `Go tests`, run **#13**,
+completed successfully on commit `94af541a646af585bc38e09d7ca3727134b66e80`.
+
+## Health observations, passive discovery, pipelines & Romy-Face — 2026-12-10
 
 - Added Core-owned in-memory connector runtime observations (`internal/connectors/observations.go`), optional `HealthCheckAdapter` (`internal/connectors/health.go`), and the `version-response-as-connectivity` response transform (`internal/connectors/translations.go`).
-- Implemented safe read-only health/version checks for Ollama (`GET /api/version`, reporting `readiness: "not_reported"` and `connector.health: detected`) and llama.cpp (`GET /health`, distinguishing `ready`, `loading`, and `unreachable`).
-- Exposed `POST /api/v1/connectors/{id}/health` and `romyctl connectors health <id>` for enabled managed and external (Level 3) connectors without transferring lifecycle ownership.
-- Updated passive `GET /api/v1/connectors`, `GET /api/v1/connectors/{id}`, and `GET /api/v1/connectors/{id}/capabilities` views to surface recorded observations without triggering outbound probes, and cleared stale observations on backend update/removal.
-- Recorded passive `verified` capability evidence on successful `inference.generate`, `inference.chat`, and `resource.models.list` operations.
-- Local workbench validation: `gofmt` (clean on all touched files), `git diff --check`, `go test -count=1 -race ./...` (all 18 packages pass), `go vet ./...`, Go binary builds (`romy-core`, `romyctl`, `romy-store-migrate`), `api/openapi.yaml` YAML parse, and C++/Qt 6 `manager/` build + `ctest` (1/1 passed). Live ZN2 endpoint smoke testing and production `romy` consolidation remain pending.
-
-## Romy-Face browser interface foundation — 2026-12-10
-
-- Added modular, TypeScript-ready (`// @ts-check` JSDoc + `web/tsconfig.json`) Romy-Face browser UI under `web/` (`embed.go`, `index.html`, `styles.css`, `favicon.svg`, `src/{types,api,ui,app}.js`), embedded directly into `romy-core` via Go `embed.FS` and served at `http://127.0.0.1:8092/` without requiring npm builds during Gentoo installation.
-- Strictly an API client of `/api/v1/...` (zero duplicate Core logic, zero native provider URLs; unknown `/api/...` routes continue returning JSON 404).
-- Exposes five read/execute views wired to Core APIs: Studio (selectable pipelines + auto/manual model routing), Available Models (read-only unified catalogue with Studio handoff), Availability (read-only configured connectors + declared vs. observed capability matrix), Task Router preview (`POST /api/v1/router/plan`), and Activity (read-only hardware/runtime/job status). Zero configuration or admin mutations live in Romy-Face.
-- Moved local service discovery (`GET /api/v1/connectors/discover`), one-click External L3 connection, and Connector Health checks (`POST /api/v1/connectors/{id}/health`) into Romy-Manager's Backends tab (`manager/src/main_window.{h,cpp}`), preserving the strict boundary between Romy-Manager (configuration/admin) and Romy-Face (user-facing Studio).
-- Added selectable Romy pipelines with live model/connector suitability evaluation and automatic or manual routing (`GET /api/v1/pipelines`, `POST /api/v1/pipelines/execute`), marking embedding-only models and unimplemented connectors (image/speech/embeddings) unavailable with explicit reasons.
-- Local workbench validation: `go test -count=1 -race ./...` (all 19 packages pass), `go vet ./...`, Go binary builds, `api/openapi.yaml` YAML parse, `node --check web/src/*.js`, and C++/Qt 6 `manager/` build + `ctest` (1/1 passed). Live interaction against ZN2 Ollama/llama.cpp endpoints remains ready for owner testing.
+- Exposed `POST /api/v1/connectors/{id}/health` and `romyctl connectors health <id>` strictly for enabled **Romy-managed** runtimes; non-owned external registrations are rejected with `409 Conflict` without outbound requests.
+- Added strictly passive local observation (`GET /api/v1/connectors/discover`, reading Linux `/proc/net/tcp` + `/proc/net/tcp6` and installed binaries on `PATH` with zero HTTP probes to non-owned ports), surfaced in RomyCore's native Qt 6 interface (`manager/`) alongside managed connector health checks.
+- Added selectable Romy pipelines with live model/connector suitability evaluation and automatic or manual routing across Romy-managed connectors (`GET /api/v1/pipelines`, `POST /api/v1/pipelines/execute`), explicitly marking external registrations, embedding-only models, and unimplemented connectors unavailable with reasons.
+- Added modular, TypeScript-ready (`// @ts-check` + `web/tsconfig.json`) **Romy-Face** browser interface under `web/`, embedded into `romy-core` via Go `embed.FS` and served at `/` strictly as a read/execute client of `/api/v1/...` (zero admin/config mutations).
+- Consolidated into `romy-prime/romy` `main` with full `go test -count=1 -race ./...`, `go vet ./...`, JS syntax checks, OpenAPI YAML parse, and Qt 6 `manager/` build + `ctest`.

@@ -284,22 +284,24 @@ paths:
   /connectors/discover:
     get:
       operationId: discoverLocalConnectors
-      summary: Read-only scan for running local AI services on loopback
+      summary: Passive local observation of well-known loopback listeners and PATH binaries
       description: >-
-        Advisory, read-only local loopback discovery for running Ollama,
-        llama.cpp and catalogued ComfyUI listeners. Never modifies
-        configuration, starts/stops processes, or claims lifecycle ownership.
+        Strictly passive, informational-only local observation. Reads local
+        loopback TCP listener ports and installed binary paths without sending
+        any HTTP/API probes to non-owned services, modifying configuration, or
+        claiming ownership.
       responses:
         '200':
-          description: Discovered local services annotated with registration status
+          description: Passive local observations annotated against Romy's own configuration
           content:
             application/json:
               schema:
                 type: object
-                required: [ok, read_only, discovered]
+                required: [ok, read_only, passive, discovered]
                 properties:
                   ok: { type: boolean, const: true }
                   read_only: { type: boolean, const: true }
+                  passive: { type: boolean, const: true }
                   discovered:
                     type: array
                     items: { type: object, additionalProperties: true }
@@ -416,15 +418,15 @@ paths:
         schema: { type: string }
     post:
       operationId: checkConnectorHealth
-      summary: Run a safe read-only connector health and version check
+      summary: Run a safe read-only health and version check on a Romy-managed connector
       description: >-
         Performs a read-only connectivity/readiness/version probe through the
         connector's resolved native binding (for example GET /api/version on
-        Ollama or GET /health on llama.cpp) and updates Core's in-memory
-        observation store. Enabled configured external instances may be probed
-        without transferring process, model-store or lifecycle ownership to
-        Romy. A failed probe records unreachable/unavailable state without
-        erasing declared profile capabilities.
+        Ollama or GET /health on llama.cpp) for an enabled, Romy-managed
+        runtime and updates Core's in-memory observation store. External
+        registrations are rejected with 409 Conflict without sending any
+        outbound request. A failed probe records unreachable/unavailable state
+        without erasing declared profile capabilities.
       responses:
         '200':
           description: Recorded connector health and capability observation

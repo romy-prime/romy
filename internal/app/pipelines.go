@@ -191,6 +191,13 @@ func (s *Service) evaluatePipelinesWithCatalogue(catalogue modelcatalog.Snapshot
 			if s.IsManagedBackend(backend.ID) {
 				ownership = "managed"
 			}
+			if ownership != "managed" {
+				unsuitable = append(unsuitable, PipelineCandidate{
+					BackendID: backend.ID, Provider: backend.Provider, Ownership: ownership,
+					Suitable: false, Reason: "External service: Romy operates only resources she owns",
+				})
+				continue
+			}
 			if !backend.Enabled {
 				unsuitable = append(unsuitable, PipelineCandidate{
 					BackendID: backend.ID, Provider: backend.Provider, Ownership: ownership,
@@ -376,6 +383,9 @@ func (s *Service) ExecutePipeline(ctx context.Context, req PipelineExecuteReques
 			}
 			if !backend.Enabled {
 				return PipelineExecuteResponse{}, fmt.Errorf("connector instance %q is disabled", selectedBackendID)
+			}
+			if err := requireManagedBackend(s.Config.Snapshot(), selectedBackendID); err != nil {
+				return PipelineExecuteResponse{}, err
 			}
 			if _, err := connectors.BuiltinEndpointRegistry().Resolve(backend.Provider, eval.Pipeline.RequiredOperation); err != nil {
 				return PipelineExecuteResponse{}, fmt.Errorf("connector %q cannot execute pipeline %q: %w", selectedBackendID, pipelineID, err)

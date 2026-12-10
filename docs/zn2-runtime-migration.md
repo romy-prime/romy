@@ -62,18 +62,25 @@ romyctl --api http://127.0.0.1:8092 runtime register \
 
 The Vulkan environment is the configuration from the successful AMD iGPU test: integrated-GPU support enabled, CUDA and ROCm hidden, and Vulkan device index 1 selected. The CPU and CUDA entries retain their existing service configuration. Backend URL supplies each child's `OLLAMA_HOST`; do not set a different per-runtime host override.
 
-## Validate before retiring model storage
+## Historical ZN2 runtime migration notes — superseded
 
-1. Confirm all three registrations show `management=managed` and the expected environment overlays.
-2. Confirm `/srv/models/providers/ollama/models` contains the intended model inventory and that `romycore` can read and write it.
-3. Start each backend through `romyctl runtime start <existing-backend-id>` and validate its established CUDA, Vulkan/iGPU or CPU route.
-4. Test Core shutdown and restart cleanup using the existing v11.1 manager.
-5. Remove the obsolete Ollama unit files/drop-ins only after all three replacement runtimes are validated.
-6. Only after comparing the old `/var/lib/ollama` inventory with the SSD inventory and deciding which old models are no longer needed should the old model store be removed.
+The following records the earlier machine-specific migration plan. It is not
+permission for Romy to adopt package-managed services or their stores.
 
-All three registrations point at the same SSD Ollama model store, reflecting the single-store / multiple-execution-endpoint design. v12.5 resolves their effective model directories from managed runtime environments and live process environments, and groups them by physical filesystem identity. The Core coordinates installs, deletes and assignment changes with its cancellable per-store lock and verifies inventory through all configured consumers. No manual endpoint serialization is required for operations submitted through this Core.
+Existing package-managed Ollama services remain external and untouched by
+Romy. Romy must not stop, disable, inspect, query, reconfigure or remove them.
+If the owner wants a separate Romy-owned runtime, it must be installed into
+Romy's environment and launched as a distinct instance. Any model transfer
+from the old store must use Manage import: the user chooses whether to leave
+the original in place or remove it after successful verification of the
+Romy-owned copy.
 
-Core-level locking alone does not protect direct Ollama API clients, the retained v10 test Core on port 11437, or independent Core instances using different state directories. The tested Gentoo Ollama 0.40.18 patch acquires `flock(2)` on the effective model-store directory inode and advertises `X-Romy-Model-Store-Lock: flock-directory-v1`. It is active on the three production Core-managed endpoints (11434, 11435 and 11436), which report the marker and resolve to the same physical store. The exact patch is included in the Romy-maintained `sci-ml/romy-ollama` ebuild in `romycore`; a fresh Portage validation of the renamed ebuild and virtual-provider dependencies remains pending. The external v10 test endpoint 11437 was not verified and remains an unverified external writer. Romy recognizes the older `flock-v1` marker for discovery compatibility, but that older lock-file protocol does not interoperate with the directory-inode lock.
+The production endpoints 11434, 11435 and 11436 may be coordinated as
+Romy-owned consumers only after they are installed/imported into Romy's
+environment and launched by Core. Store inventory, locks and diagnostics
+must never include non-owned services. The external v10 test endpoint 11437
+remains outside Romy's ownership and is not inspected or treated as a store
+consumer.
 
 
 ## v12.5 physical-store discovery and legacy migration
@@ -84,14 +91,10 @@ Run the read-only endpoint/store discovery first:
 romyctl --api http://127.0.0.1:8092 model-storage discover
 ```
 
-For the complete legacy-store comparison, build `romy-store-migrate` and run the read-only plan as root so it can inspect all provider process environments and read `/var/lib/ollama`:
-
-```sh
-sudo ./romy-store-migrate plan \
-  --source /var/lib/ollama/.ollama/models \
-  --destination /srv/models/providers/ollama/models
-```
-
-The plan hashes manifests and referenced blobs, reports conflicts and bytes to copy, and checks for live Ollama processes using either store. It does not alter files. The `copy --execute` operation is only for a separately approved maintenance window after the tool reports that both stores are quiescent. It copies missing blobs first, manifests last, verifies the destination and never deletes or modifies the legacy source. A partial interrupted copy can be safely re-planned and resumed.
-
-The ZN2 v10 test Core and external endpoint 11437 are separate from the three production Core-managed runtimes. The migration utility does not stop them; if the external provider process is using the destination store, its presence is reported as an execution blocker and the migration must remain a dry run until a maintenance window is deliberately scheduled. The v10 test Core process itself is not a cleanup target.
+The whole-store migration utility is restricted to Romy-owned stores. It does
+not scan process tables or read external process environments. Do not run it
+against the legacy package-managed store or a store shared with external
+endpoint 11437. A selected model from a non-owned store must use the Manage
+import workflow and the user's explicit original-retention/removal choice.
+The utility's plan/copy commands remain for verified migration between
+Romy-owned stores only; it preserves the source and verifies copied content.

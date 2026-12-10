@@ -14,6 +14,9 @@ import (
 // existing provider-neutral model catalogue input. It does not grant provider
 // lifecycle methods to connector-only backends.
 func (s *Service) listConnectorModels(ctx context.Context, backend config.Backend) ([]providers.ModelArtifact, error) {
+	if err := requireManagedBackend(s.Config.Snapshot(), backend.ID); err != nil {
+		return nil, err
+	}
 	if s.ConnectorExecution == nil {
 		return nil, fmt.Errorf("provider %q has no installed adapter or connector inventory capability", backend.Provider)
 	}

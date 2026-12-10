@@ -21,20 +21,19 @@ not invent compatibility or silently route around the failed requirement.
 A different model or resource may be selected only when its own compatibility
 is established.
 
-The dispatcher uses the accepted resource protection levels: Level 1 directly
-managed by Romy; Level 2 managed through an adapter; Level 3 detected and
-utilized without lifecycle ownership; Level 4 catalogued/unsupported.
-Lifecycle ownership is not the same as permission to use an available
-connector interface. Romy may use permitted Level 3 interfaces without
-adopting their process, database or model store.
+The dispatcher selects only from Romy-owned endpoints and inventories.
+A non-owned local resource is not a candidate, even when its endpoint is
+configured or reachable. Romy does not query or probe it. Its presence and
+basic identifying metadata may be shown as a Manage import candidate; the user
+must explicitly choose import before it can enter Romy's owned inventory.
 
-The current router remains proposal-only and currently limits candidates to
-Romy-managed endpoints/inventories. That is a current implementation gap, not
-the target rule for the full resource inventory and dispatcher.
+The router's managed/owned-only boundary is required policy, not an
+implementation gap. A configured endpoint, connector profile or discovered
+resource never grants permission to use it.
 
 ## Goal
 
-The user should interact with one Romy chat window. A small local model acts as an internal dispatcher: it interprets the request, proposes the minimal pipeline and chooses from the capabilities, provider endpoints and installed models that Romy currently reports. The dispatcher is not a second manager. Core owns endpoint inventory, capabilities, job state, resource checks and execution.
+The user should interact with one Romy chat window. A small local model acts as an internal dispatcher: it interprets the request, proposes the minimal pipeline and chooses from Romy's capabilities, Romy-owned provider endpoints and Romy-owned installed models. The dispatcher is not a second manager. Core owns endpoint inventory, capabilities, job state, resource checks and execution.
 
 ## Current implementation
 
@@ -46,7 +45,7 @@ romyctl router plan --task "Proofread this paragraph and preserve its meaning"
 
 HTTP endpoint: `POST /api/v1/router/plan` with `{"task":"..."}`.
 
-For each enabled configured backend, Core obtains provider reachability, installed model inventory, running-model count/VRAM telemetry, runtime ownership/state, configured execution hints and the resolved model-store ID. The dispatcher is the smallest installed local text model with known parameter size at or below 1B, or a conservative artifact-size fallback at or below 900 MiB when parameter metadata is absent. Current selection ranks configured CPU runtimes before Vulkan and CUDA to keep larger compute resources available for user workloads, with reported VRAM use and artifact size as tie-breakers. Environment labels are hints only; they do not prove hardware execution.
+For each enabled Romy-owned backend, Core obtains provider reachability, installed model inventory, running-model count/VRAM telemetry, runtime ownership/state, configured execution hints and the resolved model-store ID. Non-owned registrations are excluded before any endpoint query. The dispatcher is the smallest installed local text model with known parameter size at or below 1B, or a conservative artifact-size fallback at or below 900 MiB when parameter metadata is absent. Current selection ranks configured CPU runtimes before Vulkan and CUDA to keep larger compute resources available for user workloads, with reported VRAM use and artifact size as tie-breakers. Environment labels are hints only; they do not prove hardware execution.
 
 The prompt includes only registered Romy capabilities and live endpoint/model candidates. It tells the model not to invent IDs or capabilities and to report unsupported integrations, including ComfyUI image generation, TTS and video in this build. Core then validates every proposed step deterministically: capability exists, endpoint is configured and reachable, provider advertises the required modalities, and the exact model is installed on that endpoint. Invalid or unsupported routes are not executable. Core independently resolves clearly worded image-generation requests as unsupported when the ComfyUI adapter is unavailable, without invoking the tiny text dispatcher. It does this even if a model would propose `image.intent.classify`; that capability only classifies whether a request should enter image generation and is not a generation backend. Explicit requests to classify image-generation intent continue through the text classifier.
 

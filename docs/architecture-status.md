@@ -13,31 +13,36 @@ All work in this repository follows [the project governance rules](project-gover
 
 ## Accepted resource-management and compatibility design
 
-Romy is the full backend management and operation system for the selected AI
-ecosystem. The inventory covers models and model sources, inference engines,
-runtimes, applications, media and speech tools, libraries, utilities, formats
-and related assets. Romy maintains the unified resource inventory, connector
-facts, endpoint resolution, compatibility state and pipeline orchestration.
+Romy is self-contained. She owns the complete lifecycle of the resources she
+installs or imports into her managed environment, and she interacts with and
+uses only resources she owns. Ownership is not merely a connection setting or
+permission to call an external interface; it covers installation, configuration,
+operation, monitoring, updates, repair, storage and removal.
 
-The accepted protection levels are: **Level 1**, directly managed by Romy;
-**Level 2**, managed through an adapter; **Level 3**, detected and utilized
-without Romy owning installation/lifecycle; **Level 4**, catalogued/unsupported.
-These levels govern the degree of management authority, not whether a resource
-belongs in the inventory. An external lifecycle owner does not automatically
-make an otherwise permitted API/CLI/library interface unavailable.
+Romy may passively observe the presence and basic identifying metadata of
+resources she does not own. Observation is informational only. She must not
+probe, query APIs/HTTP endpoints, run CLIs, call libraries, load models, inspect
+private application data/stores/workflows, connect to, use, route through,
+assign, monitor operationally, configure, update, repair, start, stop or remove
+non-owned resources.
 
-On a user's request, Romy dynamically selects and operates appropriate
-resources through Core. She is not constrained to a fixed menu of preselected
-providers, models or utilities. She checks every candidate model against the
+**Discovery creates an opportunity to offer; it does not create permission to
+act.** Discovered local models, utilities and applications may be offered for
+import in Manage only, never through the conversational Face interface. The
+user chooses whether to decline, import and leave the original in place, or
+import and remove the original after Romy verifies that the imported copy is
+complete and usable. Import establishes Romy's ownership only over the
+imported copy; it does not silently transfer ownership of the original.
+
+The selected ecosystem inventory describes resource types Romy may acquire,
+install or import and then operate as her own. It does not authorize using
+another owner's installation or service. Romy dynamically selects among her
+owned resources for the requested pipeline. She checks each model against the
 actual requested pipeline and records whether each model/pipeline pairing is
 suitable. If a required stage is unsupported or incompatible, that pipeline is
 marked unavailable for that model with the specific reason and evidence.
 
-The current build's managed-only provider/model restrictions and proposal-only
-router are implementation gaps against this target. Preserve the existing
-implementation facts in the status sections below; do not mistake those
-limitations for Romy's final resource-management policy. See
-[the ecosystem API scope](ai-ecosystem-api-scope.md),
+See [the ecosystem API scope](ai-ecosystem-api-scope.md),
 [the connector API foundation](connector-api-foundation.md),
 [the model manager contract](model-manager.md) and
 [the task router contract](task-routing.md).
@@ -65,7 +70,7 @@ limitations for Romy's final resource-management policy. See
 - The v12.5 migration utility is implemented and tested in the source, but the actual ZN2 76 GB legacy-store copy has not been executed. It remains a separately approved maintenance operation and never deletes the source. A general snapshot/backup scheduler is not implemented.
 - Catalogue artifact deduplication remains digest+format based. Physical shared-store membership is determined separately by configured canonical provider-store paths and per-endpoint mappings.
 - Store locks coordinate operations sent through this Core and Core processes that share its state directory. Direct calls to provider APIs and independent Core installations with different state directories bypass the application-level lock; the tested `flock-directory-v1` provider patch adds cross-process locking for direct Ollama API mutations. The ZN2 external v10 test endpoint 11437 remains unverified and is not included in the three-endpoint production lock-validation result.
-- Linux local-Ollama probes can now correlate backend process trees with NVIDIA per-process telemetry and DRM fdinfo allocations. Vulkan physical-device type can classify a PCI device when the vendor/device identity is unique. Probes report the Core/listener UID relationship, but process attribution across independently managed service accounts remains unavailable in the current Linux probe. This is a limitation of that process/telemetry diagnostic, not a ban on other authorized Level 3 connector use. Extending that diagnostic must follow the accepted protection levels rather than inventing a parallel ownership system. This is conservative evidence, not full per-model scheduling; CPU-only verification, remote providers, complete PCI correlation for duplicate device IDs, and guided repair remain incomplete.
+- Linux local-Ollama probes can now correlate backend process trees with NVIDIA per-process telemetry and DRM fdinfo allocations. Vulkan physical-device type can classify a PCI device when the vendor/device identity is unique. Probes report the Core/listener UID relationship, but process attribution across independently managed service accounts remains unavailable in the current Linux probe. Process/telemetry diagnostics are restricted to Romy-owned runtimes. Non-owned services remain observation-only and are never probed or included in execution candidates. This is the required ownership boundary, not a connector limitation. This is conservative evidence, not full per-model scheduling; CPU-only verification, remote providers, complete PCI correlation for duplicate device IDs, and guided repair remain incomplete.
 - Runtime identity policy and the v11 Core-owned process supervisor are implemented for local Ollama: same login account in single-user mode, or one shared `romycore` account in system mode. The v12 systemd package provisions the `romycore` account, Core unit and GPU device supplementary groups. For the ZN2 systemd cutover, the existing three Ollama service wrappers are retired and their backend registrations become managed child processes of this Core. Other applications still need their own adapters in the same Core-managed architecture.
 - Legacy endpoint names are imported as unverified preferences. A port number is not evidence that a backend uses CPU, iGPU or a particular discrete GPU.
 - Job persistence currently marks in-flight jobs interrupted on restart. It does not yet resume safe operations or provide complete cancellation/pause controls.
@@ -94,7 +99,7 @@ explicitly changes priority, resume the broader implementation order below.
 1. Complete RomyCore's native C++/Qt 6 system interface for the operations already exposed by Core: overview, hardware, backends, model inventory/lifecycle, assignments, runtime and storage. Keep every operation behind the existing API.
 2. Add Core-owned repeatable diagnostic tests and a structured log-query interface, then expose those real operations through RomyCore's native interface. Do not simulate destructive operations as tests or read provider stores directly from the GUI.
 3. Add Core-owned backup, export, import, verification and restore-test operations; expose them in Manager only when the safety and integrity behavior is implemented and tested.
-4. Validate the imported `romycore` Ollama provider ebuild and virtual-provider resolver graph with a fresh Portage pretend/build cycle. Stage 3 validation remains the gate for claiming a reproducible Gentoo installation. Any legacy-store copy remains a separate, explicitly approved maintenance operation after all store consumers, including external endpoint 11437, have been safely accounted for.
+4. Validate the imported `romycore` Ollama provider ebuild and virtual-provider resolver graph with a fresh Portage pretend/build cycle. Stage 3 validation remains the gate for claiming a reproducible Gentoo installation. Any legacy-store copy remains a separate, explicitly approved operation over a Romy-owned store. External endpoint 11437 remains outside Romy's operations: it must not be queried, inspected or treated as a Romy store consumer. Importing from an external source must use the Manage-only, user-selected import flow.
 5. Add ComfyUI and additional provider adapters without changing the model-manager and routing contracts.
 6. Complete model-specific capability checks, resource estimation and dispatcher ranking from live hardware/runtime data.
 7. Connect the task router to the durable workflow engine so approved plans become executable jobs with dependencies, retries, cancellation and output manifests.

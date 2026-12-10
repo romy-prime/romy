@@ -695,7 +695,7 @@ func TestModelAssignmentWaitsForSharedStoreCoordinator(t *testing.T) {
 	}
 }
 
-func TestExternalBackendSupportsReadOnlyInventoryWithoutLifecycleOwnership(t *testing.T) {
+func TestExternalBackendIsObservationOnlyAndNotInventoried(t *testing.T) {
 	var mu sync.Mutex
 	requests := 0
 	requestPaths := []string{}
@@ -725,12 +725,8 @@ func TestExternalBackendSupportsReadOnlyInventoryWithoutLifecycleOwnership(t *te
 	if _, err := s.ProbeBackend(context.Background(), "ollama-test"); err == nil || !strings.Contains(err.Error(), "external") {
 		t.Fatalf("expected external probe to be refused, got %v", err)
 	}
-	models, err := s.ListModels(context.Background(), "ollama-test")
-	if err != nil {
-		t.Fatalf("read-only external inventory failed: %v", err)
-	}
-	if len(models) != 1 || models[0].Model != "external-test:latest" {
-		t.Fatalf("unexpected external model inventory: %#v", models)
+	if _, err := s.ListModels(context.Background(), "ollama-test"); err == nil || !strings.Contains(err.Error(), "external") {
+		t.Fatalf("expected external model inventory to be refused, got %v", err)
 	}
 	if _, err := s.InstallModel("ollama-test", "mistral", true); err == nil || !strings.Contains(err.Error(), "external") {
 		t.Fatalf("expected model installation through external service to be refused, got %v", err)
@@ -743,9 +739,8 @@ func TestExternalBackendSupportsReadOnlyInventoryWithoutLifecycleOwnership(t *te
 	}
 
 	catalogue := s.ModelCatalogue(context.Background())
-	if len(catalogue.Entries) != 1 ||
-		catalogue.Entries[0].Name != "external-test:latest" {
-		t.Fatalf("external read-only inventory missing from Romy's catalogue: %#v", catalogue.Entries)
+	if len(catalogue.Entries) != 0 || len(catalogue.Errors) != 0 {
+		t.Fatalf("external resources must not enter the model catalogue or be queried: %#v", catalogue)
 	}
 	endpoints, _, err := s.routingCandidates(context.Background())
 	if err != nil {
@@ -767,8 +762,8 @@ func TestExternalBackendSupportsReadOnlyInventoryWithoutLifecycleOwnership(t *te
 
 	mu.Lock()
 	defer mu.Unlock()
-	if requests != 2 {
-		t.Fatalf("expected exactly two read-only inventory requests, got %d: %#v", requests, requestPaths)
+	if requests != 0 {
+		t.Fatalf("external endpoint must not receive inventory requests, got %d: %#v", requests, requestPaths)
 	}
 	for _, path := range requestPaths {
 		if path != "/api/tags" {
@@ -794,7 +789,7 @@ func (a *recordingConnectorAdapter) Execute(_ context.Context, _ connectors.Inst
 	return json.RawMessage(`{"text":"test response","done":true}`), nil
 }
 
-func TestCoreConnectorDispatchAllowsExternalUseWithoutLifecycleOwnership(t *testing.T) {
+func TestCoreConnectorDispatchRejectsExternalUseWithoutLifecycleOwnership(t *testing.T) {
 	s := newTestService(t, "http://127.0.0.1:11434")
 	adapter := &recordingConnectorAdapter{}
 	execution, err := connectors.NewExecutionRegistry(connectors.BuiltinRegistry(), adapter)
@@ -816,17 +811,17 @@ func TestCoreConnectorDispatchAllowsExternalUseWithoutLifecycleOwnership(t *test
 		t.Fatal("external connector was incorrectly reported as Romy-managed")
 	}
 
-	output, err = s.ExecuteConnectorOperation(
+	_, err = s.ExecuteConnectorOperation(
 		context.Background(),
 		"ollama-test",
 		"inference.generate",
 		json.RawMessage(`{"model":"demo","prompt":"hello"}`),
 	)
-	if err != nil {
-		t.Fatalf("configured external connector API use failed: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "external") {
+		t.Fatalf("expected external connector execution to be refused, got %v", err)
 	}
-	if string(output) != `{"text":"test response","done":true}` || adapter.calls != 2 {
-		t.Fatalf("unexpected external connector result=%s calls=%d", output, adapter.calls)
+	if adapter.calls != 1 {
+		t.Fatalf("external connector reached adapter: calls=%d", adapter.calls)
 	}
 
 	if err := s.Config.Update(func(c *config.Config) error {
@@ -838,8 +833,8 @@ func TestCoreConnectorDispatchAllowsExternalUseWithoutLifecycleOwnership(t *test
 	if _, err := s.ExecuteConnectorOperation(context.Background(), "ollama-test", "inference.generate", nil); err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("expected disabled connector execution to be refused, got %v", err)
 	}
-	if adapter.calls != 2 {
-		t.Fatalf("disabled connector reached adapter: calls=%d", adapter.calls)
+	if adapter.calls != 1 {
+		t.Fatalf("disabled or external connector reached adapter: calls=%d", adapter.calls)
 	}
 }
 
@@ -870,7 +865,7 @@ func TestConnectorOnlyBackendCanBeRegisteredWithoutModelLifecycleAdapter(t *test
 	}
 }
 
-func TestModelCatalogueIncludesExternalLlamaCPPServedModelWithoutLifecycleMutations(t *testing.T) {
+func TestModelCatalogueExcludesExternalLlamaCPPWithoutQueryingIt(t *testing.T) {
 	var inventoryRequests int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
@@ -917,36 +912,19 @@ func TestModelCatalogueIncludesExternalLlamaCPPServedModelWithoutLifecycleMutati
 	}
 
 	catalogue := service.ModelCatalogue(context.Background())
-	if len(catalogue.Errors) != 0 {
-		t.Fatalf("catalogue reported inventory errors: %#v", catalogue.Errors)
+	if len(catalogue.Errors) != 0 || len(catalogue.Entries) != 0 {
+		t.Fatalf("external llama.cpp resource entered Romy's model catalogue: %#v", catalogue)
 	}
-	if len(catalogue.Entries) != 1 {
-		t.Fatalf("catalogue entries = %#v, want the one served llama.cpp model", catalogue.Entries)
+	if _, err := service.ListModels(context.Background(), "llama-external"); err == nil || !strings.Contains(err.Error(), "external") {
+		t.Fatalf("expected direct external model inventory to be refused, got %v", err)
 	}
-	entry := catalogue.Entries[0]
-	if entry.Name != "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M" || len(entry.Artifacts) != 1 {
-		t.Fatalf("unexpected catalogue entry: %#v", entry)
+	if _, err := service.InstallModel("llama-external", "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M", true); err == nil || !strings.Contains(err.Error(), "external") {
+		t.Fatalf("external backend unexpectedly gained model installation semantics: %v", err)
 	}
-	artifact := entry.Artifacts[0]
-	if len(artifact.Providers) != 1 || artifact.Providers[0] != "llama.cpp" ||
-		len(artifact.Installations) != 1 || artifact.Installations[0].BackendID != "llama-external" ||
-		artifact.Installations[0].ModelID != entry.Name {
-		t.Fatalf("llama.cpp installation was not represented in the existing catalogue: %#v", artifact)
+	if err := service.DeleteModelContext(context.Background(), "llama-external", "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M", true); err == nil || !strings.Contains(err.Error(), "external") {
+		t.Fatalf("external backend unexpectedly gained model deletion semantics: %v", err)
 	}
-	if artifact.SizeBytes != 3_000_000_000 || artifact.ParameterSize != "4.00B" {
-		t.Fatalf("served-model metadata was not adapted: %#v", artifact)
-	}
-	if artifact.Digest != "" || artifact.Format != "" || artifact.Quantization != "" {
-		t.Fatalf("connector inventory invented unavailable artifact identity/format metadata: %#v", artifact)
-	}
-
-	if _, err := service.InstallModel("llama-external", entry.Name, true); err == nil || !strings.Contains(err.Error(), "external") {
-		t.Fatalf("connector inventory unexpectedly gained model installation semantics: %v", err)
-	}
-	if err := service.DeleteModelContext(context.Background(), "llama-external", entry.Name, true); err == nil || !strings.Contains(err.Error(), "external") {
-		t.Fatalf("connector inventory unexpectedly gained model deletion semantics: %v", err)
-	}
-	if inventoryRequests != 1 {
-		t.Fatalf("expected exactly one read-only inventory request, got %d", inventoryRequests)
+	if inventoryRequests != 0 {
+		t.Fatalf("external llama.cpp endpoint was queried %d times", inventoryRequests)
 	}
 }

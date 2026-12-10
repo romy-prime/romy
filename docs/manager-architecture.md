@@ -62,29 +62,26 @@ registration counts and recent-job counts.
 
 The Backends page is part of Romy's integrated configuration and
 management environment. It presents the resources and connector instances
-known to Core, their operational protection level, interfaces, capabilities,
-runtime observations and lifecycle ownership. The current build exposes only
-the subset of those controls implemented by Core; the current external
-awareness-only behavior is an implementation limitation, not the target
-resource policy.
+known to Core, whether Romy owns them, and the metadata she may passively
+observe. The current build exposes only the subset of those controls
+implemented by Core. Non-owned resources remain observation-only by design.
 
 The Models page presents the resource inventory and model catalogue. Romy's
 target behavior is request-driven: Core resolves suitable resources and models
 for the requested pipeline from their connector facts and verified compatibility,
 rather than requiring the user to choose from a fixed provider/model menu.
-Romy marks a pipeline unavailable for a particular model when its required
-operations, formats, operators, runtime/device support or resource constraints
-are not met, and records why. Romy can use an authorized Level 3 interface
-without taking ownership of the external process or store; installation,
-updates, removal and other lifecycle operations remain subject to the resource's
-protection level and explicit operation authorization.
+Romy marks a pipeline unavailable for a particular owned model when its
+required operations, formats, operators, runtime/device support or resource
+constraints are not met, and records why. Romy operates only resources she
+owns. Discovered non-owned models and utilities may be offered for import in
+Manage; the user chooses whether the original remains or is removed after
+verified import.
 
-The current build still limits model inventory, assignment, installation and
-deletion to Romy-managed provider runtimes. The dedicated external resource
-inventory/use path and per-model import API/UI are not yet implemented. These
-are known implementation gaps; they do not redefine the accepted target
-architecture. The whole-store migration utility is not a substitute for
-connector-based resource access.
+The current build limits model inventory, assignment, installation and
+deletion to Romy-owned provider runtimes. Passive local-resource discovery and
+the Manage-only import API/UI are not yet implemented. External resource use
+is not a target capability. The whole-store migration utility is not a
+substitute for the per-resource import workflow.
 
 The Storage page edits Romy-owned application locations through Core, displays
 Core-owned mount/filesystem/capacity/write-access diagnostics, and configures

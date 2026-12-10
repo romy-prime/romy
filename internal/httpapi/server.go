@@ -451,20 +451,19 @@ func (s *Server) checkConnectorHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) discoverConnectors(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-	defer cancel()
 	var exclude []int
 	if _, portStr, err := net.SplitHostPort(r.Host); err == nil {
 		if p, err := strconv.Atoi(portStr); err == nil && p > 0 {
 			exclude = append(exclude, p)
 		}
 	}
-	discovered := s.app.DiscoverLocalConnectors(ctx, connectors.DiscoverOptions{
+	discovered := s.app.DiscoverLocalConnectors(connectors.DiscoverOptions{
 		ExcludePorts: exclude,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
 		"read_only":  true,
+		"passive":    true,
 		"discovered": discovered,
 	})
 }

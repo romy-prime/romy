@@ -15,7 +15,7 @@ import (
 	"romy/internal/providers"
 )
 
-func TestPipelinesAPIListsSuitabilityAndExecutesAutoSelectedModel(t *testing.T) {
+func TestPipelinesAPIListsSuitabilityAndExecutesAutoSelectedManagedModel(t *testing.T) {
 	nativeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/tags":
@@ -46,7 +46,10 @@ func TestPipelinesAPIListsSuitabilityAndExecutesAutoSelectedModel(t *testing.T) 
 	}
 	if err := store.Update(func(c *config.Config) error {
 		c.Backends = []config.Backend{
-			{ID: "ollama-ext", Name: "Ollama External", Provider: "ollama", BaseURL: nativeServer.URL, Enabled: true},
+			{ID: "ollama-managed", Name: "Ollama Managed", Provider: "ollama", BaseURL: nativeServer.URL, Enabled: true},
+		}
+		c.Runtime.Providers = []config.ProviderRuntime{
+			{BackendID: "ollama-managed", Management: "managed", Executable: "/usr/bin/ollama"},
 		}
 		return nil
 	}); err != nil {
@@ -101,7 +104,6 @@ func TestPipelinesAPIListsSuitabilityAndExecutesAutoSelectedModel(t *testing.T) 
 		t.Fatalf("unavailable pipeline status = %d, want 409 (body=%s)", unavail.Code, unavail.Body.String())
 	}
 
-	// Verify /api/v1/connectors/discover route resolves cleanly (does not match {id}="discover").
 	disc := requestJSON(t, handler, http.MethodGet, "/api/v1/connectors/discover", nil)
 	if disc.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/connectors/discover status = %d, body=%s", disc.Code, disc.Body.String())
@@ -109,11 +111,12 @@ func TestPipelinesAPIListsSuitabilityAndExecutesAutoSelectedModel(t *testing.T) 
 	var discPayload struct {
 		OK       bool `json:"ok"`
 		ReadOnly bool `json:"read_only"`
+		Passive  bool `json:"passive"`
 	}
 	if err := json.Unmarshal(disc.Body.Bytes(), &discPayload); err != nil {
 		t.Fatal(err)
 	}
-	if !discPayload.OK || !discPayload.ReadOnly {
+	if !discPayload.OK || !discPayload.ReadOnly || !discPayload.Passive {
 		t.Fatalf("unexpected discover payload: %#v", discPayload)
 	}
 }

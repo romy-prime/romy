@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"romy/internal/config"
@@ -14,8 +15,9 @@ import (
 	"romy/internal/providers"
 )
 
-func TestServiceEvaluateAndExecutePipelinesAutoSelectsCoderAndRejectsEmbeddings(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestServiceEvaluateAndExecutePipelinesUsesManagedOnlyAndAutoSelectsCoder(t *testing.T) {
+	var externalHits atomic.Int32
+	managedServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/version":
 			_ = json.NewEncoder(w).Encode(map[string]string{"version": "0.40.18"})
@@ -29,11 +31,7 @@ func TestServiceEvaluateAndExecutePipelinesAutoSelectsCoderAndRejectsEmbeddings(
 			})
 		case "/api/chat":
 			var req struct {
-				Model    string `json:"model"`
-				Messages []struct {
-					Role    string `json:"role"`
-					Content string `json:"content"`
-				} `json:"messages"`
+				Model string `json:"model"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -47,7 +45,13 @@ func TestServiceEvaluateAndExecutePipelinesAutoSelectsCoderAndRejectsEmbeddings(
 			http.NotFound(w, r)
 		}
 	}))
-	defer server.Close()
+	defer managedServer.Close()
+
+	externalServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		externalHits.Add(1)
+		http.Error(w, "external must not be queried", http.StatusInternalServerError)
+	}))
+	defer externalServer.Close()
 
 	root := t.TempDir()
 	configPath := filepath.Join(root, "config.json")
@@ -57,7 +61,11 @@ func TestServiceEvaluateAndExecutePipelinesAutoSelectsCoderAndRejectsEmbeddings(
 	}
 	if err := store.Update(func(c *config.Config) error {
 		c.Backends = []config.Backend{
-			{ID: "ollama-ext", Name: "External Ollama", Provider: "ollama", BaseURL: server.URL, Enabled: true, ExecutionTarget: "gpu"},
+			{ID: "ollama-managed", Name: "Managed Ollama", Provider: "ollama", BaseURL: managedServer.URL, Enabled: true, ExecutionTarget: "gpu"},
+			{ID: "ollama-external", Name: "External Ollama", Provider: "ollama", BaseURL: externalServer.URL, Enabled: true},
+		}
+		c.Runtime.Providers = []config.ProviderRuntime{
+			{BackendID: "ollama-managed", Management: "managed", Executable: "/usr/bin/ollama"},
 		}
 		return nil
 	}); err != nil {
@@ -70,12 +78,13 @@ func TestServiceEvaluateAndExecutePipelinesAutoSelectsCoderAndRejectsEmbeddings(
 	}
 	defer func() { _ = service.Close(context.Background()) }()
 
-	// Discovery marks the already-registered endpoint accurately.
-	discovered := service.DiscoverLocalConnectors(context.Background(), connectors.DiscoverOptions{
-		CandidateURLs: []string{server.URL},
+	// Passive discovery reports observations without contacting any endpoint.
+	discovered := service.DiscoverLocalConnectors(connectors.DiscoverOptions{
+		ObservedPorts: []int{11434},
+		LookPath:      func(string) (string, error) { return "", http.ErrNotSupported },
 	})
-	if len(discovered) != 1 || !discovered[0].AlreadyRegistered || discovered[0].RegisteredID != "ollama-ext" {
-		t.Fatalf("unexpected discovery match: %#v", discovered)
+	if len(discovered) != 1 || discovered[0].Port != 11434 {
+		t.Fatalf("unexpected passive discovery: %#v", discovered)
 	}
 
 	evals := service.EvaluatePipelines(context.Background())
@@ -88,25 +97,28 @@ func TestServiceEvaluateAndExecutePipelinesAutoSelectsCoderAndRejectsEmbeddings(
 	if !codeEval.Available || codeEval.Recommended == nil {
 		t.Fatalf("expected code.assist available, got %#v", codeEval)
 	}
-	if codeEval.Recommended.Model != "qwen2.5-coder:7b" {
-		t.Fatalf("expected code.assist to auto-select qwen2.5-coder:7b, got %q", codeEval.Recommended.Model)
+	if codeEval.Recommended.BackendID != "ollama-managed" || codeEval.Recommended.Model != "qwen2.5-coder:7b" {
+		t.Fatalf("expected code.assist to auto-select managed qwen2.5-coder:7b, got %#v", codeEval.Recommended)
 	}
 
 	foundEmbedRejected := false
+	foundExternalRejected := false
 	for _, c := range codeEval.Candidates {
 		if c.Model == "nomic-embed-text:latest" && !c.Suitable && strings.Contains(strings.ToLower(c.Reason), "embedding") {
 			foundEmbedRejected = true
 		}
+		if c.BackendID == "ollama-external" && !c.Suitable && strings.Contains(strings.ToLower(c.Reason), "external") {
+			foundExternalRejected = true
+		}
 	}
-	if !foundEmbedRejected {
-		t.Fatalf("expected nomic-embed-text to be marked unsuitable for code.assist: %#v", codeEval.Candidates)
+	if !foundEmbedRejected || !foundExternalRejected {
+		t.Fatalf("expected embedding and external rejections: %#v", codeEval.Candidates)
 	}
 
 	if byID["media.image.generate"].Available || byID["media.image.generate"].UnavailableReason == "" {
 		t.Fatalf("image generation must remain unavailable with reason until adapter exists: %#v", byID["media.image.generate"])
 	}
 
-	// Execute code.assist without specifying backend or model -> auto-selects qwen2.5-coder:7b!
 	res, err := service.ExecutePipeline(context.Background(), PipelineExecuteRequest{
 		PipelineID: "code.assist",
 		Prompt:     "Write a hello function in Go.",
@@ -114,10 +126,13 @@ func TestServiceEvaluateAndExecutePipelinesAutoSelectsCoderAndRejectsEmbeddings(
 	if err != nil {
 		t.Fatalf("ExecutePipeline failed: %v", err)
 	}
-	if res.SelectionMode != "auto" || res.BackendID != "ollama-ext" || res.Model != "qwen2.5-coder:7b" {
+	if res.SelectionMode != "auto" || res.BackendID != "ollama-managed" || res.Model != "qwen2.5-coder:7b" {
 		t.Fatalf("unexpected auto-selection result: %#v", res)
 	}
 	if res.Output != "answered by qwen2.5-coder:7b" {
 		t.Fatalf("unexpected output: %q", res.Output)
+	}
+	if externalHits.Load() != 0 {
+		t.Fatalf("external server was contacted %d times, want 0", externalHits.Load())
 	}
 }

@@ -66,7 +66,6 @@ private:
     void probeSelectedBackend();
     void checkSelectedConnectorHealth();
     void scanLocalServices();
-    void connectSelectedDiscovered();
 
     void saveStorageSettings();
     void saveModelStorageSettings();
@@ -105,7 +104,6 @@ private:
     QPushButton *probeBackendButton_ = nullptr;
     QTableWidget *discoveredTable_ = nullptr;
     QPushButton *scanLocalButton_ = nullptr;
-    QPushButton *connectDiscoveredButton_ = nullptr;
     QJsonArray backends_;
     QJsonArray connectors_;
     QJsonArray discoveredServices_;

@@ -353,8 +353,14 @@ func (m *Manager) Start(ctx context.Context, backendID string) (ProviderStatus, 
 	if err != nil {
 		return ProviderStatus{}, err
 	}
-	if m.providerResponds(ctx, backend.BaseURL) {
-		return ProviderStatus{}, errors.New("the configured endpoint is already responding; Romy will not adopt or stop an existing provider process; use an external backend registration instead")
+	// Check local port ownership without sending a request to whatever may
+	// already be listening there. Romy never probes a non-owned service.
+	listener, listenErr := net.Listen("tcp", endpoint)
+	if listenErr != nil {
+		return ProviderStatus{}, fmt.Errorf("configured endpoint is already occupied; Romy will not contact or adopt the existing listener: %w", listenErr)
+	}
+	if closeErr := listener.Close(); closeErr != nil {
+		return ProviderStatus{}, fmt.Errorf("release endpoint reservation before starting managed runtime: %w", closeErr)
 	}
 
 	executable, err := exec.LookPath(registration.Executable)

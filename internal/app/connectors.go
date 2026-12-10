@@ -35,8 +35,12 @@ func (s *Service) ExecuteConnectorOperation(
 		return nil, fmt.Errorf("connector instance %q is disabled", backendID)
 	}
 
-	// A configured, enabled endpoint authorizes use of its declared and
-	// implemented connector operations. Runtime lifecycle ownership is separate.
+	// Connector operations are permitted only for a provider runtime whose
+	// complete lifecycle is owned and managed by Romy. A configured or enabled
+	// endpoint is not permission to interact with an external service.
+	if err := requireManagedBackend(s.Config.Snapshot(), backendID); err != nil {
+		return nil, err
+	}
 	if s.ConnectorExecution == nil {
 		return nil, errors.New("connector execution is not configured")
 	}
@@ -54,8 +58,8 @@ func (s *Service) ExecuteConnectorOperation(
 }
 
 // CheckConnectorHealth performs a safe, read-only connectivity/version check
-// for an enabled configured connector instance (managed or external) and
-// records the resulting observation in Core without taking lifecycle ownership.
+// for an enabled, Romy-owned managed connector instance and records the
+// resulting observation in Core. Non-owned external endpoints are never probed.
 func (s *Service) CheckConnectorHealth(ctx context.Context, backendID string) (connectors.InstanceObservation, error) {
 	if s == nil {
 		return connectors.InstanceObservation{}, errors.New("Romy Core service is not initialized")
@@ -69,6 +73,9 @@ func (s *Service) CheckConnectorHealth(ctx context.Context, backendID string) (c
 	}
 	if !backend.Enabled {
 		return connectors.InstanceObservation{}, fmt.Errorf("connector instance %q is disabled", backendID)
+	}
+	if err := requireManagedBackend(s.Config.Snapshot(), backendID); err != nil {
+		return connectors.InstanceObservation{}, err
 	}
 	if s.ConnectorExecution == nil {
 		return connectors.InstanceObservation{}, errors.New("connector execution is not configured")
@@ -100,31 +107,31 @@ func (s *Service) ConnectorObservation(backendID string) (connectors.InstanceObs
 	return s.ConnectorObservations.Get(backendID)
 }
 
-// DiscoverLocalConnectors performs a read-only loopback scan for running local
-// AI services and annotates each result with whether it is already registered
-// in Core. Discovery never modifies configuration or claims lifecycle ownership.
-func (s *Service) DiscoverLocalConnectors(ctx context.Context, opts connectors.DiscoverOptions) []connectors.DiscoveredEndpoint {
-	if s != nil && opts.HasAdapter == nil && s.ConnectorExecution != nil {
-		opts.HasAdapter = s.ConnectorExecution.HasAdapter
-	}
-	found := connectors.DiscoverLocal(ctx, opts)
+// DiscoverLocalConnectors performs strictly passive local metadata observation
+// (active loopback listener ports and PATH binaries) without sending any HTTP
+// requests to external services, annotating matches against Romy's own config.
+func (s *Service) DiscoverLocalConnectors(opts connectors.DiscoverOptions) []connectors.PassiveLocalObservation {
+	found := connectors.ObserveLocalPassive(opts)
 	if s == nil {
 		return found
 	}
 
 	backends := s.Backends()
 	for i := range found {
-		discoveredURL := normalizeCompareURL(found[i].BaseURL)
+		if found[i].Endpoint == "" {
+			continue
+		}
+		discoveredURL := normalizeCompareURL(found[i].Endpoint)
 		for _, b := range backends {
 			if normalizeCompareURL(b.BaseURL) == discoveredURL {
 				found[i].AlreadyRegistered = true
 				found[i].RegisteredID = b.ID
 				if s.IsManagedBackend(b.ID) {
 					found[i].Ownership = "managed"
-					found[i].ProtectionLevel = "level-1"
+					found[i].Detail = fmt.Sprintf("Romy-managed %s runtime (%s)", b.Provider, b.Name)
 				} else {
 					found[i].Ownership = "external"
-					found[i].ProtectionLevel = "level-3"
+					found[i].Detail = fmt.Sprintf("External registration (%s); Romy does not probe or operate non-owned services", b.Name)
 				}
 				break
 			}

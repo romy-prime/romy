@@ -131,10 +131,12 @@ func TestManagedRuntimeRejectsConflictingExplicitOLLAMAHOST(t *testing.T) {
 	}
 }
 
-func TestManagedRuntimeDoesNotAdoptAlreadyRespondingEndpoint(t *testing.T) {
+func TestManagedRuntimeDoesNotProbeAlreadyOccupiedEndpoint(t *testing.T) {
+	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
 		if r.URL.Path == "/api/version" {
-			_, _ = w.Write([]byte(`{"version":"existing"}`))
+			_, _ = w.Write([]byte(`{"version":"external"}`))
 			return
 		}
 		http.NotFound(w, r)
@@ -145,8 +147,11 @@ func TestManagedRuntimeDoesNotAdoptAlreadyRespondingEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := manager.Start(context.Background(), "test-ollama")
-	if err == nil || !strings.Contains(err.Error(), "already responding") {
-		t.Fatalf("expected adoption refusal, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "already occupied") {
+		t.Fatalf("expected local port-occupancy refusal, got %v", err)
+	}
+	if requests != 0 {
+		t.Fatalf("Romy sent %d requests to the non-owned listener", requests)
 	}
 	if manager.IsRunning("test-ollama") {
 		t.Fatal("manager unexpectedly adopted the existing endpoint")

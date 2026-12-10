@@ -5,7 +5,7 @@
 
 This document records the selected ecosystem from the 2026-12-07 planning discussion. It expands the connector API's target beyond the initial Ollama and llama.cpp examples. Those two profiles are the first implementation slice used to prove the contract; they are not the intended limits of the API.
 
-A selection of **Yes** or **Maybe** means the ecosystem item is in Romy's support/integration scope. It does not mean it is installed, implemented, compatible with every device, or tested. The API and registry must report those states separately.
+A selection of **Yes** or **Maybe** means the ecosystem item is a resource type Romy may support by acquiring, installing or explicitly importing it into her own environment. It does not authorize Romy to use another owner's local installation or service. It does not mean the resource is installed, implemented, compatible with every device, or tested. The API and registry must report those states separately.
 
 ## 1. Confirmed candidate scope
 
@@ -232,7 +232,7 @@ The following shared capability families were identified across the selected eco
 - **Artifacts:** reference, inspect, validate, store/retrieve and relate input/output artifacts.
 - **Diagnostics:** health, errors, capability detection/verification and evidence.
 - **Events:** publish resource, capability and job state changes.
-- **Permissions and ownership:** authorize each operation independently; distinguish API use from lifecycle/administrative ownership.
+- **Ownership:** only Romy-owned resources are eligible for connector operations. Ownership covers the full lifecycle; non-owned local resources are passive observation metadata and may be offered for import in Manage only.
 - **Provenance:** record the models, versions, resources, tools and configurations that produced an output.
 
 Not every resource implements every family. The profile declares support and the adapter implements the available subset.
@@ -249,7 +249,7 @@ The ecosystem contains different kinds of software. The connector/profile struct
 - Artifact formats and inspectors.
 - Workflow/agent frameworks.
 
-A single Romy API is the interface used by Romy subsystems and clients. The connector adapter may call a native HTTP endpoint, invoke a CLI, use a library or inspect/transform an artifact. Do not force every integration into a network-service shape.
+A single Romy API is the interface used by Romy subsystems and clients. The connector adapter may call a native HTTP endpoint, invoke a CLI, use a library or inspect/transform an artifact only for a resource Romy owns. Non-owned resources are never queried or used through those mechanisms. Do not force every integration into a network-service shape.
 
 ## 5. Compatibility, status, ownership and request-time operation
 
@@ -262,24 +262,34 @@ Keep these facts distinct:
 - **Verified:** a safe test established that the declared operation works.
 - **Suitable:** the resource is compatible with the particular model, pipeline, device and workload constraints.
 
-Installed does not mean available; available does not mean usable; usable does not mean suitable.
+Installed does not mean available; available does not mean usable; usable does not mean suitable. For non-owned resources, only passive presence/identity metadata is observed; availability, verification and suitability are not established by querying their interfaces.
 
-### Accepted operational protection levels
+### Ownership and passive discovery
 
-These four levels classify what Romy may manage. They do not limit what belongs in the ecosystem inventory, and they are not a fixed user-facing menu.
+Romy is self-contained and owns the complete lifecycle of resources she installs
+or imports into her managed environment. She interacts with and uses only
+those resources. A non-owned local resource may be observed passively by
+presence and basic identifying metadata only. No external API/HTTP, CLI,
+library, health check, inventory query, connection, inference, routing,
+assignment, operational monitoring, configuration or lifecycle action is
+permitted.
 
-- **Level 1 — Directly managed by Romy:** Romy owns installation, configuration, lifecycle, state and diagnostics through Core service operations.
-- **Level 2 — Managed through an adapter:** the application or runtime has its own native lifecycle/API, and Romy controls it through its defined adapter.
-- **Level 3 — Detected and utilized:** Romy discovers a device, library, application or capability and can use its available interface, but does not own its installation or lifecycle.
-- **Level 4 — Catalogued / unsupported:** Romy knows the resource, its purpose and potential integration, but cannot currently use or manage it.
-
-Romy owns the unified resource inventory, connector facts, compatibility decisions, endpoint resolution and pipeline orchestration. A resource being externally managed or Level 3 does **not** automatically make it invisible, inventory-only or unusable. Lifecycle ownership and permission to use an available API, CLI or library are separate facts. Romy must not silently adopt or alter another owner's process, database, model store or workflow; she may use an explicitly configured or discovered interface where its capabilities and access permit it.
+**Discovery creates an opportunity to offer; it does not create permission to
+act.** Discovered local models, utilities and applications may be offered for
+import in Manage only. The user may decline, import and leave the original in
+place, or import and request removal of the original after Romy verifies the
+imported copy is complete and usable. The conversational Face interface does
+not initiate import or cleanup. Import establishes ownership only over the
+imported copy; it does not transfer ownership of the original.
 
 ### Request-driven resource management
 
-Romy is the full backend management and operation system for the selected AI ecosystem. In response to the user's request, Romy determines which models, runtimes, applications, utilities, libraries and assets are appropriate, resolves their connectors and operates them through Core. She is not constrained to a hand-authored list of tools or a static menu of preselected models/providers.
-
-Romy may acquire, install, configure, launch, use, monitor, update or remove resources when requested and when their protection level, ownership and operation permissions allow it. Discovery alone must not trigger installation, mutation or removal. Operations that acquire or alter software, model assets or user data retain the explicit request/approval safeguards defined by their Core operations.
+Romy dynamically selects from the resources she owns for the requested work.
+The selected ecosystem is the catalogue of resource types she may acquire,
+install or import—not permission to use external instances. If a required
+resource is missing, Romy may offer installation or a Manage import flow.
+Discovery never triggers an import or mutation. Installation, import and
+original-source cleanup require the user's explicit choice through Manage/Core.
 
 ### Pipeline and model suitability
 

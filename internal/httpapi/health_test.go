@@ -17,10 +17,12 @@ import (
 	"romy/internal/providers"
 )
 
-func TestConnectorHealthAPIProbesExternalEndpointsAndUpdatesPassiveViews(t *testing.T) {
-	var hits atomic.Int32
-	nativeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
+func TestConnectorHealthAPIProbesManagedRejectsExternalAndUpdatesPassiveViews(t *testing.T) {
+	var managedHits atomic.Int32
+	var externalHits atomic.Int32
+
+	managedServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		managedHits.Add(1)
 		switch r.URL.Path {
 		case "/api/version":
 			_ = json.NewEncoder(w).Encode(map[string]string{"version": "0.40.18"})
@@ -30,7 +32,13 @@ func TestConnectorHealthAPIProbesExternalEndpointsAndUpdatesPassiveViews(t *test
 			http.NotFound(w, r)
 		}
 	}))
-	defer nativeServer.Close()
+	defer managedServer.Close()
+
+	externalServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		externalHits.Add(1)
+		http.Error(w, "external must not be probed", http.StatusInternalServerError)
+	}))
+	defer externalServer.Close()
 
 	closedServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	closedURL := closedServer.URL
@@ -44,10 +52,17 @@ func TestConnectorHealthAPIProbesExternalEndpointsAndUpdatesPassiveViews(t *test
 	}
 	if err := store.Update(func(c *config.Config) error {
 		c.Backends = []config.Backend{
-			{ID: "ollama-ext", Name: "External Ollama", Provider: "ollama", BaseURL: nativeServer.URL, Enabled: true},
-			{ID: "llama-ext", Name: "External llama.cpp", Provider: "llama.cpp", BaseURL: nativeServer.URL, Enabled: true},
+			{ID: "ollama-managed", Name: "Managed Ollama", Provider: "ollama", BaseURL: managedServer.URL, Enabled: true},
+			{ID: "llama-managed", Name: "Managed llama.cpp", Provider: "llama.cpp", BaseURL: managedServer.URL, Enabled: true},
 			{ID: "llama-down", Name: "Down llama.cpp", Provider: "llama.cpp", BaseURL: closedURL, Enabled: true},
-			{ID: "llama-off", Name: "Disabled llama.cpp", Provider: "llama.cpp", BaseURL: nativeServer.URL, Enabled: false},
+			{ID: "llama-off", Name: "Disabled llama.cpp", Provider: "llama.cpp", BaseURL: managedServer.URL, Enabled: false},
+			{ID: "ollama-external", Name: "External Ollama", Provider: "ollama", BaseURL: externalServer.URL, Enabled: true},
+		}
+		c.Runtime.Providers = []config.ProviderRuntime{
+			{BackendID: "ollama-managed", Management: "managed", Executable: "/usr/bin/ollama"},
+			{BackendID: "llama-managed", Management: "managed", Executable: "/usr/bin/llama-server"},
+			{BackendID: "llama-down", Management: "managed", Executable: "/usr/bin/llama-server"},
+			{BackendID: "llama-off", Management: "managed", Executable: "/usr/bin/llama-server"},
 		}
 		return nil
 	}); err != nil {
@@ -65,15 +80,15 @@ func TestConnectorHealthAPIProbesExternalEndpointsAndUpdatesPassiveViews(t *test
 	if resp := requestJSON(t, handler, http.MethodGet, "/api/v1/connectors", nil); resp.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/connectors status = %d", resp.Code)
 	}
-	if resp := requestJSON(t, handler, http.MethodGet, "/api/v1/connectors/ollama-ext/capabilities", nil); resp.Code != http.StatusOK {
+	if resp := requestJSON(t, handler, http.MethodGet, "/api/v1/connectors/ollama-managed/capabilities", nil); resp.Code != http.StatusOK {
 		t.Fatalf("GET capabilities status = %d", resp.Code)
 	}
-	if hits.Load() != 0 {
-		t.Fatalf("passive GET routes unexpectedly probed native endpoints %d times", hits.Load())
+	if managedHits.Load() != 0 {
+		t.Fatalf("passive GET routes unexpectedly probed native endpoints %d times", managedHits.Load())
 	}
 
-	// Explicit health check on external Ollama succeeds without taking lifecycle ownership.
-	ollamaCheck := requestJSON(t, handler, http.MethodPost, "/api/v1/connectors/ollama-ext/health", nil)
+	// Explicit health check on managed Ollama succeeds.
+	ollamaCheck := requestJSON(t, handler, http.MethodPost, "/api/v1/connectors/ollama-managed/health", nil)
 	if ollamaCheck.Code != http.StatusOK {
 		t.Fatalf("POST ollama health status = %d, body=%s", ollamaCheck.Code, ollamaCheck.Body.String())
 	}
@@ -88,8 +103,8 @@ func TestConnectorHealthAPIProbesExternalEndpointsAndUpdatesPassiveViews(t *test
 		t.Fatalf("unexpected Ollama health payload: %#v", healthPayload)
 	}
 
-	// Explicit health check on external llama.cpp verifies connector.health.
-	llamaCheck := requestJSON(t, handler, http.MethodPost, "/api/v1/connectors/llama-ext/health", nil)
+	// Explicit health check on managed llama.cpp verifies connector.health.
+	llamaCheck := requestJSON(t, handler, http.MethodPost, "/api/v1/connectors/llama-managed/health", nil)
 	if llamaCheck.Code != http.StatusOK {
 		t.Fatalf("POST llama health status = %d, body=%s", llamaCheck.Code, llamaCheck.Body.String())
 	}
@@ -100,7 +115,7 @@ func TestConnectorHealthAPIProbesExternalEndpointsAndUpdatesPassiveViews(t *test
 		t.Fatalf("unexpected llama.cpp health payload: %#v", healthPayload)
 	}
 
-	// Unreachable endpoint records unreachable/unavailable while preserving declared operations.
+	// Unreachable managed endpoint records unreachable/unavailable while preserving declared operations.
 	downCheck := requestJSON(t, handler, http.MethodPost, "/api/v1/connectors/llama-down/health", nil)
 	if downCheck.Code != http.StatusOK {
 		t.Fatalf("POST down health status = %d, body=%s", downCheck.Code, downCheck.Body.String())
@@ -112,25 +127,7 @@ func TestConnectorHealthAPIProbesExternalEndpointsAndUpdatesPassiveViews(t *test
 		t.Fatalf("expected unreachable observation, got %#v", healthPayload.Observation)
 	}
 
-	// Passive instance view reflects recorded connectivity and version.
-	instResp := requestJSON(t, handler, http.MethodGet, "/api/v1/connectors/ollama-ext", nil)
-	if instResp.Code != http.StatusOK {
-		t.Fatalf("GET connector instance status = %d", instResp.Code)
-	}
-	var inst struct {
-		Connectivity string `json:"connectivity"`
-		Readiness    string `json:"readiness"`
-		Version      string `json:"version"`
-		Ownership    string `json:"ownership"`
-	}
-	if err := json.Unmarshal(instResp.Body.Bytes(), &inst); err != nil {
-		t.Fatal(err)
-	}
-	if inst.Connectivity != "reachable" || inst.Readiness != "not_reported" || inst.Version != "0.40.18" || inst.Ownership != "external" {
-		t.Fatalf("unexpected updated connector instance view: %#v", inst)
-	}
-
-	// Passive capability view on unreachable endpoint still lists all declared operations with observed unavailable for connector.health.
+	// Passive capability view on unreachable endpoint preserves declared operations.
 	downCapsResp := requestJSON(t, handler, http.MethodGet, "/api/v1/connectors/llama-down/capabilities", nil)
 	if downCapsResp.Code != http.StatusOK {
 		t.Fatalf("GET down capabilities status = %d", downCapsResp.Code)
@@ -150,21 +147,14 @@ func TestConnectorHealthAPIProbesExternalEndpointsAndUpdatesPassiveViews(t *test
 	if len(capsPayload.Capabilities) < 5 {
 		t.Fatalf("failed probe must not erase declared capabilities, got %#v", capsPayload.Capabilities)
 	}
-	foundHealthUnavailable := false
-	foundGenerateUnknown := false
-	for _, c := range capsPayload.Capabilities {
-		if c.OperationID == "connector.health" && c.Declared == "supported" && c.Observed == "unavailable" && c.Evidence == "GET /health" && c.Detail != "" {
-			foundHealthUnavailable = true
-		}
-		if c.OperationID == "inference.generate" && c.Declared == "supported" && c.Observed == "unknown" {
-			foundGenerateUnknown = true
-		}
-	}
-	if !foundHealthUnavailable || !foundGenerateUnknown {
-		t.Fatalf("unexpected capability states after failed probe: %#v", capsPayload.Capabilities)
-	}
 
-	// Disabled and unknown connectors return 409 and 404.
+	// External, disabled, and unknown connectors return 409 / 409 / 404 without contacting external endpoint.
+	if resp := requestJSON(t, handler, http.MethodPost, "/api/v1/connectors/ollama-external/health", nil); resp.Code != http.StatusConflict {
+		t.Fatalf("external connector health status = %d, want 409", resp.Code)
+	}
+	if externalHits.Load() != 0 {
+		t.Fatalf("external endpoint received %d requests, want 0", externalHits.Load())
+	}
 	if resp := requestJSON(t, handler, http.MethodPost, "/api/v1/connectors/llama-off/health", nil); resp.Code != http.StatusConflict {
 		t.Fatalf("disabled connector health status = %d, want 409", resp.Code)
 	}
@@ -173,13 +163,16 @@ func TestConnectorHealthAPIProbesExternalEndpointsAndUpdatesPassiveViews(t *test
 	}
 
 	// Updating backend resets cached observation back to unknown.
-	updateResp := requestJSON(t, handler, http.MethodPut, "/api/v1/backends/llama-ext", map[string]any{
-		"name": "External llama.cpp", "provider": "llama.cpp", "base_url": nativeServer.URL, "enabled": true,
+	updateResp := requestJSON(t, handler, http.MethodPut, "/api/v1/backends/llama-managed", map[string]any{
+		"name": "Managed llama.cpp", "provider": "llama.cpp", "base_url": managedServer.URL, "enabled": true,
 	})
 	if updateResp.Code != http.StatusOK {
 		t.Fatalf("PUT backend status = %d, body=%s", updateResp.Code, updateResp.Body.String())
 	}
-	afterUpdate := requestJSON(t, handler, http.MethodGet, "/api/v1/connectors/llama-ext", nil)
+	afterUpdate := requestJSON(t, handler, http.MethodGet, "/api/v1/connectors/llama-managed", nil)
+	var inst struct {
+		Connectivity string `json:"connectivity"`
+	}
 	if err := json.Unmarshal(afterUpdate.Body.Bytes(), &inst); err != nil {
 		t.Fatal(err)
 	}

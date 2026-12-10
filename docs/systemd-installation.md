@@ -55,7 +55,7 @@ The established backend IDs are retained. Register these existing backends as `m
 
 Per-runtime environment overlays are stored in each existing runtime registration. The manager's existing `runtime register` command supports repeatable `--env KEY=VALUE` flags and `--models` for the provider-native `OLLAMA_MODELS` path. No new supervisor or provider unit is introduced here.
 
-Do not enable provider auto-start until the old Ollama listeners are stopped and the model-store migration has been verified. The currently installed Ollama services use the legacy `ollama` identity; v12 launches managed provider children as `romycore`.
+The owner must handle any old package-managed Ollama listeners outside Romy before enabling a separate Romy-owned runtime. Romy does not stop, disable, inspect or reconfigure those external services. The currently installed Ollama services use the legacy `ollama` identity; v12 launches Romy-owned provider children as `romycore`.
 
 ## Configuration and state
 

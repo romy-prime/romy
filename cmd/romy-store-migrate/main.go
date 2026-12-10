@@ -53,27 +53,20 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	processErr := storage.CheckOllamaStoreProcesses(ctx, *source, *destination)
-	executionReady := plan.SafeToExecute && processErr == nil
+	executionReady := plan.SafeToExecute
 	if command == "plan" || !*execute {
 		out := map[string]any{"plan": plan, "execution_ready": executionReady, "source_will_be_preserved": true}
-		if processErr != nil {
-			out["execution_blocker"] = processErr.Error()
-		}
 		if *jsonOutput {
 			return writeJSON(out)
 		}
-		printPlan(plan, executionReady, processErr)
+		printPlan(plan, executionReady)
 		if command == "copy" && !*execute {
-			return errors.New("dry run only: repeat with copy --execute after the plan is clean and all Ollama servers using either store are stopped")
+			return errors.New("dry run only: repeat with copy --execute after the plan is clean and the Romy-owned source and destination stores are quiescent")
 		}
 		return nil
 	}
 	if !*execute {
 		return errors.New("copy requires explicit --execute")
-	}
-	if processErr != nil {
-		return processErr
 	}
 	if !plan.SafeToExecute {
 		return errors.New("migration plan is not safe to execute; resolve listed missing, corrupt or conflicting artifacts first")
@@ -132,15 +125,12 @@ func writeJSON(value any) error {
 	return encoder.Encode(value)
 }
 
-func printPlan(plan storage.OllamaMigrationPlan, executionReady bool, processErr error) {
+func printPlan(plan storage.OllamaMigrationPlan, executionReady bool) {
 	fmt.Printf("Source:      %s (%d manifests, %d unique blobs, %.2f GiB referenced)\n", plan.Source.Path, plan.Source.ManifestCount, plan.Source.UniqueBlobCount, float64(plan.Source.ReferencedBytes)/(1<<30))
 	fmt.Printf("Destination: %s (%d manifests, %d unique blobs, %.2f GiB referenced)\n", plan.Destination.Path, plan.Destination.ManifestCount, plan.Destination.UniqueBlobCount, float64(plan.Destination.ReferencedBytes)/(1<<30))
 	fmt.Printf("New manifests: %d | existing manifests: %d | conflicts: %d\n", len(plan.NewManifests), len(plan.ExistingManifests), len(plan.ManifestConflicts))
 	fmt.Printf("Blobs to copy: %d | already present: %d | bytes to copy: %.2f GiB\n", len(plan.BlobsToCopy), len(plan.BlobsAlreadyPresent), float64(plan.BytesToCopy)/(1<<30))
 	fmt.Printf("Content integrity safe: %t | execution ready: %t\n", plan.SafeToExecute, executionReady)
-	if processErr != nil {
-		fmt.Printf("Execution blocker: %s\n", processErr)
-	}
 	for _, warning := range plan.Warnings {
 		fmt.Printf("Warning: %s\n", warning)
 	}

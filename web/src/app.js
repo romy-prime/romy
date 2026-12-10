@@ -485,7 +485,7 @@ function renderAvailabilityView() {
       const selected = c.id === state.selectedConnectorId;
       const pills = [
         pill(c.type_id, "purple"),
-        pill(c.ownership === "managed" ? "managed (L1/L2)" : "external (L3)", "info"),
+        pill(c.ownership === "managed" ? "Romy-managed" : "external (unowned)", c.ownership === "managed" ? "info" : "unknown"),
         pill(c.enabled ? "enabled" : "disabled", c.enabled ? "ok" : "unknown"),
         pill(c.connectivity || "unknown", connectivityVariant(c.connectivity)),
       ];
