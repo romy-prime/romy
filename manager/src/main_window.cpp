@@ -95,6 +95,7 @@ MainWindow::MainWindow(QWidget *parent)
             apiClient_.getJson(QStringLiteral("providers"));
             apiClient_.getJson(QStringLiteral("connector-types"));
             apiClient_.getJson(QStringLiteral("backends"));
+            apiClient_.getJson(QStringLiteral("connectors"));
             apiClient_.getJson(QStringLiteral("runtime"));
             if (modelJobsTimer_) {
                 modelJobsTimer_->stop();
@@ -251,17 +252,16 @@ QWidget *MainWindow::buildBackendsPage()
     auto *layout = new QVBoxLayout(page);
 
     auto *intro = new QLabel(
-        tr("Romy-managed entries are operated by Romy. External services are shown "
-           "for awareness only: Romy does not query or manage their processes, models, "
-           "stores or workflows. The only permitted interaction with an external source "
-           "is an explicitly approved model import."),
+        tr("Configure Romy-managed runtimes (Level 1/2) and external connectors (Level 3). "
+           "Enabled external connectors can be health-checked, inventoried, and called through "
+           "Core's typed connector operations without Romy taking over their process or model store."),
         page);
     intro->setWordWrap(true);
 
     backendsTable_ = new QTableWidget(page);
     configureTable(backendsTable_, {
         tr("ID"), tr("Name"), tr("Provider"), tr("Endpoint"), tr("Lifecycle"),
-        tr("Enabled"), tr("Execution target"), tr("Model store path")
+        tr("Status"), tr("Enabled"), tr("Execution target"), tr("Model store path")
     });
     backendsTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     backendsTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
@@ -270,56 +270,108 @@ QWidget *MainWindow::buildBackendsPage()
     backendsTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
     backendsTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
     backendsTable_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
-    backendsTable_->horizontalHeader()->setSectionResizeMode(7, QHeaderView::Stretch);
+    backendsTable_->horizontalHeader()->setSectionResizeMode(7, QHeaderView::ResizeToContents);
+    backendsTable_->horizontalHeader()->setSectionResizeMode(8, QHeaderView::Stretch);
 
     auto *actions = new QHBoxLayout;
     auto *addButton = new QPushButton(tr("Add backend"), page);
     editBackendButton_ = new QPushButton(tr("Edit"), page);
-    probeBackendButton_ = new QPushButton(tr("Probe"), page);
+    checkHealthButton_ = new QPushButton(tr("Check Health"), page);
+    probeBackendButton_ = new QPushButton(tr("Probe (Managed)"), page);
     removeBackendButton_ = new QPushButton(tr("Remove"), page);
     auto *refreshButton = new QPushButton(tr("Refresh"), page);
 
     editBackendButton_->setEnabled(false);
+    checkHealthButton_->setEnabled(false);
     probeBackendButton_->setEnabled(false);
     removeBackendButton_->setEnabled(false);
 
     actions->addWidget(addButton);
     actions->addWidget(editBackendButton_);
+    actions->addWidget(checkHealthButton_);
     actions->addWidget(probeBackendButton_);
     actions->addWidget(removeBackendButton_);
     actions->addStretch(1);
     actions->addWidget(refreshButton);
 
-    auto *policy = new QLabel(
-        tr("External entries are read-only awareness records. They are not normal model "
-           "operation, routing or assignment targets. Romy does not alter their service "
-           "workflows; the only permitted external interaction is explicit model import."),
-        page);
-    policy->setWordWrap(true);
+    auto *discoverBox = new QGroupBox(tr("Discovered Local Services (Read-Only Loopback Scan)"), page);
+    auto *discoverLayout = new QVBoxLayout(discoverBox);
+    auto *discoverHint = new QLabel(
+        tr("Scan local loopback ports for running Ollama, llama.cpp, or ComfyUI servers and "
+           "connect them in one click without typing URLs. Scanning never modifies configuration "
+           "or claims lifecycle ownership."),
+        discoverBox);
+    discoverHint->setWordWrap(true);
+
+    discoveredTable_ = new QTableWidget(discoverBox);
+    configureTable(discoveredTable_, {
+        tr("Type"), tr("Suggested Name"), tr("Endpoint"), tr("Status / Version"),
+        tr("Models"), tr("Registration")
+    });
+    discoveredTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    discoveredTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    discoveredTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    discoveredTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    discoveredTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
+    discoveredTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
+
+    auto *discoverActions = new QHBoxLayout;
+    scanLocalButton_ = new QPushButton(tr("Scan Local Services"), discoverBox);
+    connectDiscoveredButton_ = new QPushButton(tr("Connect Selected (External L3)"), discoverBox);
+    connectDiscoveredButton_->setEnabled(false);
+    discoverActions->addWidget(scanLocalButton_);
+    discoverActions->addWidget(connectDiscoveredButton_);
+    discoverActions->addStretch(1);
+
+    discoverLayout->addWidget(discoverHint);
+    discoverLayout->addWidget(discoveredTable_, 1);
+    discoverLayout->addLayout(discoverActions);
 
     layout->addWidget(intro);
-    layout->addWidget(backendsTable_, 1);
+    layout->addWidget(backendsTable_, 2);
     layout->addLayout(actions);
-    layout->addWidget(policy);
+    layout->addWidget(discoverBox, 1);
 
     connect(addButton, &QPushButton::clicked, this,
             [this]() { openBackendDialog(false); });
     connect(editBackendButton_, &QPushButton::clicked, this,
             [this]() { openBackendDialog(true); });
+    connect(checkHealthButton_, &QPushButton::clicked, this,
+            &MainWindow::checkSelectedConnectorHealth);
     connect(probeBackendButton_, &QPushButton::clicked, this,
             &MainWindow::probeSelectedBackend);
     connect(removeBackendButton_, &QPushButton::clicked, this,
             &MainWindow::removeSelectedBackend);
+    connect(scanLocalButton_, &QPushButton::clicked, this,
+            &MainWindow::scanLocalServices);
+    connect(connectDiscoveredButton_, &QPushButton::clicked, this,
+            &MainWindow::connectSelectedDiscovered);
     connect(refreshButton, &QPushButton::clicked, this, [this]() {
         apiClient_.getJson(QStringLiteral("providers"));
+        apiClient_.getJson(QStringLiteral("connector-types"));
         apiClient_.getJson(QStringLiteral("backends"));
+        apiClient_.getJson(QStringLiteral("connectors"));
         apiClient_.getJson(QStringLiteral("runtime"));
     });
     connect(backendsTable_, &QTableWidget::itemSelectionChanged, this, [this]() {
-        const bool selectedManaged = isBackendManaged(selectedBackendId());
-        editBackendButton_->setEnabled(selectedManaged);
+        const QString id = selectedBackendId();
+        const bool hasSelection = !id.isEmpty();
+        const bool selectedManaged = isBackendManaged(id);
+        editBackendButton_->setEnabled(hasSelection);
+        checkHealthButton_->setEnabled(hasSelection && isBackendEnabled(id));
         probeBackendButton_->setEnabled(selectedManaged);
-        removeBackendButton_->setEnabled(selectedManaged);
+        removeBackendButton_->setEnabled(hasSelection);
+    });
+    connect(discoveredTable_, &QTableWidget::itemSelectionChanged, this, [this]() {
+        const int row = discoveredTable_->currentRow();
+        if (row < 0 || row >= discoveredServices_.size()) {
+            connectDiscoveredButton_->setEnabled(false);
+            return;
+        }
+        const QJsonObject item = discoveredServices_.at(row).toObject();
+        const bool canConnect = item.value(QStringLiteral("adapter_installed")).toBool()
+            && !item.value(QStringLiteral("already_registered")).toBool();
+        connectDiscoveredButton_->setEnabled(canConnect);
     });
 
     return page;
@@ -1189,28 +1241,112 @@ void MainWindow::refreshBackendTable()
         backendsTable_->setItem(row, 2, cell(backend.value(QStringLiteral("provider")).toString()));
         backendsTable_->setItem(row, 3, cell(backend.value(QStringLiteral("base_url")).toString()));
         const bool managed = isBackendManaged(id);
-        backendsTable_->setItem(row, 4, cell(managed ? tr("Romy-managed") : tr("External — import only")));
-        backendsTable_->setItem(row, 5, cell(
-            backend.value(QStringLiteral("enabled")).toBool() ? tr("Yes") : tr("No")));
+        backendsTable_->setItem(row, 4, cell(managed ? tr("Romy-managed (L1/L2)") : tr("External (L3)")));
+
+        const QJsonObject summary = connectorSummaryFor(id);
+        QString statusText = summary.value(QStringLiteral("connectivity")).toString(tr("unknown"));
+        const QString version = summary.value(QStringLiteral("version")).toString();
+        const QString readiness = summary.value(QStringLiteral("readiness")).toString();
+        if (!version.isEmpty()) {
+            statusText += QStringLiteral(" · v") + version;
+        } else if (!readiness.isEmpty() && readiness != QStringLiteral("unknown")) {
+            statusText += QStringLiteral(" · ") + readiness;
+        }
+        backendsTable_->setItem(row, 5, cell(statusText));
+
         backendsTable_->setItem(row, 6, cell(
-            managed ? backend.value(QStringLiteral("execution_target")).toString(tr("auto")) : tr("—")));
+            backend.value(QStringLiteral("enabled")).toBool() ? tr("Yes") : tr("No")));
         backendsTable_->setItem(row, 7, cell(
+            managed ? backend.value(QStringLiteral("execution_target")).toString(tr("auto")) : tr("—")));
+        backendsTable_->setItem(row, 8, cell(
             managed ? backend.value(QStringLiteral("storage_path")).toString(tr("Provider default / not reported"))
-                    : tr("Not inspected")));
+                    : tr("External store")));
         if (!managed) {
             backendsTable_->item(row, 4)->setToolTip(
-                tr("External service: Romy does not query, inspect or manage it."));
+                tr("External Level 3 connector: Romy can inventory, health-check and call typed API operations without owning its process or store."));
         } else if (!backend.value(QStringLiteral("target_verified")).toBool()) {
-            backendsTable_->item(row, 6)->setToolTip(
+            backendsTable_->item(row, 7)->setToolTip(
                 backend.value(QStringLiteral("target_source")).toString(
                     tr("Execution preference has not been verified by Core.")));
         }
     }
 
-    const bool selectedManaged = isBackendManaged(selectedBackendId());
-    editBackendButton_->setEnabled(selectedManaged);
+    const QString selectedId = selectedBackendId();
+    const bool hasSelection = !selectedId.isEmpty();
+    const bool selectedManaged = isBackendManaged(selectedId);
+    editBackendButton_->setEnabled(hasSelection);
+    checkHealthButton_->setEnabled(hasSelection && isBackendEnabled(selectedId));
     probeBackendButton_->setEnabled(selectedManaged);
-    removeBackendButton_->setEnabled(selectedManaged);
+    removeBackendButton_->setEnabled(hasSelection);
+}
+
+void MainWindow::refreshDiscoveredTable()
+{
+    if (!discoveredTable_) {
+        return;
+    }
+    discoveredTable_->setRowCount(discoveredServices_.size());
+    for (int row = 0; row < discoveredServices_.size(); ++row) {
+        const QJsonObject item = discoveredServices_.at(row).toObject();
+        discoveredTable_->setItem(row, 0, cell(item.value(QStringLiteral("type_id")).toString()));
+        discoveredTable_->setItem(row, 1, cell(item.value(QStringLiteral("suggested_name")).toString()));
+        discoveredTable_->setItem(row, 2, cell(item.value(QStringLiteral("base_url")).toString()));
+
+        QString status = item.value(QStringLiteral("connectivity")).toString(tr("reachable"));
+        const QString version = item.value(QStringLiteral("version")).toString();
+        const QString lock = item.value(QStringLiteral("provider_lock")).toString();
+        if (!version.isEmpty()) {
+            status += QStringLiteral(" · v") + version;
+        }
+        if (!lock.isEmpty()) {
+            status += QStringLiteral(" · ") + lock;
+        }
+        discoveredTable_->setItem(row, 3, cell(status));
+
+        const int count = item.value(QStringLiteral("model_count")).toInt();
+        const QJsonArray samples = item.value(QStringLiteral("sample_models")).toArray();
+        QStringList names;
+        for (const QJsonValue &s : samples) {
+            names.append(s.toString());
+        }
+        QString modelsText = count > 0
+            ? tr("%1 (%2)").arg(count).arg(names.join(QStringLiteral(", ")))
+            : item.value(QStringLiteral("detail")).toString(tr("0"));
+        discoveredTable_->setItem(row, 4, cell(modelsText));
+
+        QString regText;
+        if (item.value(QStringLiteral("already_registered")).toBool()) {
+            regText = tr("Connected (%1)").arg(item.value(QStringLiteral("registered_id")).toString());
+        } else if (!item.value(QStringLiteral("adapter_installed")).toBool()) {
+            regText = tr("Catalogued (L4 — adapter planned)");
+        } else {
+            regText = tr("Ready to connect (L3)");
+        }
+        discoveredTable_->setItem(row, 5, cell(regText));
+    }
+    connectDiscoveredButton_->setEnabled(false);
+}
+
+QJsonObject MainWindow::connectorSummaryFor(const QString &backendId) const
+{
+    for (const QJsonValue &value : connectors_) {
+        const QJsonObject obj = value.toObject();
+        if (obj.value(QStringLiteral("id")).toString() == backendId) {
+            return obj;
+        }
+    }
+    return {};
+}
+
+bool MainWindow::isBackendEnabled(const QString &backendId) const
+{
+    for (const QJsonValue &value : backends_) {
+        const QJsonObject obj = value.toObject();
+        if (obj.value(QStringLiteral("id")).toString() == backendId) {
+            return obj.value(QStringLiteral("enabled")).toBool();
+        }
+    }
+    return false;
 }
 
 QString MainWindow::selectedBackendId() const
@@ -1240,7 +1376,7 @@ bool MainWindow::isBackendManaged(const QString &backendId) const
 void MainWindow::openBackendDialog(bool editExisting)
 {
     const QString selectedId = editExisting ? selectedBackendId() : QString();
-    if (editExisting && !isBackendManaged(selectedId)) {
+    if (editExisting && selectedId.isEmpty()) {
         return;
     }
     QJsonObject existing;
@@ -1400,7 +1536,7 @@ void MainWindow::openBackendDialog(bool editExisting)
 void MainWindow::removeSelectedBackend()
 {
     const QString id = selectedBackendId();
-    if (id.isEmpty() || !isBackendManaged(id)) {
+    if (id.isEmpty()) {
         return;
     }
 
@@ -1420,9 +1556,66 @@ void MainWindow::probeSelectedBackend()
 {
     const QString id = selectedBackendId();
     if (!id.isEmpty() && isBackendManaged(id)) {
-        statusBar()->showMessage(tr("Probing backend %1…").arg(id));
+        statusBar()->showMessage(tr("Probing managed backend %1…").arg(id));
         apiClient_.getJson(QStringLiteral("backends/") + id + QStringLiteral("/probe"));
     }
+}
+
+void MainWindow::checkSelectedConnectorHealth()
+{
+    const QString id = selectedBackendId();
+    if (!id.isEmpty() && isBackendEnabled(id)) {
+        statusBar()->showMessage(tr("Checking connector health for %1…").arg(id));
+        apiClient_.postJson(QStringLiteral("connectors/") + id + QStringLiteral("/health"), {});
+    }
+}
+
+void MainWindow::scanLocalServices()
+{
+    statusBar()->showMessage(tr("Scanning local loopback ports for AI services…"));
+    apiClient_.getJson(QStringLiteral("connectors/discover"));
+}
+
+void MainWindow::connectSelectedDiscovered()
+{
+    const int row = discoveredTable_ ? discoveredTable_->currentRow() : -1;
+    if (row < 0 || row >= discoveredServices_.size()) {
+        return;
+    }
+    const QJsonObject item = discoveredServices_.at(row).toObject();
+    if (!item.value(QStringLiteral("adapter_installed")).toBool()
+        || item.value(QStringLiteral("already_registered")).toBool()) {
+        return;
+    }
+
+    QString baseId = item.value(QStringLiteral("suggested_id")).toString();
+    if (baseId.isEmpty()) {
+        baseId = item.value(QStringLiteral("type_id")).toString();
+    }
+    QString id = baseId;
+    int suffix = 2;
+    auto idExists = [this](const QString &candidate) {
+        for (const QJsonValue &v : backends_) {
+            if (v.toObject().value(QStringLiteral("id")).toString() == candidate) {
+                return true;
+            }
+        }
+        return false;
+    };
+    while (idExists(id)) {
+        id = QStringLiteral("%1-%2").arg(baseId).arg(suffix++);
+    }
+
+    const QJsonObject body{
+        {QStringLiteral("id"), id},
+        {QStringLiteral("name"), item.value(QStringLiteral("suggested_name")).toString(id)},
+        {QStringLiteral("provider"), item.value(QStringLiteral("type_id")).toString()},
+        {QStringLiteral("base_url"), item.value(QStringLiteral("base_url")).toString()},
+        {QStringLiteral("enabled"), true},
+        {QStringLiteral("execution_target"), QStringLiteral("unverified")}
+    };
+    statusBar()->showMessage(tr("Connecting discovered service %1…").arg(id));
+    apiClient_.postJson(QStringLiteral("backends"), body);
 }
 
 void MainWindow::saveStorageSettings()
@@ -1542,6 +1735,39 @@ void MainWindow::handleApiResponse(const QString &endpoint,
         return;
     }
 
+    if (endpoint == QStringLiteral("connectors")) {
+        connectors_ = response.value(QStringLiteral("connectors")).toArray();
+        refreshBackendTable();
+        return;
+    }
+
+    if (endpoint == QStringLiteral("connectors/discover")) {
+        discoveredServices_ = response.value(QStringLiteral("discovered")).toArray();
+        refreshDiscoveredTable();
+        statusBar()->showMessage(
+            tr("Local scan complete: %1 service(s) found").arg(discoveredServices_.size()),
+            6000);
+        return;
+    }
+
+    if (endpoint.startsWith(QStringLiteral("connectors/"))
+        && endpoint.endsWith(QStringLiteral("/health"))) {
+        const QJsonObject obs = response.value(QStringLiteral("observation")).toObject();
+        const QString id = obs.value(QStringLiteral("instance_id")).toString();
+        const QString conn = obs.value(QStringLiteral("connectivity")).toString();
+        const QString ver = obs.value(QStringLiteral("version")).toString();
+        const QString detail = obs.value(QStringLiteral("detail")).toString();
+        QString msg = tr("Health check %1: %2").arg(id, conn);
+        if (!ver.isEmpty()) {
+            msg += tr(" (v%1)").arg(ver);
+        } else if (!detail.isEmpty()) {
+            msg += tr(" — %1").arg(detail);
+        }
+        statusBar()->showMessage(msg, 7000);
+        apiClient_.getJson(QStringLiteral("connectors"));
+        return;
+    }
+
     if (endpoint == QStringLiteral("backends")) {
         if (response.contains(QStringLiteral("backends"))) {
             backends_ = response.value(QStringLiteral("backends")).toArray();
@@ -1558,6 +1784,10 @@ void MainWindow::handleApiResponse(const QString &endpoint,
         } else {
             statusBar()->showMessage(tr("Backend registered"), 5000);
             apiClient_.getJson(QStringLiteral("backends"));
+            apiClient_.getJson(QStringLiteral("connectors"));
+            if (!discoveredServices_.isEmpty()) {
+                apiClient_.getJson(QStringLiteral("connectors/discover"));
+            }
         }
         return;
     }

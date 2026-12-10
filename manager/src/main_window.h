@@ -56,11 +56,17 @@ private:
     QString selectedModelJobId() const;
 
     void refreshBackendTable();
+    void refreshDiscoveredTable();
     QString selectedBackendId() const;
     bool isBackendManaged(const QString &backendId) const;
+    bool isBackendEnabled(const QString &backendId) const;
+    QJsonObject connectorSummaryFor(const QString &backendId) const;
     void openBackendDialog(bool editExisting);
     void removeSelectedBackend();
     void probeSelectedBackend();
+    void checkSelectedConnectorHealth();
+    void scanLocalServices();
+    void connectSelectedDiscovered();
 
     void saveStorageSettings();
     void saveModelStorageSettings();
@@ -94,9 +100,15 @@ private:
     RuntimePage *runtimePage_ = nullptr;
     QTableWidget *backendsTable_ = nullptr;
     QPushButton *editBackendButton_ = nullptr;
+    QPushButton *checkHealthButton_ = nullptr;
     QPushButton *removeBackendButton_ = nullptr;
     QPushButton *probeBackendButton_ = nullptr;
+    QTableWidget *discoveredTable_ = nullptr;
+    QPushButton *scanLocalButton_ = nullptr;
+    QPushButton *connectDiscoveredButton_ = nullptr;
     QJsonArray backends_;
+    QJsonArray connectors_;
+    QJsonArray discoveredServices_;
     QJsonArray providers_;
     QJsonArray connectorTypes_;
     QJsonArray runtimeProviders_;
