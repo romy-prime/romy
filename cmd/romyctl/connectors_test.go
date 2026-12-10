@@ -173,3 +173,39 @@ func TestConnectorsGenerateRequiresBackendModelAndPrompt(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectorsHealthUsesCoreREST(t *testing.T) {
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/connectors/ollama-local/health" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true,
+			"observation": map[string]any{
+				"instance_id":  "ollama-local",
+				"type_id":      "ollama",
+				"connectivity": "reachable",
+				"readiness":    "not_reported",
+				"version":      "0.40.18",
+				"evidence":     "GET /api/version",
+			},
+		})
+	}))
+	defer server.Close()
+
+	client, err := newAPIClient(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := connectorsCommand(client, []string{"health", "ollama-local"}, true); err != nil {
+		t.Fatalf("connectors health failed: %v", err)
+	}
+	if !called {
+		t.Fatal("expected health request to reach Core REST API")
+	}
+	if err := connectorsCommand(client, []string{"health"}, false); err == nil {
+		t.Fatal("expected missing connector id to fail")
+	}
+}

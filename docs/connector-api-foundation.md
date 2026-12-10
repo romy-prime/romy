@@ -393,3 +393,14 @@ the API does not adopt the external process, model store or lifecycle.
 Automated coverage includes common request/response validation, both native
 payload mappings, HTTP adapter execution, Core REST calls against external
 Ollama and llama.cpp test endpoints, and the CLI's Core REST call.
+
+## Health & runtime capability observation increment — 2026-12-10
+
+- Added ephemeral, thread-safe in-memory observation tracking (`internal/connectors/observations.go`) storing instance `connectivity` (`unknown`, `reachable`, `unreachable`), `readiness` (`unknown`, `ready`, `loading`, `not_reported`, `unavailable`), `version`, timestamp, evidence, detail, and per-operation `observed` states (`unknown`, `detected`, `verified`, `unavailable`).
+- Added the optional `HealthCheckAdapter` capability (`internal/connectors/health.go`) and registered the `version-response-as-connectivity` response transform in `internal/connectors/translations.go`:
+  - **Ollama** probes native `GET /api/version` (`connector.version`), records `connector.version` as `verified` and `connector.health` as `detected` with `readiness: "not_reported"` (preserving `ollama.json`'s conditional `connector.health` declaration).
+  - **llama.cpp** probes native `GET /health` (`connector.health`), reporting `ready`/`verified` on HTTP 200 `status=ok`, `loading`/`detected` on HTTP 503 loading responses, and `unreachable`/`unavailable` on transport/error failures.
+- Exposed `POST /api/v1/connectors/{id}/health` through Core and `romyctl connectors health <id>` through that same REST endpoint. Enabled external Level 3 instances can be checked without transferring process, model-store or lifecycle ownership.
+- `GET /api/v1/connectors`, `GET /api/v1/connectors/{id}`, and `GET /api/v1/connectors/{id}/capabilities` remain strictly passive (no outbound probes) and merge declared profile operations with recorded observations. Failed probes never erase declared capabilities.
+- Successful `inference.generate`, `inference.chat`, and `resource.models.list` calls passively record `observed: "verified"` for the executed operation; updating or removing a backend clears its cached observations.
+- Fixed an error-message formatting typo in `internal/connectors/native/adapters.go` so `inference.chat` errors report the actual operation ID rather than `inference.generate`.

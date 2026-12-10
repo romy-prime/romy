@@ -175,3 +175,12 @@ design rules. The authoritative design is recorded in
 - Production `romy` remains at its pre-workbench baseline commit
   `81cd68dbc8dac3c2c9da8a68332a26e0313a0c61`; no production repository was
   changed.
+
+## Connector API / health & capability observation increment — 2026-12-10
+
+- Added Core-owned in-memory connector runtime observations (`internal/connectors/observations.go`), optional `HealthCheckAdapter` (`internal/connectors/health.go`), and the `version-response-as-connectivity` response transform (`internal/connectors/translations.go`).
+- Implemented safe read-only health/version checks for Ollama (`GET /api/version`, reporting `readiness: "not_reported"` and `connector.health: detected`) and llama.cpp (`GET /health`, distinguishing `ready`, `loading`, and `unreachable`).
+- Exposed `POST /api/v1/connectors/{id}/health` and `romyctl connectors health <id>` for enabled managed and external (Level 3) connectors without transferring lifecycle ownership.
+- Updated passive `GET /api/v1/connectors`, `GET /api/v1/connectors/{id}`, and `GET /api/v1/connectors/{id}/capabilities` views to surface recorded observations without triggering outbound probes, and cleared stale observations on backend update/removal.
+- Recorded passive `verified` capability evidence on successful `inference.generate`, `inference.chat`, and `resource.models.list` operations.
+- Local workbench validation: `gofmt` (clean on all touched files), `git diff --check`, `go test -count=1 -race ./...` (all 18 packages pass), `go vet ./...`, Go binary builds (`romy-core`, `romyctl`, `romy-store-migrate`), `api/openapi.yaml` YAML parse, and C++/Qt 6 `manager/` build + `ctest` (1/1 passed). Live ZN2 endpoint smoke testing and production `romy` consolidation remain pending.

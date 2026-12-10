@@ -10,15 +10,16 @@ import (
 type payloadTransform func(json.RawMessage) (json.RawMessage, error)
 
 const (
-	transformRomyToOllamaGenerate       = "romy-generation-to-ollama-generate"
-	transformOllamaToRomyGenerate       = "ollama-generate-to-romy-generation"
-	transformRomyToOpenAICompletion     = "romy-generation-to-openai-completion"
+	transformRomyToOllamaGenerate      = "romy-generation-to-ollama-generate"
+	transformOllamaToRomyGenerate      = "ollama-generate-to-romy-generation"
+	transformRomyToOpenAICompletion    = "romy-generation-to-openai-completion"
 	transformOpenAIToRomyCompletion    = "openai-completion-to-romy-generation"
 	transformRomyToOllamaChat          = "romy-chat-to-ollama-chat"
 	transformOllamaToRomyChat          = "ollama-chat-to-romy-chat"
 	transformRomyToOpenAIChat          = "romy-chat-to-openai-chat-completion"
 	transformOpenAIToRomyChat          = "openai-chat-completion-to-romy-chat"
 	transformServedModelsToResourcesID = "served-model-list-to-romy-resources"
+	TransformVersionAsConnectivity     = "version-response-as-connectivity"
 )
 
 func (r *EndpointRegistry) TransformRequest(
@@ -79,6 +80,7 @@ func builtinResponseTransforms() map[string]payloadTransform {
 		transformOllamaToRomyChat:          transformOllamaToChat,
 		transformOpenAIToRomyChat:          transformOpenAIToChat,
 		transformServedModelsToResourcesID: transformServedModelsToResources,
+		TransformVersionAsConnectivity:     transformVersionResponseAsConnectivity,
 	}
 }
 
@@ -167,9 +169,9 @@ func transformChatToOllama(payload json.RawMessage) (json.RawMessage, error) {
 		return nil, err
 	}
 	native := map[string]any{
-		"model": common.Model,
+		"model":    common.Model,
 		"messages": common.Messages,
-		"stream": false,
+		"stream":   false,
 	}
 	options := make(map[string]any)
 	if common.Temperature != nil {
@@ -196,9 +198,9 @@ func transformChatToOpenAI(payload json.RawMessage) (json.RawMessage, error) {
 		return nil, err
 	}
 	native := map[string]any{
-		"model": common.Model,
+		"model":    common.Model,
 		"messages": common.Messages,
-		"stream": false,
+		"stream":   false,
 	}
 	if common.Temperature != nil {
 		native["temperature"] = *common.Temperature
@@ -295,13 +297,13 @@ func transformOpenAIToGenerate(payload json.RawMessage) (json.RawMessage, error)
 func transformOllamaToChat(payload json.RawMessage) (json.RawMessage, error) {
 	var native struct {
 		Message struct {
-			Role string `json:"role"`
+			Role    string `json:"role"`
 			Content string `json:"content"`
 		} `json:"message"`
-		Done bool `json:"done"`
-		DoneReason string `json:"done_reason"`
-		PromptEvalCount int64 `json:"prompt_eval_count"`
-		EvalCount int64 `json:"eval_count"`
+		Done            bool   `json:"done"`
+		DoneReason      string `json:"done_reason"`
+		PromptEvalCount int64  `json:"prompt_eval_count"`
+		EvalCount       int64  `json:"eval_count"`
 	}
 	if err := json.Unmarshal(payload, &native); err != nil {
 		return nil, fmt.Errorf("decode Ollama chat response: %w", err)
@@ -316,14 +318,14 @@ func transformOllamaToChat(payload json.RawMessage) (json.RawMessage, error) {
 	var usage *GenerateUsage
 	if native.PromptEvalCount > 0 || native.EvalCount > 0 {
 		usage = &GenerateUsage{
-			PromptTokens: native.PromptEvalCount,
+			PromptTokens:     native.PromptEvalCount,
 			CompletionTokens: native.EvalCount,
-			TotalTokens: native.PromptEvalCount + native.EvalCount,
+			TotalTokens:      native.PromptEvalCount + native.EvalCount,
 		}
 	}
 	return json.Marshal(ChatResponse{
-		Message: ChatMessage{Role:native.Message.Role,Content:native.Message.Content},
-		Done:native.Done,FinishReason:reason,Usage:usage,
+		Message: ChatMessage{Role: native.Message.Role, Content: native.Message.Content},
+		Done:    native.Done, FinishReason: reason, Usage: usage,
 	})
 }
 
@@ -331,15 +333,15 @@ func transformOpenAIToChat(payload json.RawMessage) (json.RawMessage, error) {
 	var native struct {
 		Choices []struct {
 			Message struct {
-				Role string `json:"role"`
+				Role    string `json:"role"`
 				Content string `json:"content"`
 			} `json:"message"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
 		Usage struct {
-			PromptTokens int64 `json:"prompt_tokens"`
+			PromptTokens     int64 `json:"prompt_tokens"`
 			CompletionTokens int64 `json:"completion_tokens"`
-			TotalTokens int64 `json:"total_tokens"`
+			TotalTokens      int64 `json:"total_tokens"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(payload, &native); err != nil {
@@ -356,14 +358,14 @@ func transformOpenAIToChat(payload json.RawMessage) (json.RawMessage, error) {
 			total = native.Usage.PromptTokens + native.Usage.CompletionTokens
 		}
 		usage = &GenerateUsage{
-			PromptTokens:native.Usage.PromptTokens,
-			CompletionTokens:native.Usage.CompletionTokens,
-			TotalTokens:total,
+			PromptTokens:     native.Usage.PromptTokens,
+			CompletionTokens: native.Usage.CompletionTokens,
+			TotalTokens:      total,
 		}
 	}
 	return json.Marshal(ChatResponse{
-		Message:ChatMessage{Role:choice.Message.Role,Content:choice.Message.Content},
-		Done:true,FinishReason:choice.FinishReason,Usage:usage,
+		Message: ChatMessage{Role: choice.Message.Role, Content: choice.Message.Content},
+		Done:    true, FinishReason: choice.FinishReason, Usage: usage,
 	})
 }
 
@@ -401,4 +403,23 @@ func transformServedModelsToResources(payload json.RawMessage) (json.RawMessage,
 	}
 
 	return json.Marshal(resources)
+}
+
+func transformVersionResponseAsConnectivity(payload json.RawMessage) (json.RawMessage, error) {
+	var native struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(payload, &native); err != nil {
+		return nil, fmt.Errorf("decode version response: %w", err)
+	}
+	version := strings.TrimSpace(native.Version)
+	if version == "" {
+		return nil, errors.New("version response did not include a version string")
+	}
+	return json.Marshal(HealthCheckResult{
+		Connectivity: ConnectivityReachable,
+		Readiness:    ReadinessNotReported,
+		Version:      version,
+		Detail:       "API responded; /api/version is not a dedicated readiness endpoint",
+	})
 }

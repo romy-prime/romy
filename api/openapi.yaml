@@ -264,9 +264,10 @@ paths:
       operationId: listConnectorInstances
       summary: List configured connector instances
       description: >-
-        Returns configured backend instances. Connectivity and capability
-        observations remain unknown until a future explicit verification
-        operation is implemented. Ownership is independent of API support.
+        Passively returns configured backend instances together with the most
+        recent in-memory connectivity/version observation recorded by Core
+        (defaulting to unknown until checked). This endpoint does not probe
+        remote services. Ownership is independent of API support.
       responses:
         '200':
           description: Configured connector instances
@@ -291,7 +292,7 @@ paths:
       summary: Get a configured connector instance
       responses:
         '200':
-          description: Instance configuration and unverified connectivity state
+          description: Instance configuration and last recorded connectivity state
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ConnectorInstanceSummary' }
@@ -304,13 +305,14 @@ paths:
         schema: { type: string }
     get:
       operationId: getConnectorCapabilities
-      summary: Get declared capabilities for a connector instance
+      summary: Get declared and observed capabilities for a connector instance
       description: >-
-        Returns the type profile's declared operation support. Runtime
-        verification remains unknown; this endpoint does not probe the service.
+        Passively returns the type profile's declared operation support merged
+        with any runtime observations recorded by Core. Operations not yet
+        observed remain unknown; this endpoint does not probe the service.
       responses:
         '200':
-          description: Declared capabilities with unknown runtime verification state
+          description: Declared capabilities merged with recorded runtime observations
           content:
             application/json:
               schema:
@@ -324,6 +326,37 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/ConnectorCapability' }
         '404': { $ref: '#/components/responses/Error' }
+  /connectors/{id}/health:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: checkConnectorHealth
+      summary: Run a safe read-only connector health and version check
+      description: >-
+        Performs a read-only connectivity/readiness/version probe through the
+        connector's resolved native binding (for example GET /api/version on
+        Ollama or GET /health on llama.cpp) and updates Core's in-memory
+        observation store. Enabled configured external instances may be probed
+        without transferring process, model-store or lifecycle ownership to
+        Romy. A failed probe records unreachable/unavailable state without
+        erasing declared profile capabilities.
+      responses:
+        '200':
+          description: Recorded connector health and capability observation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, observation]
+                properties:
+                  ok: { type: boolean, const: true }
+                  observation: { $ref: '#/components/schemas/ConnectorHealthObservation' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '502': { $ref: '#/components/responses/Error' }
   /connectors/{id}/inference/generate:
     parameters:
       - name: id
@@ -847,6 +880,32 @@ components:
         base_url: { type: string, format: uri, description: Credentials are removed from the returned URL }
         ownership: { type: string, enum: [managed, external] }
         connectivity: { type: string, enum: [unknown, reachable, unreachable] }
+        readiness: { type: string, enum: [unknown, ready, loading, not_reported, unavailable] }
+        version: { type: string }
+        checked_at: { type: string, format: date-time }
+    ConnectorHealthObservation:
+      type: object
+      required: [instance_id, type_id, connectivity]
+      properties:
+        instance_id: { type: string }
+        type_id: { type: string }
+        connectivity: { type: string, enum: [unknown, reachable, unreachable] }
+        readiness: { type: string, enum: [unknown, ready, loading, not_reported, unavailable] }
+        version: { type: string }
+        checked_at: { type: string, format: date-time }
+        evidence: { type: string }
+        detail: { type: string }
+        capabilities:
+          type: object
+          additionalProperties:
+            type: object
+            required: [operation_id, observed, checked_at]
+            properties:
+              operation_id: { type: string }
+              observed: { type: string, enum: [unknown, detected, verified, unavailable] }
+              checked_at: { type: string, format: date-time }
+              evidence: { type: string }
+              detail: { type: string }
     ConnectorCapability:
       type: object
       required: [operation_id, declared, observed]

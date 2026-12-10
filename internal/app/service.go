@@ -28,13 +28,14 @@ import (
 )
 
 type Service struct {
-	Config             *config.Store
-	Jobs               *jobs.Manager
-	Providers          *providers.Registry
-	ConnectorExecution *connectors.ExecutionRegistry
-	RuntimeManager     *runtimes.Manager
-	ObserveExecution   func(context.Context, string) hardware.ExecutionObservation
-	StoreCoordinator   *storage.Coordinator
+	Config                *config.Store
+	Jobs                  *jobs.Manager
+	Providers             *providers.Registry
+	ConnectorExecution    *connectors.ExecutionRegistry
+	ConnectorObservations *connectors.ObservationStore
+	RuntimeManager        *runtimes.Manager
+	ObserveExecution      func(context.Context, string) hardware.ExecutionObservation
+	StoreCoordinator      *storage.Coordinator
 
 	pullsMu     sync.Mutex
 	pullCancels map[string]context.CancelFunc
@@ -75,7 +76,7 @@ func NewServiceWithAdapters(configPath, jobsPath string, providerAdapters []prov
 	if strings.TrimSpace(jobsPath) == "" {
 		lockDir = filepath.Join(os.TempDir(), "romy-model-store-locks")
 	}
-	s := &Service{Config: store, Jobs: jm, Providers: providerRegistry, ConnectorExecution: connectorExecution, RuntimeManager: runtimes.NewManager(store), ObserveExecution: hardware.ObserveBackendExecution, StoreCoordinator: storage.NewCoordinator(lockDir), pullCancels: make(map[string]context.CancelFunc)}
+	s := &Service{Config: store, Jobs: jm, Providers: providerRegistry, ConnectorExecution: connectorExecution, ConnectorObservations: connectors.NewObservationStore(), RuntimeManager: runtimes.NewManager(store), ObserveExecution: hardware.ObserveBackendExecution, StoreCoordinator: storage.NewCoordinator(lockDir), pullCancels: make(map[string]context.CancelFunc)}
 	if err := s.bootstrapIfEmpty(); err != nil {
 		return nil, err
 	}
@@ -233,7 +234,7 @@ func (s *Service) UpdateBackend(id string, patch config.Backend) error {
 			return fmt.Errorf("backend provider, URL or enabled state cannot be changed while its Romy-managed runtime is starting/running; stop it first")
 		}
 	}
-	return s.Config.Update(func(c *config.Config) error {
+	err := s.Config.Update(func(c *config.Config) error {
 		for i, current := range c.Backends {
 			if current.ID != id {
 				continue
@@ -264,6 +265,10 @@ func (s *Service) UpdateBackend(id string, patch config.Backend) error {
 		}
 		return fmt.Errorf("backend %q not found", id)
 	})
+	if err == nil && s.ConnectorObservations != nil {
+		s.ConnectorObservations.Clear(id)
+	}
+	return err
 }
 
 func (s *Service) RemoveBackend(id string) error {
@@ -273,7 +278,7 @@ func (s *Service) RemoveBackend(id string) error {
 	if s.Jobs.HasActiveBackendJobs(id) {
 		return fmt.Errorf("backend has active jobs; let them finish or cancel them before removing this backend")
 	}
-	return s.Config.Update(func(c *config.Config) error {
+	err := s.Config.Update(func(c *config.Config) error {
 		for capID, a := range c.Assignments {
 			if a.BackendID == id {
 				return fmt.Errorf("backend is assigned to %s; reassign or clear that function first", capID)
@@ -293,6 +298,10 @@ func (s *Service) RemoveBackend(id string) error {
 		}
 		return fmt.Errorf("backend %q not found", id)
 	})
+	if err == nil && s.ConnectorObservations != nil {
+		s.ConnectorObservations.Clear(id)
+	}
+	return err
 }
 
 type BackendProbe struct {
@@ -457,7 +466,11 @@ func (s *Service) ListModels(ctx context.Context, id string) ([]providers.ModelA
 	// expose its resources without transferring lifecycle ownership to Romy.
 	adapter, ok := s.providerAdapter(b.Provider)
 	if ok {
-		return adapter.ListModels(ctx, b)
+		models, err := adapter.ListModels(ctx, b)
+		if err == nil {
+			s.recordVerifiedCapability(b, "resource.models.list")
+		}
+		return models, err
 	}
 	return s.listConnectorModels(ctx, b)
 }

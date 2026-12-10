@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/url"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +57,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/connectors", s.connectors)
 	s.mux.HandleFunc("GET /api/v1/connectors/{id}", s.connectorInstance)
 	s.mux.HandleFunc("GET /api/v1/connectors/{id}/capabilities", s.connectorCapabilities)
+	s.mux.HandleFunc("POST /api/v1/connectors/{id}/health", s.checkConnectorHealth)
 	s.mux.HandleFunc("POST /api/v1/connectors/{id}/inference/generate", s.generateConnectorText)
 	s.mux.HandleFunc("POST /api/v1/connectors/{id}/inference/chat", s.generateConnectorChat)
 	s.mux.HandleFunc("GET /api/v1/providers", s.providers)
@@ -289,20 +290,25 @@ func (s *Server) connectorType(w http.ResponseWriter, r *http.Request) {
 }
 
 type connectorInstanceResponse struct {
-	ID string `json:"id"`
-	TypeID string `json:"type_id"`
-	Name string `json:"name"`
-	Enabled bool `json:"enabled"`
-	BaseURL string `json:"base_url,omitempty"`
-	Ownership string `json:"ownership"`
-	Connectivity string `json:"connectivity"`
+	ID           string     `json:"id"`
+	TypeID       string     `json:"type_id"`
+	Name         string     `json:"name"`
+	Enabled      bool       `json:"enabled"`
+	BaseURL      string     `json:"base_url,omitempty"`
+	Ownership    string     `json:"ownership"`
+	Connectivity string     `json:"connectivity"`
+	Readiness    string     `json:"readiness,omitempty"`
+	Version      string     `json:"version,omitempty"`
+	CheckedAt    *time.Time `json:"checked_at,omitempty"`
 }
 
 func (s *Server) connectorInstances() []connectorInstanceResponse {
 	out := make([]connectorInstanceResponse, 0)
 	for _, backend := range s.app.Backends() {
 		ownership := "external"
-		if s.app.IsManagedBackend(backend.ID) { ownership = "managed" }
+		if s.app.IsManagedBackend(backend.ID) {
+			ownership = "managed"
+		}
 		baseURL := backend.BaseURL
 		if parsed, err := url.Parse(baseURL); err == nil {
 			parsed.User = nil
@@ -310,11 +316,25 @@ func (s *Server) connectorInstances() []connectorInstanceResponse {
 			parsed.Fragment = ""
 			baseURL = parsed.String()
 		}
-		out = append(out, connectorInstanceResponse{
+		item := connectorInstanceResponse{
 			ID: backend.ID, TypeID: backend.Provider, Name: backend.Name,
 			Enabled: backend.Enabled, BaseURL: baseURL, Ownership: ownership,
-			Connectivity: "unknown",
-		})
+			Connectivity: string(connectors.ConnectivityUnknown),
+		}
+		if obs, ok := s.app.ConnectorObservation(backend.ID); ok {
+			if obs.Connectivity != "" {
+				item.Connectivity = string(obs.Connectivity)
+			}
+			if obs.Readiness != "" && obs.Readiness != connectors.ReadinessUnknown {
+				item.Readiness = string(obs.Readiness)
+			}
+			item.Version = obs.Version
+			if !obs.CheckedAt.IsZero() {
+				checkedAt := obs.CheckedAt
+				item.CheckedAt = &checkedAt
+			}
+		}
+		out = append(out, item)
 	}
 	return out
 }
@@ -356,6 +376,7 @@ func (s *Server) connectorCapabilities(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	observation, hasObservation := s.app.ConnectorObservation(id)
 	capabilities := make([]map[string]any, 0, len(definition.Operations))
 	for _, operation := range definition.Operations {
 		declared := "supported"
@@ -365,13 +386,50 @@ func (s *Server) connectorCapabilities(w http.ResponseWriter, r *http.Request) {
 		case connectors.SupportConditional:
 			declared = "conditional"
 		}
-		capabilities = append(capabilities, map[string]any{
-			"operation_id": operation.ID, "declared": declared, "observed": "unknown",
-		})
+		entry := map[string]any{
+			"operation_id": operation.ID,
+			"declared":     declared,
+			"observed":     string(connectors.ObservedUnknown),
+		}
+		if hasObservation {
+			if capObs, ok := observation.Capabilities[operation.ID]; ok {
+				if capObs.State != "" {
+					entry["observed"] = string(capObs.State)
+				}
+				if !capObs.CheckedAt.IsZero() {
+					entry["checked_at"] = capObs.CheckedAt
+				}
+				if capObs.Evidence != "" {
+					entry["evidence"] = capObs.Evidence
+				}
+				if capObs.Detail != "" {
+					entry["detail"] = capObs.Detail
+				}
+			}
+		}
+		capabilities = append(capabilities, entry)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "connector_id": id, "capabilities": capabilities,
 	})
+}
+
+func (s *Server) checkConnectorHealth(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	observation, err := s.app.CheckConnectorHealth(ctx, r.PathValue("id"))
+	if err != nil {
+		status := http.StatusBadGateway
+		message := strings.ToLower(err.Error())
+		if strings.Contains(message, "not found") {
+			status = http.StatusNotFound
+		} else if strings.Contains(message, "external") || strings.Contains(message, "disabled") {
+			status = http.StatusConflict
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "observation": observation})
 }
 
 func (s *Server) providers(w http.ResponseWriter, r *http.Request) {
@@ -685,7 +743,6 @@ func (s *Server) recover(next http.Handler) http.Handler {
 }
 
 var _ = strings.TrimSpace
-
 
 func (s *Server) generateConnectorText(w http.ResponseWriter, r *http.Request) {
 	var request connectors.GenerateRequest

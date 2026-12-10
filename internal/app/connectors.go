@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
+	"romy/internal/config"
 	"romy/internal/connectors"
 )
 
@@ -38,11 +40,83 @@ func (s *Service) ExecuteConnectorOperation(
 		return nil, errors.New("connector execution is not configured")
 	}
 
-	return s.ConnectorExecution.Execute(ctx, connectors.Instance{
+	output, err := s.ConnectorExecution.Execute(ctx, connectors.Instance{
 		ID:      backend.ID,
 		TypeID:  backend.Provider,
 		BaseURL: backend.BaseURL,
 	}, operationID, input)
+	if err != nil {
+		return nil, err
+	}
+	s.recordVerifiedCapability(backend, operationID)
+	return output, nil
+}
+
+// CheckConnectorHealth performs a safe, read-only connectivity/version check
+// for an enabled configured connector instance (managed or external) and
+// records the resulting observation in Core without taking lifecycle ownership.
+func (s *Service) CheckConnectorHealth(ctx context.Context, backendID string) (connectors.InstanceObservation, error) {
+	if s == nil {
+		return connectors.InstanceObservation{}, errors.New("Romy Core service is not initialized")
+	}
+	if ctx == nil {
+		return connectors.InstanceObservation{}, errors.New("connector health check context is required")
+	}
+	backend, ok := s.GetBackend(backendID)
+	if !ok {
+		return connectors.InstanceObservation{}, fmt.Errorf("connector instance %q not found", backendID)
+	}
+	if !backend.Enabled {
+		return connectors.InstanceObservation{}, fmt.Errorf("connector instance %q is disabled", backendID)
+	}
+	if s.ConnectorExecution == nil {
+		return connectors.InstanceObservation{}, errors.New("connector execution is not configured")
+	}
+
+	instance := connectors.Instance{
+		ID:      backend.ID,
+		TypeID:  backend.Provider,
+		BaseURL: backend.BaseURL,
+	}
+	result, err := s.ConnectorExecution.CheckHealth(ctx, instance)
+	if err != nil {
+		return connectors.InstanceObservation{}, err
+	}
+
+	now := time.Now().UTC()
+	if s.ConnectorObservations == nil {
+		s.ConnectorObservations = connectors.NewObservationStore()
+	}
+	return s.ConnectorObservations.RecordHealth(instance, result, now), nil
+}
+
+// ConnectorObservation returns the most recent runtime observation recorded by
+// Core for a connector instance without performing network I/O.
+func (s *Service) ConnectorObservation(backendID string) (connectors.InstanceObservation, bool) {
+	if s == nil || s.ConnectorObservations == nil {
+		return connectors.InstanceObservation{}, false
+	}
+	return s.ConnectorObservations.Get(backendID)
+}
+
+func (s *Service) recordVerifiedCapability(backend config.Backend, operationID string) {
+	if s == nil || s.ConnectorObservations == nil {
+		return
+	}
+	evidence := ""
+	if s.ConnectorExecution != nil {
+		evidence = s.ConnectorExecution.OperationEvidence(backend.Provider, operationID)
+	}
+	s.ConnectorObservations.RecordCapability(connectors.Instance{
+		ID:      backend.ID,
+		TypeID:  backend.Provider,
+		BaseURL: backend.BaseURL,
+	}, connectors.CapabilityObservation{
+		OperationID: operationID,
+		State:       connectors.ObservedVerified,
+		CheckedAt:   time.Now().UTC(),
+		Evidence:    evidence,
+	})
 }
 
 // GenerateChat executes the versioned, non-streaming text-only inference.chat

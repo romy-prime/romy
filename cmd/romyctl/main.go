@@ -925,6 +925,7 @@ Commands:
   connectors list
   connectors show <connector-id>
   connectors capabilities <connector-id>
+  connectors health <connector-id>
   connectors generate --backend <id> --model <name> --prompt <text> [--temperature n] [--top-p n] [--max-tokens n] [--stop sequence]
   connectors chat --backend <id> --model <name> --message role:content [--message role:content] [--temperature n] [--top-p n] [--max-tokens n] [--stop sequence]
   models list [--backend <backend-id>]

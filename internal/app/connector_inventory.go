@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"romy/internal/connectors"
 	"romy/internal/config"
+	"romy/internal/connectors"
 	"romy/internal/providers"
 )
 
@@ -25,6 +25,7 @@ func (s *Service) listConnectorModels(ctx context.Context, backend config.Backen
 	if err != nil {
 		return nil, err
 	}
+	s.recordVerifiedCapability(backend, "resource.models.list")
 	artifacts := make([]providers.ModelArtifact, 0, len(resources))
 	for _, resource := range resources {
 		name := strings.TrimSpace(resource.Name)

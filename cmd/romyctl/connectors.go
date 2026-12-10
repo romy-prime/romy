@@ -21,12 +21,18 @@ type connectorCLIInstance struct {
 	BaseURL      string `json:"base_url"`
 	Ownership    string `json:"ownership"`
 	Connectivity string `json:"connectivity"`
+	Readiness    string `json:"readiness,omitempty"`
+	Version      string `json:"version,omitempty"`
+	CheckedAt    string `json:"checked_at,omitempty"`
 }
 
 type connectorCLICapability struct {
 	OperationID string `json:"operation_id"`
 	Declared    string `json:"declared"`
 	Observed    string `json:"observed"`
+	CheckedAt   string `json:"checked_at,omitempty"`
+	Evidence    string `json:"evidence,omitempty"`
+	Detail      string `json:"detail,omitempty"`
 }
 
 type connectorChatMessage struct {
@@ -64,7 +70,7 @@ func (s *connectorStringList) Set(value string) error {
 
 func connectorsCommand(c *apiClient, args []string, jsonOutput bool) error {
 	if len(args) == 0 {
-		return errors.New("usage: romyctl connectors types|list|show|capabilities|generate|chat")
+		return errors.New("usage: romyctl connectors types|list|show|capabilities|health|generate|chat")
 	}
 
 	switch args[0] {
@@ -133,11 +139,43 @@ func connectorsCommand(c *apiClient, args []string, jsonOutput bool) error {
 			fmt.Println(response.Detail)
 		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "OPERATION\tDECLARED\tOBSERVED")
+		fmt.Fprintln(w, "OPERATION\tDECLARED\tOBSERVED\tEVIDENCE\tDETAIL")
 		for _, item := range response.Capabilities {
-			fmt.Fprintf(w, "%s\t%s\t%s\n",
-				item.OperationID, item.Declared, item.Observed)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
+				item.OperationID, item.Declared, item.Observed, item.Evidence, item.Detail)
 		}
+		return w.Flush()
+
+	case "health":
+		if len(args) != 2 || strings.TrimSpace(args[1]) == "" {
+			return errors.New("usage: romyctl connectors health <connector-id>")
+		}
+		var response struct {
+			OK          bool `json:"ok"`
+			Observation struct {
+				InstanceID   string `json:"instance_id"`
+				TypeID       string `json:"type_id"`
+				Connectivity string `json:"connectivity"`
+				Readiness    string `json:"readiness,omitempty"`
+				Version      string `json:"version,omitempty"`
+				CheckedAt    string `json:"checked_at,omitempty"`
+				Evidence     string `json:"evidence,omitempty"`
+				Detail       string `json:"detail,omitempty"`
+			} `json:"observation"`
+		}
+		path := "/api/v1/connectors/" + url.PathEscape(args[1]) + "/health"
+		if err := c.postWithTimeout(path, nil, &response, 20*time.Second); err != nil {
+			return err
+		}
+		if jsonOutput {
+			return printValue(response.Observation, true)
+		}
+		obs := response.Observation
+		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(w, "ID\tTYPE\tCONNECTIVITY\tREADINESS\tVERSION\tEVIDENCE\tDETAIL")
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			obs.InstanceID, obs.TypeID, obs.Connectivity, obs.Readiness,
+			obs.Version, obs.Evidence, obs.Detail)
 		return w.Flush()
 
 	case "generate":
