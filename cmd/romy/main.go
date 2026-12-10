@@ -67,7 +67,7 @@ func main() {
 		defer cancel()
 		_ = srv.Shutdown(shutdown)
 	}()
-	logger.Info("Romy core starting", "address", addr, "config", configPath, "jobs", jobsPath)
+	logger.Info("Romy core starting", "address", addr, "ui_url", "http://"+addr+"/", "config", configPath, "jobs", jobsPath)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error("Romy core stopped", "error", err)
 		os.Exit(1)

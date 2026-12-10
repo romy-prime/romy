@@ -1,0 +1,994 @@
+// @ts-check
+
+import { RomyCoreClient } from "./api.js";
+import {
+  connectivityVariant,
+  declaredVariant,
+  el,
+  formatBytes,
+  formatTime,
+  observedVariant,
+  pill,
+  readinessVariant,
+  replaceChildren,
+} from "./ui.js";
+
+const api = new RomyCoreClient("/api/v1");
+
+/**
+ * @typedef {object} StudioEntry
+ * @property {"user"|"assistant"|"error"} role
+ * @property {string} content
+ * @property {string} [meta]
+ */
+
+const state = {
+  /** @type {"studio"|"connectors"|"models"|"router"|"system"} */
+  view: "studio",
+  /** @type {import("./types.js").ConnectorTypeProfile[]} */
+  connectorTypes: [],
+  /** @type {import("./types.js").ConnectorInstanceSummary[]} */
+  connectors: [],
+  /** @type {string} */
+  selectedConnectorId: "",
+  /** @type {import("./types.js").ConnectorCapabilitiesResponse | null} */
+  selectedCapabilities: null,
+  /** @type {any[]} */
+  pipelines: [],
+  /** @type {string} */
+  selectedPipelineId: "chat.general",
+  /** @type {string} */
+  selectedTargetKey: "auto",
+  /** @type {import("./types.js").ModelCatalogueSnapshot | null} */
+  catalogue: null,
+  /** @type {string} */
+  catalogueSummary: "",
+  /** @type {string} */
+  modelsFilter: "",
+  /** @type {StudioEntry[]} */
+  studioTranscript: [],
+  /** @type {import("./types.js").ChatMessage[]} */
+  chatHistory: [],
+  /** @type {boolean} */
+  studioBusy: false,
+  /** @type {any} */
+  hardware: null,
+  /** @type {any} */
+  runtime: null,
+  /** @type {any[]} */
+  jobs: [],
+};
+
+/** @param {string} id @returns {HTMLElement} */
+function byId(id) {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`Missing required element #${id}`);
+  return node;
+}
+
+/** @type {number | undefined} */
+let toastTimer;
+
+/**
+ * @param {string} message
+ * @param {"ok"|"err"|"info"} [kind]
+ */
+function showToast(message, kind = "info") {
+  const bar = byId("toast-bar");
+  bar.textContent = message;
+  bar.className = `toast-bar ${kind === "info" ? "" : kind}`;
+  if (toastTimer) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    bar.classList.add("hidden");
+  }, 5000);
+}
+
+/**
+ * @param {"studio"|"connectors"|"models"|"router"|"system"} nextView
+ */
+function setView(nextView) {
+  state.view = nextView;
+  document.querySelectorAll(".nav-btn").forEach((btn) => {
+    const v = btn.getAttribute("data-view");
+    btn.classList.toggle("active", v === nextView);
+  });
+  document.querySelectorAll(".view").forEach((section) => {
+    section.classList.toggle("active", section.id === `view-${nextView}`);
+  });
+  if (nextView === "system" && !state.hardware) {
+    void loadSystemData();
+  }
+}
+
+async function loadCoreHealth() {
+  const pillEl = byId("core-status-pill");
+  const verEl = byId("core-api-version");
+  const metaEl = byId("core-status-meta");
+  try {
+    const res = await api.health();
+    pillEl.textContent = "online";
+    pillEl.className = "pill pill-ok";
+    verEl.textContent = `API v${res.api_version}`;
+    metaEl.textContent = `${res.service} · checked ${formatTime(res.time)}`;
+  } catch (err) {
+    pillEl.textContent = "offline";
+    pillEl.className = "pill pill-err";
+    metaEl.textContent = err instanceof Error ? err.message : "Core unreachable";
+  }
+}
+
+async function loadAvailability() {
+  const [typesRes, connectorsRes] = await Promise.all([
+    api.connectorTypes(),
+    api.connectors(),
+  ]);
+  state.connectorTypes = typesRes.connector_types || [];
+  state.connectors = connectorsRes.connectors || [];
+  byId("nav-connectors-count").textContent = String(state.connectors.length);
+
+  if (
+    !state.selectedConnectorId ||
+    !state.connectors.some((c) => c.id === state.selectedConnectorId)
+  ) {
+    state.selectedConnectorId = state.connectors[0]?.id || "";
+  }
+
+  renderAvailabilityView();
+
+  if (state.selectedConnectorId) {
+    await loadCapabilities(state.selectedConnectorId);
+  } else {
+    state.selectedCapabilities = null;
+    renderCapabilitiesPanel();
+  }
+}
+
+/** @param {string} connectorId */
+async function loadCapabilities(connectorId) {
+  try {
+    state.selectedCapabilities = await api.connectorCapabilities(connectorId);
+  } catch (err) {
+    state.selectedCapabilities = null;
+    showToast(err instanceof Error ? err.message : "Failed to load capabilities", "err");
+  }
+  renderCapabilitiesPanel();
+}
+
+async function loadCatalogueAndPipelines() {
+  try {
+    const [catRes, pipeRes] = await Promise.all([
+      api.modelCatalogue(),
+      api.pipelines(),
+    ]);
+    state.catalogue = catRes.catalogue;
+    state.catalogueSummary = catRes.summary || "";
+    const count = catRes.catalogue?.entries?.length || 0;
+    byId("nav-models-count").textContent = String(count);
+
+    state.pipelines = pipeRes.pipelines || [];
+    if (
+      state.pipelines.length > 0 &&
+      !state.pipelines.some((p) => p.pipeline?.id === state.selectedPipelineId)
+    ) {
+      const firstAvail = state.pipelines.find((p) => p.available);
+      state.selectedPipelineId = firstAvail?.pipeline?.id || state.pipelines[0].pipeline.id;
+    }
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "Failed to load catalogue/pipelines", "err");
+  }
+  renderModelsView();
+  renderStudioPipelines();
+}
+
+async function loadSystemData() {
+  try {
+    const [hw, rt, jobs] = await Promise.all([
+      api.hardware(),
+      api.runtime(),
+      api.jobs(),
+    ]);
+    state.hardware = hw.hardware;
+    state.runtime = rt.runtime;
+    state.jobs = jobs.jobs || [];
+    renderSystemView();
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "Failed to load activity data", "err");
+  }
+}
+
+async function refreshAll() {
+  await loadCoreHealth();
+  await Promise.all([loadAvailability(), loadCatalogueAndPipelines()]);
+  if (state.view === "system") {
+    await loadSystemData();
+  }
+}
+
+/* ==================== STUDIO & PIPELINES VIEW ==================== */
+
+/** @returns {any | null} */
+function currentPipelineEval() {
+  return state.pipelines.find((p) => p.pipeline?.id === state.selectedPipelineId) || null;
+}
+
+function renderStudioPipelines() {
+  const strip = byId("studio-pipeline-strip");
+  const select = /** @type {HTMLSelectElement} */ (byId("studio-pipeline-select"));
+
+  replaceChildren(strip);
+  replaceChildren(select);
+
+  for (const evalItem of state.pipelines) {
+    const p = evalItem.pipeline;
+    const active = p.id === state.selectedPipelineId;
+    const statusText = evalItem.available
+      ? evalItem.recommended
+        ? `${evalItem.recommended.backend_id} · ${evalItem.recommended.model}`
+        : "ready"
+      : "unavailable";
+
+    strip.appendChild(
+      el(
+        "button",
+        {
+          type: "button",
+          className: `pipeline-chip${active ? " active" : ""}${evalItem.available ? "" : " unavailable"}`,
+          onClick: () => {
+            state.selectedPipelineId = p.id;
+            state.selectedTargetKey = "auto";
+            renderStudioPipelines();
+          },
+        },
+        el(
+          "div",
+          { className: "status-row" },
+          el("span", { className: "pipeline-chip-title" }, p.name),
+          pill(evalItem.available ? "ready" : "off", evalItem.available ? "ok" : "unknown")
+        ),
+        el("div", { className: "pipeline-chip-sub" }, statusText)
+      )
+    );
+
+    select.appendChild(
+      el("option", { value: p.id }, `${p.name} (${evalItem.available ? "available" : "unavailable"})`)
+    );
+  }
+
+  select.value = state.selectedPipelineId;
+  renderStudioPipelineDetails();
+}
+
+function renderStudioPipelineDetails() {
+  const evalItem = currentPipelineEval();
+  const descEl = byId("studio-pipeline-desc");
+  const targetSelect = /** @type {HTMLSelectElement} */ (byId("studio-target"));
+  const targetHint = byId("studio-target-hint");
+  const systemField = byId("studio-system-field");
+  const metaEl = byId("studio-pipeline-meta");
+  const unsuitableWrap = byId("studio-unsuitable-wrap");
+  const sendBtn = /** @type {HTMLButtonElement} */ (byId("studio-send-btn"));
+  const runMeta = byId("studio-run-meta");
+
+  if (!evalItem) {
+    descEl.textContent = "Loading pipelines from Core...";
+    replaceChildren(targetSelect, el("option", { value: "auto" }, "Auto"));
+    return;
+  }
+
+  const p = evalItem.pipeline;
+  descEl.textContent = p.description || "";
+  systemField.classList.toggle("hidden", p.required_operation !== "inference.chat");
+
+  const suitable = (evalItem.candidates || []).filter((/** @type {any} */ c) => c.suitable);
+  const unsuitable = (evalItem.candidates || []).filter((/** @type {any} */ c) => !c.suitable);
+
+  replaceChildren(targetSelect);
+  if (evalItem.available && evalItem.recommended) {
+    const rec = evalItem.recommended;
+    targetSelect.disabled = false;
+    targetSelect.appendChild(
+      el("option", { value: "auto" }, `Auto → ${rec.backend_id} · ${rec.model}`)
+    );
+    for (const c of suitable) {
+      const key = `${c.backend_id}::${c.model}`;
+      targetSelect.appendChild(
+        el("option", { value: key }, `${c.backend_id} (${c.provider}) · ${c.model}`)
+      );
+    }
+    const validKey =
+      state.selectedTargetKey === "auto" ||
+      suitable.some((/** @type {any} */ c) => `${c.backend_id}::${c.model}` === state.selectedTargetKey);
+    targetSelect.value = validKey ? state.selectedTargetKey : "auto";
+    state.selectedTargetKey = targetSelect.value;
+
+    targetHint.textContent =
+      state.selectedTargetKey === "auto"
+        ? `Auto-selected: ${rec.reason}`
+        : "Manual override selected.";
+    sendBtn.disabled = state.studioBusy;
+    runMeta.textContent = `Pipeline: ${p.name} (${p.required_operation})`;
+  } else {
+    targetSelect.disabled = true;
+    targetSelect.appendChild(el("option", { value: "auto" }, "Unavailable"));
+    targetHint.textContent = evalItem.unavailable_reason || "Pipeline is currently unavailable.";
+    sendBtn.disabled = true;
+    runMeta.textContent = evalItem.unavailable_reason || "Unavailable";
+  }
+
+  replaceChildren(
+    metaEl,
+    pill(p.required_operation, "purple"),
+    pill(p.modality, "info"),
+    pill(`${suitable.length} suitable`, suitable.length > 0 ? "ok" : "warn")
+  );
+
+  if (unsuitable.length > 0) {
+    unsuitableWrap.classList.remove("hidden");
+    const items = unsuitable.slice(0, 5).map((/** @type {any} */ u) =>
+      el(
+        "div",
+        null,
+        el("strong", null, u.model ? `${u.backend_id} · ${u.model}: ` : `${u.backend_id}: `),
+        u.reason
+      )
+    );
+    replaceChildren(
+      unsuitableWrap,
+      el("div", { className: "small", style: "font-weight:600;color:var(--text);" }, `Excluded / Unsuitable (${unsuitable.length})`),
+      ...items
+    );
+  } else {
+    unsuitableWrap.classList.add("hidden");
+  }
+}
+
+function renderStudioTranscript() {
+  const container = byId("studio-messages");
+  if (state.studioTranscript.length === 0) {
+    replaceChildren(
+      container,
+      el(
+        "div",
+        { className: "empty-state" },
+        el("strong", null, "Ready to run a local pipeline."),
+        el(
+          "p",
+          null,
+          "Select a pipeline above and send a prompt below. Configure backends, local discovery, and model installs in Romy-Manager."
+        )
+      )
+    );
+    return;
+  }
+
+  const nodes = state.studioTranscript.map((item) => {
+    const roleLabel =
+      item.role === "user" ? "You" : item.role === "assistant" ? "Romy" : "Error";
+    return el(
+      "div",
+      { className: `msg msg-${item.role}` },
+      el(
+        "div",
+        { className: "msg-meta" },
+        el("strong", null, roleLabel),
+        el("span", null, item.meta || "")
+      ),
+      el("div", null, item.content)
+    );
+  });
+  replaceChildren(container, ...nodes);
+  container.scrollTop = container.scrollHeight;
+}
+
+/** @param {SubmitEvent} event */
+async function handleStudioSubmit(event) {
+  event.preventDefault();
+  if (state.studioBusy) return;
+
+  const evalItem = currentPipelineEval();
+  if (!evalItem || !evalItem.available) {
+    showToast(evalItem?.unavailable_reason || "Selected pipeline is unavailable.", "err");
+    return;
+  }
+
+  const inputEl = /** @type {HTMLTextAreaElement} */ (byId("studio-input"));
+  const prompt = inputEl.value.trim();
+  if (!prompt) return;
+
+  const tempRaw = /** @type {HTMLInputElement} */ (byId("studio-temp")).value.trim();
+  const topPRaw = /** @type {HTMLInputElement} */ (byId("studio-top-p")).value.trim();
+  const maxTokensRaw = /** @type {HTMLInputElement} */ (byId("studio-max-tokens")).value.trim();
+  const systemOverride = /** @type {HTMLTextAreaElement} */ (byId("studio-system")).value.trim();
+
+  /** @type {Record<string, any>} */
+  const payload = {
+    pipeline_id: state.selectedPipelineId,
+    prompt,
+  };
+  if (evalItem.pipeline.required_operation === "inference.chat") {
+    payload.messages = state.chatHistory;
+    if (systemOverride) payload.system = systemOverride;
+  }
+  if (state.selectedTargetKey !== "auto") {
+    const [backendId, ...modelParts] = state.selectedTargetKey.split("::");
+    payload.backend_id = backendId;
+    payload.model = modelParts.join("::");
+  }
+  if (tempRaw !== "") payload.temperature = Number(tempRaw);
+  if (topPRaw !== "") payload.top_p = Number(topPRaw);
+  if (maxTokensRaw !== "") payload.max_tokens = Number.parseInt(maxTokensRaw, 10);
+
+  state.studioBusy = true;
+  const sendBtn = /** @type {HTMLButtonElement} */ (byId("studio-send-btn"));
+  const runMeta = byId("studio-run-meta");
+  sendBtn.disabled = true;
+  sendBtn.textContent = "Running...";
+  runMeta.textContent = `Running ${evalItem.pipeline.name}...`;
+
+  state.studioTranscript.push({
+    role: "user",
+    content: prompt,
+    meta: `${evalItem.pipeline.name} · ${state.selectedTargetKey === "auto" ? "auto target" : state.selectedTargetKey.replace("::", " / ")}`,
+  });
+  inputEl.value = "";
+  renderStudioTranscript();
+
+  const started = performance.now();
+  try {
+    const res = await api.executePipeline(payload);
+    const out = res.result;
+    const elapsedSec = ((performance.now() - started) / 1000).toFixed(2);
+    const usage = out.usage
+      ? ` · tokens ${out.usage.prompt_tokens || 0}+${out.usage.completion_tokens || 0}=${out.usage.total_tokens || 0}`
+      : "";
+    const meta = `${out.selection_mode}: ${out.backend_id} · ${out.model} · ${elapsedSec}s${usage}`;
+
+    if (evalItem.pipeline.required_operation === "inference.chat") {
+      state.chatHistory.push({ role: "user", content: prompt });
+      state.chatHistory.push({ role: "assistant", content: out.output });
+    }
+    state.studioTranscript.push({
+      role: "assistant",
+      content: out.output,
+      meta,
+    });
+    runMeta.textContent = `Ran on ${out.backend_id} (${out.model}) in ${elapsedSec}s`;
+    void loadAvailability();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    state.studioTranscript.push({ role: "error", content: message, meta: "Core pipeline error" });
+    runMeta.textContent = "Pipeline execution failed";
+  } finally {
+    state.studioBusy = false;
+    sendBtn.disabled = false;
+    sendBtn.textContent = "Run Pipeline";
+    renderStudioTranscript();
+  }
+}
+
+/* ==================== AVAILABILITY VIEW (READ-ONLY) ==================== */
+
+function renderAvailabilityView() {
+  const list = byId("connectors-list");
+  if (state.connectors.length === 0) {
+    replaceChildren(
+      list,
+      el(
+        "div",
+        { className: "card empty-state" },
+        el("strong", null, "No connectors configured in Core."),
+        el("p", null, "Open Romy-Manager → Backends to scan local services and connect your Ollama or llama.cpp endpoints.")
+      )
+    );
+  } else {
+    const cards = state.connectors.map((c) => {
+      const selected = c.id === state.selectedConnectorId;
+      const pills = [
+        pill(c.type_id, "purple"),
+        pill(c.ownership === "managed" ? "managed (L1/L2)" : "external (L3)", "info"),
+        pill(c.enabled ? "enabled" : "disabled", c.enabled ? "ok" : "unknown"),
+        pill(c.connectivity || "unknown", connectivityVariant(c.connectivity)),
+      ];
+      if (c.readiness) pills.push(pill(c.readiness, readinessVariant(c.readiness)));
+      if (c.version) pills.push(pill(`v${c.version}`, "unknown"));
+
+      return el(
+        "div",
+        {
+          className: `connector-card${selected ? " selected" : ""}`,
+          onClick: async () => {
+            state.selectedConnectorId = c.id;
+            renderAvailabilityView();
+            await loadCapabilities(c.id);
+          },
+        },
+        el(
+          "div",
+          { className: "connector-card-head" },
+          el(
+            "div",
+            null,
+            el("div", { className: "connector-card-title" }, c.name || c.id),
+            el("div", { className: "muted small" }, c.id)
+          ),
+          c.checked_at ? el("span", { className: "muted small" }, formatTime(c.checked_at)) : null
+        ),
+        el("div", { className: "connector-pills" }, ...pills)
+      );
+    });
+    replaceChildren(list, ...cards);
+  }
+
+  renderConnectorTypeProfiles();
+}
+
+function renderCapabilitiesPanel() {
+  const title = byId("caps-panel-title");
+  const sub = byId("caps-panel-sub");
+  const body = byId("caps-panel-body");
+
+  if (!state.selectedConnectorId || !state.selectedCapabilities) {
+    title.textContent = "Capability Matrix";
+    sub.textContent = "Select a connector above to inspect declared vs. observed capabilities.";
+    replaceChildren(body, el("div", { className: "empty-state" }, "No connector selected."));
+    return;
+  }
+
+  title.textContent = `Capabilities: ${state.selectedConnectorId}`;
+  sub.textContent =
+    state.selectedCapabilities.detail ||
+    "Declared profile support kept separate from runtime observed state.";
+
+  const rows = (state.selectedCapabilities.capabilities || []).map((cap) =>
+    el(
+      "tr",
+      null,
+      el("td", null, el("code", null, cap.operation_id)),
+      el("td", null, pill(cap.declared, declaredVariant(cap.declared))),
+      el("td", null, pill(cap.observed, observedVariant(cap.observed))),
+      el("td", { className: "small muted" }, cap.evidence || "—"),
+      el("td", { className: "small muted" }, cap.detail || (cap.checked_at ? formatTime(cap.checked_at) : "—"))
+    )
+  );
+
+  replaceChildren(
+    body,
+    el(
+      "table",
+      null,
+      el(
+        "thead",
+        null,
+        el(
+          "tr",
+          null,
+          el("th", null, "Operation"),
+          el("th", null, "Declared"),
+          el("th", null, "Observed"),
+          el("th", null, "Evidence"),
+          el("th", null, "Detail")
+        )
+      ),
+      el("tbody", null, ...rows)
+    )
+  );
+}
+
+function renderConnectorTypeProfiles() {
+  const body = byId("connector-types-body");
+  if (state.connectorTypes.length === 0) {
+    replaceChildren(body, el("div", { className: "empty-state" }, "No connector type profiles found."));
+    return;
+  }
+  const items = state.connectorTypes.map((t) => {
+    const ops = (t.operations || []).map((o) =>
+      pill(`${o.id}: ${o.support}`, declaredVariant(o.support))
+    );
+    return el(
+      "div",
+      { className: "profile-item" },
+      el(
+        "div",
+        { className: "status-row" },
+        el("strong", null, `${t.name} (${t.id})`),
+        pill(t.category || "other", "purple")
+      ),
+      el("p", { className: "muted small", style: "margin: 4px 0 8px 0;" }, t.description || ""),
+      el("div", { className: "connector-pills" }, ...ops)
+    );
+  });
+  replaceChildren(body, ...items);
+}
+
+/* ==================== MODELS VIEW ==================== */
+
+function renderModelsView() {
+  const summaryEl = byId("models-summary");
+  const errEl = byId("models-errors");
+  const wrap = byId("models-table-wrap");
+
+  summaryEl.textContent = state.catalogueSummary || "Unified Model Catalogue";
+
+  const errors = state.catalogue?.errors || [];
+  if (errors.length > 0) {
+    errEl.classList.remove("hidden");
+    errEl.textContent =
+      "Inventory warnings: " +
+      errors.map((e) => `${e.backend_id} (${e.provider}): ${e.error}`).join(" · ");
+  } else {
+    errEl.classList.add("hidden");
+    errEl.textContent = "";
+  }
+
+  const filter = state.modelsFilter.trim().toLowerCase();
+  /** @type {HTMLElement[]} */
+  const rows = [];
+
+  for (const entry of state.catalogue?.entries || []) {
+    for (const artifact of entry.artifacts || []) {
+      const installs = artifact.installations || [];
+      const searchable = [
+        entry.name,
+        entry.family || "",
+        artifact.format || "",
+        artifact.parameter_size || "",
+        artifact.quantization || "",
+        ...installs.map((i) => `${i.provider} ${i.backend_id} ${i.model_id}`),
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (filter && !searchable.includes(filter)) continue;
+
+      const installNodes = installs.map((inst) =>
+        el(
+          "div",
+          { style: "display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap;" },
+          pill(inst.provider, "purple"),
+          el("code", null, `${inst.backend_id} → ${inst.model_id}`),
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-primary btn-sm",
+              onClick: () => openInStudio(inst.backend_id, inst.model_id),
+            },
+            "Use in Studio"
+          )
+        )
+      );
+
+      rows.push(
+        el(
+          "tr",
+          null,
+          el(
+            "td",
+            null,
+            el("strong", null, entry.name),
+            entry.family ? el("div", { className: "muted small" }, entry.family) : null
+          ),
+          el("td", null, artifact.format || "—"),
+          el(
+            "td",
+            { className: "small" },
+            [artifact.parameter_size, artifact.quantization].filter(Boolean).join(" · ") || "—"
+          ),
+          el("td", { className: "small" }, formatBytes(artifact.size_bytes)),
+          el("td", null, ...installNodes)
+        )
+      );
+    }
+  }
+
+  if (rows.length === 0) {
+    replaceChildren(
+      wrap,
+      el(
+        "div",
+        { className: "empty-state" },
+        filter
+          ? "No models match your filter."
+          : "No models available yet. Configure connectors and install models in Romy-Manager, then refresh."
+      )
+    );
+    return;
+  }
+
+  replaceChildren(
+    wrap,
+    el(
+      "table",
+      null,
+      el(
+        "thead",
+        null,
+        el(
+          "tr",
+          null,
+          el("th", null, "Model"),
+          el("th", null, "Format"),
+          el("th", null, "Params / Quant"),
+          el("th", null, "Size"),
+          el("th", null, "Connector Installations")
+        )
+      ),
+      el("tbody", null, ...rows)
+    )
+  );
+}
+
+/**
+ * @param {string} backendId
+ * @param {string} modelId
+ */
+function openInStudio(backendId, modelId) {
+  setView("studio");
+  const lower = modelId.toLowerCase();
+  if (lower.includes("coder") || lower.includes("codellama") || lower.includes("starcoder")) {
+    state.selectedPipelineId = "code.assist";
+  } else {
+    state.selectedPipelineId = "chat.general";
+  }
+  state.selectedTargetKey = `${backendId}::${modelId}`;
+  renderStudioPipelines();
+  byId("studio-input").focus();
+}
+
+/* ==================== ROUTER VIEW ==================== */
+
+/** @param {SubmitEvent} event */
+async function handleRouterSubmit(event) {
+  event.preventDefault();
+  const taskEl = /** @type {HTMLTextAreaElement} */ (byId("router-task"));
+  const btn = /** @type {HTMLButtonElement} */ (byId("router-submit-btn"));
+  const resultEl = byId("router-result");
+  const task = taskEl.value.trim();
+  if (!task) return;
+
+  btn.disabled = true;
+  btn.textContent = "Planning...";
+  try {
+    const res = await api.planRoute(task);
+    const plan = res.plan;
+    resultEl.classList.remove("hidden");
+
+    const stepsList = (plan.steps || []).map((s, idx) =>
+      el(
+        "div",
+        { className: "profile-item" },
+        el("strong", null, `${idx + 1}. ${s.capability_id}`),
+        el("div", { className: "muted small" }, `Backend: ${s.backend_id} · Model: ${s.model}`)
+      )
+    );
+
+    replaceChildren(
+      resultEl,
+      el(
+        "div",
+        { className: "card-header" },
+        el("h3", null, plan.summary || "Proposed Pipeline"),
+        el(
+          "div",
+          { className: "connector-pills" },
+          pill(plan.feasible ? "feasible" : "not feasible", plan.feasible ? "ok" : "warn"),
+          pill("execution_started: false", "info"),
+          pill(`confidence ${(plan.confidence * 100).toFixed(0)}%`, "unknown")
+        )
+      ),
+      el(
+        "div",
+        { className: "kv-list", style: "margin-bottom:12px;" },
+        el("div", { className: "kv-key" }, "Dispatcher"),
+        el("div", null, `${plan.dispatcher_backend_id} / ${plan.dispatcher_model}`),
+        el("div", { className: "kv-key" }, "Intent"),
+        el("div", null, plan.intent || "—"),
+        el("div", { className: "kv-key" }, "Clarification"),
+        el("div", null, plan.clarification || "—")
+      ),
+      stepsList.length > 0
+        ? el("div", null, el("h4", { style: "margin:0 0 8px 0;" }, "Validated Steps"), ...stepsList)
+        : el("p", { className: "muted" }, "No executable steps proposed."),
+      plan.missing_integrations && plan.missing_integrations.length > 0
+        ? el(
+            "div",
+            { className: "banner-warn", style: "margin-top:12px;" },
+            "Missing integrations: " + plan.missing_integrations.join(", ")
+          )
+        : null,
+      plan.validation_errors && plan.validation_errors.length > 0
+        ? el(
+            "div",
+            { className: "banner-warn", style: "margin-top:8px;" },
+            "Validation notes: " + plan.validation_errors.join(" · ")
+          )
+        : null
+    );
+  } catch (err) {
+    resultEl.classList.remove("hidden");
+    replaceChildren(
+      resultEl,
+      el("div", { className: "msg msg-error" }, err instanceof Error ? err.message : String(err))
+    );
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Propose Pipeline";
+  }
+}
+
+/* ==================== ACTIVITY VIEW (READ-ONLY) ==================== */
+
+function renderSystemView() {
+  const hw = state.hardware;
+  const hwHost = byId("hardware-host");
+  const hwBody = byId("hardware-body");
+
+  if (!hw) {
+    replaceChildren(hwBody, el("div", { className: "empty-state" }, "Loading hardware inventory..."));
+  } else {
+    hwHost.textContent = `${hw.hostname || "localhost"} · ${hw.os || ""}/${hw.arch || ""}`;
+    const gpus = (hw.gpus || []).map((/** @type {any} */ g) =>
+      el(
+        "div",
+        { className: "profile-item" },
+        el("strong", null, g.name || g.vendor || "GPU"),
+        el(
+          "div",
+          { className: "muted small" },
+          [g.vendor, g.driver, g.render_node, g.vram_bytes ? formatBytes(g.vram_bytes) : ""]
+            .filter(Boolean)
+            .join(" · ")
+        )
+      )
+    );
+    replaceChildren(
+      hwBody,
+      el(
+        "div",
+        { className: "kv-list", style: "margin-bottom:10px;" },
+        el("div", { className: "kv-key" }, "CPU"),
+        el("div", null, `${hw.cpu?.model || "Unknown"} (${hw.cpu?.logical_cores || 0} cores)`),
+        el("div", { className: "kv-key" }, "Memory"),
+        el("div", null, formatBytes(hw.memory_total_bytes))
+      ),
+      gpus.length > 0 ? el("div", null, ...gpus) : el("p", { className: "muted small" }, "No GPUs reported.")
+    );
+  }
+
+  const rt = state.runtime;
+  const rtBadge = byId("runtime-mode-badge");
+  const rtBody = byId("runtime-body");
+  if (!rt) {
+    replaceChildren(rtBody, el("div", { className: "empty-state" }, "Loading runtime state..."));
+  } else {
+    rtBadge.textContent = `mode: ${rt.settings?.mode || "unknown"}`;
+    const providers = rt.providers || [];
+    if (providers.length === 0) {
+      replaceChildren(rtBody, el("div", { className: "empty-state" }, "No Core-managed runtimes registered."));
+    } else {
+      const items = providers.map((/** @type {any} */ p) =>
+        el(
+          "div",
+          { className: "profile-item" },
+          el(
+            "div",
+            { className: "status-row" },
+            el("strong", null, p.backend_id),
+            pill(p.state || p.management || "unknown", p.state === "running" ? "ok" : "unknown")
+          ),
+          el("div", { className: "muted small" }, `${p.management} · ${p.executable || "external"}`)
+        )
+      );
+      replaceChildren(rtBody, ...items);
+    }
+  }
+
+  const jobsBody = byId("jobs-body");
+  if (!state.jobs || state.jobs.length === 0) {
+    replaceChildren(jobsBody, el("div", { className: "empty-state" }, "No jobs recorded yet."));
+    return;
+  }
+  const jobRows = state.jobs.map((j) =>
+    el(
+      "tr",
+      null,
+      el("td", null, el("code", null, String(j.id || "").slice(0, 12))),
+      el("td", null, j.type || "—"),
+      el("td", null, pill(j.status || "unknown", j.status === "succeeded" ? "ok" : j.status === "failed" ? "err" : "info")),
+      el("td", { className: "small muted" }, j.message || "—"),
+      el("td", { className: "muted small" }, formatTime(j.updated_at || j.created_at))
+    )
+  );
+
+  replaceChildren(
+    jobsBody,
+    el(
+      "table",
+      null,
+      el(
+        "thead",
+        null,
+        el(
+          "tr",
+          null,
+          el("th", null, "Job"),
+          el("th", null, "Type"),
+          el("th", null, "Status"),
+          el("th", null, "Message"),
+          el("th", null, "Updated")
+        )
+      ),
+      el("tbody", null, ...jobRows)
+    )
+  );
+}
+
+/* ==================== WIRING & BOOTSTRAP ==================== */
+
+function bindEvents() {
+  document.querySelectorAll(".nav-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.getAttribute("data-view");
+      if (target === "studio" || target === "connectors" || target === "models" || target === "router" || target === "system") {
+        setView(target);
+      }
+    });
+  });
+
+  byId("refresh-all-btn").addEventListener("click", () => {
+    void refreshAll().then(() => showToast("Refreshed Core state.", "ok"));
+  });
+
+  byId("refresh-availability-btn").addEventListener("click", () => {
+    void loadAvailability().then(() => showToast("Connector availability refreshed.", "ok"));
+  });
+
+  byId("studio-pipeline-select").addEventListener("change", (e) => {
+    state.selectedPipelineId = /** @type {HTMLSelectElement} */ (e.target).value;
+    state.selectedTargetKey = "auto";
+    renderStudioPipelines();
+  });
+
+  byId("studio-target").addEventListener("change", (e) => {
+    state.selectedTargetKey = /** @type {HTMLSelectElement} */ (e.target).value;
+    renderStudioPipelineDetails();
+  });
+
+  byId("studio-clear-btn").addEventListener("click", () => {
+    state.studioTranscript = [];
+    state.chatHistory = [];
+    renderStudioTranscript();
+  });
+
+  byId("studio-form").addEventListener("submit", (e) => {
+    void handleStudioSubmit(/** @type {SubmitEvent} */ (e));
+  });
+
+  byId("studio-input").addEventListener("keydown", (e) => {
+    const ke = /** @type {KeyboardEvent} */ (e);
+    if ((ke.ctrlKey || ke.metaKey) && ke.key === "Enter") {
+      ke.preventDefault();
+      /** @type {HTMLFormElement} */ (byId("studio-form")).requestSubmit();
+    }
+  });
+
+  byId("models-filter").addEventListener("input", (e) => {
+    state.modelsFilter = /** @type {HTMLInputElement} */ (e.target).value;
+    renderModelsView();
+  });
+
+  byId("refresh-models-btn").addEventListener("click", () => {
+    void loadCatalogueAndPipelines().then(() => showToast("Models and pipelines refreshed.", "ok"));
+  });
+
+  byId("router-form").addEventListener("submit", (e) => {
+    void handleRouterSubmit(/** @type {SubmitEvent} */ (e));
+  });
+
+  byId("refresh-system-btn").addEventListener("click", () => {
+    void loadSystemData().then(() => showToast("Activity refreshed.", "ok"));
+  });
+}
+
+bindEvents();
+renderStudioTranscript();
+void refreshAll();

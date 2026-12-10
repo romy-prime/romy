@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"romy/internal/config"
@@ -97,6 +98,46 @@ func (s *Service) ConnectorObservation(backendID string) (connectors.InstanceObs
 		return connectors.InstanceObservation{}, false
 	}
 	return s.ConnectorObservations.Get(backendID)
+}
+
+// DiscoverLocalConnectors performs a read-only loopback scan for running local
+// AI services and annotates each result with whether it is already registered
+// in Core. Discovery never modifies configuration or claims lifecycle ownership.
+func (s *Service) DiscoverLocalConnectors(ctx context.Context, opts connectors.DiscoverOptions) []connectors.DiscoveredEndpoint {
+	if s != nil && opts.HasAdapter == nil && s.ConnectorExecution != nil {
+		opts.HasAdapter = s.ConnectorExecution.HasAdapter
+	}
+	found := connectors.DiscoverLocal(ctx, opts)
+	if s == nil {
+		return found
+	}
+
+	backends := s.Backends()
+	for i := range found {
+		discoveredURL := normalizeCompareURL(found[i].BaseURL)
+		for _, b := range backends {
+			if normalizeCompareURL(b.BaseURL) == discoveredURL {
+				found[i].AlreadyRegistered = true
+				found[i].RegisteredID = b.ID
+				if s.IsManagedBackend(b.ID) {
+					found[i].Ownership = "managed"
+					found[i].ProtectionLevel = "level-1"
+				} else {
+					found[i].Ownership = "external"
+					found[i].ProtectionLevel = "level-3"
+				}
+				break
+			}
+		}
+	}
+	return found
+}
+
+func normalizeCompareURL(raw string) string {
+	s := strings.TrimRight(strings.TrimSpace(strings.ToLower(raw)), "/")
+	s = strings.Replace(s, "://localhost:", "://127.0.0.1:", 1)
+	s = strings.Replace(s, "://[::1]:", "://127.0.0.1:", 1)
+	return s
 }
 
 func (s *Service) recordVerifiedCapability(backend config.Backend, operationID string) {

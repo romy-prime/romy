@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Romy-Face — Local AI Studio</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"></div>
+        <div>
+          <div class="brand-title">Romy-Face</div>
+          <div class="brand-sub">Core API Studio</div>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="Primary">
+        <button class="nav-btn active" data-view="studio" type="button">
+          <span class="nav-dot"></span> Studio
+        </button>
+        <button class="nav-btn" data-view="models" type="button">
+          <span class="nav-dot"></span> Available Models
+          <span class="nav-count" id="nav-models-count">0</span>
+        </button>
+        <button class="nav-btn" data-view="connectors" type="button">
+          <span class="nav-dot"></span> Availability
+          <span class="nav-count" id="nav-connectors-count">0</span>
+        </button>
+        <button class="nav-btn" data-view="router" type="button">
+          <span class="nav-dot"></span> Task Router
+        </button>
+        <button class="nav-btn" data-view="system" type="button">
+          <span class="nav-dot"></span> Activity
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="core-status" id="core-status-card">
+          <div class="status-row">
+            <span class="pill pill-unknown" id="core-status-pill">connecting</span>
+            <span class="muted small" id="core-api-version">API v1</span>
+          </div>
+          <div class="muted small" id="core-status-meta">Checking Romy Core...</div>
+        </div>
+        <button class="btn btn-secondary btn-full" id="refresh-all-btn" type="button">
+          Refresh Core State
+        </button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div id="toast-bar" class="toast-bar hidden" role="status" aria-live="polite"></div>
+
+      <!-- STUDIO VIEW -->
+      <section class="view active" id="view-studio">
+        <header class="view-header">
+          <div>
+            <h1>Studio</h1>
+            <p class="muted">Select a pipeline and let Romy choose the best available local model—or pick one directly. Configure backends and runtimes in <strong>Romy-Manager</strong>.</p>
+          </div>
+          <div class="header-actions">
+            <button type="button" class="btn btn-secondary" id="studio-clear-btn">Clear</button>
+          </div>
+        </header>
+
+        <div class="pipeline-strip" id="studio-pipeline-strip"></div>
+
+        <div class="studio-layout">
+          <div class="studio-config card">
+            <div class="field">
+              <label for="studio-pipeline-select">Active Pipeline</label>
+              <select id="studio-pipeline-select"></select>
+              <div class="muted small" id="studio-pipeline-desc"></div>
+            </div>
+            <div class="field">
+              <label for="studio-target">Connector &amp; Model Target</label>
+              <select id="studio-target"></select>
+              <div class="muted small" id="studio-target-hint">Auto selects the highest-ranked suitable connector and model.</div>
+            </div>
+            <div class="field" id="studio-system-field">
+              <label for="studio-system">System Prompt <span class="muted">(optional override)</span></label>
+              <textarea id="studio-system" rows="2" placeholder="Leave blank to use pipeline default."></textarea>
+            </div>
+            <div class="param-grid">
+              <div class="field">
+                <label for="studio-temp">Temperature</label>
+                <input id="studio-temp" type="number" min="0" max="2" step="0.1" placeholder="default" />
+              </div>
+              <div class="field">
+                <label for="studio-top-p">Top P</label>
+                <input id="studio-top-p" type="number" min="0" max="1" step="0.05" placeholder="default" />
+              </div>
+              <div class="field">
+                <label for="studio-max-tokens">Max Tokens</label>
+                <input id="studio-max-tokens" type="number" min="1" step="16" placeholder="default" />
+              </div>
+            </div>
+            <div class="connector-quick-meta" id="studio-pipeline-meta"></div>
+            <div id="studio-unsuitable-wrap" class="unsuitable-box hidden"></div>
+          </div>
+
+          <div class="studio-workspace card">
+            <div class="messages" id="studio-messages">
+              <div class="empty-state">
+                <strong>Ready to run a local pipeline.</strong>
+                <p>Select a pipeline above and send a prompt below. If no connectors are registered yet, click <em>Scan Local Services</em> to connect running Ollama or llama.cpp endpoints in one click.</p>
+              </div>
+            </div>
+            <form class="composer" id="studio-form">
+              <textarea id="studio-input" rows="3" placeholder="Enter your prompt or message... (Ctrl+Enter to run)" required></textarea>
+              <div class="composer-bar">
+                <span class="muted small" id="studio-run-meta">Routed via Core pipeline executor</span>
+                <button type="submit" class="btn btn-primary" id="studio-send-btn">Run Pipeline</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- AVAILABILITY VIEW (READ-ONLY) -->
+      <section class="view" id="view-connectors">
+        <header class="view-header">
+          <div>
+            <h1>Connector Availability</h1>
+            <p class="muted">Read-only view of connectors and capabilities exposed by Romy Core. To discover, register, configure, or health-check backends, use <strong>Romy-Manager</strong>.</p>
+          </div>
+          <div class="header-actions">
+            <button type="button" class="btn btn-secondary" id="refresh-availability-btn">Refresh</button>
+          </div>
+        </header>
+
+        <div class="connectors-grid" id="connectors-list"></div>
+
+        <div class="split-grid">
+          <div class="card">
+            <div class="card-header">
+              <h3 id="caps-panel-title">Capability Matrix</h3>
+              <span class="muted small" id="caps-panel-sub">Select a connector to inspect declared vs. observed state</span>
+            </div>
+            <div id="caps-panel-body" class="table-wrap"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Installed Connector Type Profiles</h3>
+              <span class="muted small">Embedded declarative definitions in Core</span>
+            </div>
+            <div id="connector-types-body"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- MODELS VIEW -->
+      <section class="view" id="view-models">
+        <header class="view-header">
+          <div>
+            <h1>Unified Model Catalogue</h1>
+            <p class="muted">Live inventory collected by Core across managed and enabled Level 3 external connectors, deduplicated by exact digest + format.</p>
+          </div>
+          <div class="header-actions">
+            <input id="models-filter" class="search-input" type="search" placeholder="Filter models, providers, backends..." />
+            <button type="button" class="btn btn-secondary" id="refresh-models-btn">Refresh Catalogue</button>
+          </div>
+        </header>
+
+        <div id="models-errors" class="banner-warn hidden"></div>
+        <div class="card">
+          <div class="card-header">
+            <h3 id="models-summary">Models</h3>
+            <span class="muted small">Click "Use in Studio" to load any model + connector directly in Chat</span>
+          </div>
+          <div id="models-table-wrap" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- ROUTER VIEW -->
+      <section class="view" id="view-router">
+        <header class="view-header">
+          <div>
+            <h1>Task Router Preview</h1>
+            <p class="muted">Propose and validate a pipeline via <code>POST /api/v1/router/plan</code>. Proposal-only: never starts execution automatically.</p>
+          </div>
+        </header>
+
+        <form class="card router-form" id="router-form">
+          <div class="field">
+            <label for="router-task">Describe a task</label>
+            <textarea id="router-task" rows="3" placeholder="Example: Proofread this technical design note and keep all architecture terms intact." required></textarea>
+          </div>
+          <div class="form-actions">
+            <span class="muted small">Uses Core's smallest managed local text dispatcher model and validates capabilities &amp; inventory.</span>
+            <button type="submit" class="btn btn-primary" id="router-submit-btn">Propose Pipeline</button>
+          </div>
+        </form>
+
+        <div id="router-result" class="card hidden"></div>
+      </section>
+
+      <!-- SYSTEM VIEW -->
+      <section class="view" id="view-system">
+        <header class="view-header">
+          <div>
+            <h1>System, Hardware &amp; Jobs</h1>
+            <p class="muted">Live Core status, detected Linux compute hardware, managed runtimes, and job history.</p>
+          </div>
+          <div class="header-actions">
+            <button type="button" class="btn btn-secondary" id="refresh-system-btn">Refresh System</button>
+          </div>
+        </header>
+
+        <div class="split-grid">
+          <div class="card">
+            <div class="card-header">
+              <h3>Hardware Inventory</h3>
+              <span class="muted small" id="hardware-host"></span>
+            </div>
+            <div id="hardware-body"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Managed Runtimes</h3>
+              <span class="muted small" id="runtime-mode-badge"></span>
+            </div>
+            <div id="runtime-body"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3>Recent Jobs</h3>
+            <span class="muted small">Persisted Core job history</span>
+          </div>
+          <div id="jobs-body" class="table-wrap"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="/src/app.js"></script>
+</body>
+</html>

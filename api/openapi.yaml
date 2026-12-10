@@ -281,6 +281,88 @@ paths:
                   connectors:
                     type: array
                     items: { $ref: '#/components/schemas/ConnectorInstanceSummary' }
+  /connectors/discover:
+    get:
+      operationId: discoverLocalConnectors
+      summary: Read-only scan for running local AI services on loopback
+      description: >-
+        Advisory, read-only local loopback discovery for running Ollama,
+        llama.cpp and catalogued ComfyUI listeners. Never modifies
+        configuration, starts/stops processes, or claims lifecycle ownership.
+      responses:
+        '200':
+          description: Discovered local services annotated with registration status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, read_only, discovered]
+                properties:
+                  ok: { type: boolean, const: true }
+                  read_only: { type: boolean, const: true }
+                  discovered:
+                    type: array
+                    items: { type: object, additionalProperties: true }
+  /pipelines:
+    get:
+      operationId: listPipelines
+      summary: Evaluate selectable Romy pipelines against live connectors and models
+      description: >-
+        Evaluates each declared pipeline against configured connectors,
+        observed state and live model inventory, returning auto-selection
+        recommendations and explicit reasons when a model or pipeline is
+        unsuitable or unavailable.
+      responses:
+        '200':
+          description: Live pipeline availability and candidate suitability evaluations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, pipelines]
+                properties:
+                  ok: { type: boolean, const: true }
+                  pipelines:
+                    type: array
+                    items: { type: object, additionalProperties: true }
+  /pipelines/execute:
+    post:
+      operationId: executePipeline
+      summary: Execute a selectable pipeline with automatic or explicit connector/model selection
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pipeline_id]
+              properties:
+                pipeline_id: { type: string }
+                backend_id: { type: string }
+                model: { type: string }
+                prompt: { type: string }
+                system: { type: string }
+                messages:
+                  type: array
+                  items: { $ref: '#/components/schemas/ChatMessage' }
+                temperature: { type: number, minimum: 0 }
+                top_p: { type: number, minimum: 0, maximum: 1 }
+                max_tokens: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Normalized pipeline output with selected connector and model metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, result]
+                properties:
+                  ok: { type: boolean, const: true }
+                  result: { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '502': { $ref: '#/components/responses/Error' }
   /connectors/{id}:
     parameters:
       - name: id

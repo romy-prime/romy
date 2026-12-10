@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"romy/internal/app"
 	"romy/internal/config"
 	"romy/internal/connectors"
+	"romy/web"
 )
 
 type Server struct {
@@ -55,11 +57,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/connector-types", s.connectorTypes)
 	s.mux.HandleFunc("GET /api/v1/connector-types/{type_id}", s.connectorType)
 	s.mux.HandleFunc("GET /api/v1/connectors", s.connectors)
+	s.mux.HandleFunc("GET /api/v1/connectors/discover", s.discoverConnectors)
 	s.mux.HandleFunc("GET /api/v1/connectors/{id}", s.connectorInstance)
 	s.mux.HandleFunc("GET /api/v1/connectors/{id}/capabilities", s.connectorCapabilities)
 	s.mux.HandleFunc("POST /api/v1/connectors/{id}/health", s.checkConnectorHealth)
 	s.mux.HandleFunc("POST /api/v1/connectors/{id}/inference/generate", s.generateConnectorText)
 	s.mux.HandleFunc("POST /api/v1/connectors/{id}/inference/chat", s.generateConnectorChat)
+	s.mux.HandleFunc("GET /api/v1/pipelines", s.listPipelines)
+	s.mux.HandleFunc("POST /api/v1/pipelines/execute", s.executePipeline)
 	s.mux.HandleFunc("GET /api/v1/providers", s.providers)
 	s.mux.HandleFunc("GET /api/v1/models/catalog", s.modelCatalogue)
 	s.mux.HandleFunc("POST /api/v1/router/plan", s.planRoute)
@@ -80,6 +85,19 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/jobs/{id}", s.getJob)
 	s.mux.HandleFunc("POST /api/v1/jobs/{id}/cancel", s.cancelJob)
 	s.mux.HandleFunc("GET /api/v1/catalog/ollama/search", s.searchCatalog)
+	s.mux.HandleFunc("GET /", s.serveWebUI(http.FileServerFS(web.FS())))
+}
+
+func (s *Server) serveWebUI(files http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeError(w, http.StatusNotFound, "endpoint not found")
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "no-cache")
+		files.ServeHTTP(w, r)
+	}
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
@@ -430,6 +448,61 @@ func (s *Server) checkConnectorHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "observation": observation})
+}
+
+func (s *Server) discoverConnectors(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	var exclude []int
+	if _, portStr, err := net.SplitHostPort(r.Host); err == nil {
+		if p, err := strconv.Atoi(portStr); err == nil && p > 0 {
+			exclude = append(exclude, p)
+		}
+	}
+	discovered := s.app.DiscoverLocalConnectors(ctx, connectors.DiscoverOptions{
+		ExcludePorts: exclude,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"read_only":  true,
+		"discovered": discovered,
+	})
+}
+
+func (s *Server) listPipelines(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+	defer cancel()
+	pipelines := s.app.EvaluatePipelines(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "pipelines": pipelines})
+}
+
+func (s *Server) executePipeline(w http.ResponseWriter, r *http.Request) {
+	var request app.PipelineExecuteRequest
+	if err := decodeBody(w, r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(request.PipelineID) == "" {
+		writeError(w, http.StatusBadRequest, "pipeline_id is required")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	response, err := s.app.ExecutePipeline(ctx, request)
+	if err != nil {
+		status := http.StatusBadGateway
+		message := strings.ToLower(err.Error())
+		if strings.Contains(message, "not found") {
+			status = http.StatusNotFound
+		} else if strings.Contains(message, "unavailable") || strings.Contains(message, "disabled") || strings.Contains(message, "no suitable") {
+			status = http.StatusConflict
+		} else if strings.Contains(message, "required") || strings.Contains(message, "unsupported role") || strings.Contains(message, "must be") {
+			status = http.StatusBadRequest
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": response})
 }
 
 func (s *Server) providers(w http.ResponseWriter, r *http.Request) {
