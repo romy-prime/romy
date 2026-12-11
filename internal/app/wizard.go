@@ -269,6 +269,71 @@ func (s *Service) ApplySetupWizard(ctx context.Context, req WizardApplyRequest) 
 		Warnings:             append([]string{}, preview.Warnings...),
 	}
 
+	// When unifying models under the chosen top-level root (not keeping an older
+	// model root), point existing Romy-managed Ollama pipes at the new shared
+	// model store and restart any running pipe whose OLLAMA_MODELS changed.
+	if !req.KeepExistingModelRoot && strings.TrimSpace(finalLayout.OllamaModels) != "" {
+		newOllamaStore := filepath.Clean(finalLayout.OllamaModels)
+		var updatedPipeIDs []string
+		if updateErr := s.Config.Update(func(c *config.Config) error {
+			for i := range c.Runtime.Providers {
+				rt := &c.Runtime.Providers[i]
+				if !strings.EqualFold(rt.Management, "managed") {
+					continue
+				}
+				var backend *config.Backend
+				for j := range c.Backends {
+					if c.Backends[j].ID == rt.BackendID {
+						backend = &c.Backends[j]
+						break
+					}
+				}
+				if backend == nil || !strings.EqualFold(backend.Provider, "ollama") {
+					continue
+				}
+				if rt.Environment == nil {
+					rt.Environment = map[string]string{}
+				}
+				prev := filepath.Clean(strings.TrimSpace(rt.Environment["OLLAMA_MODELS"]))
+				if prev != newOllamaStore || filepath.Clean(strings.TrimSpace(backend.StoragePath)) != newOllamaStore {
+					rt.Environment["OLLAMA_MODELS"] = newOllamaStore
+					backend.StoragePath = newOllamaStore
+					backend.StoragePathSource = "coach-wizard-shared-store"
+					updatedPipeIDs = append(updatedPipeIDs, backend.ID)
+				}
+			}
+			return nil
+		}); updateErr != nil {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("Could not update existing managed Ollama pipes to %s: %v", newOllamaStore, updateErr))
+		} else if len(updatedPipeIDs) > 0 {
+			rtSnap := s.RuntimeSnapshot()
+			runningSet := map[string]bool{}
+			for _, st := range rtSnap.Providers {
+				if st.State == "running" {
+					runningSet[st.BackendID] = true
+				}
+			}
+			for _, id := range updatedPipeIDs {
+				if runningSet[id] {
+					_ = s.StopRuntime(ctx, id)
+					if req.AutoStartPipes {
+						if _, startErr := s.StartRuntime(ctx, id); startErr != nil {
+							result.Warnings = append(result.Warnings, fmt.Sprintf("Re-pointed %s to %s, but restart failed: %v", id, newOllamaStore, startErr))
+						} else {
+							result.StartedPipes = append(result.StartedPipes, id)
+						}
+					}
+				} else if req.AutoStartPipes {
+					if _, startErr := s.StartRuntime(ctx, id); startErr != nil {
+						result.Warnings = append(result.Warnings, fmt.Sprintf("Re-pointed %s to %s, but start failed: %v", id, newOllamaStore, startErr))
+					} else {
+						result.StartedPipes = append(result.StartedPipes, id)
+					}
+				}
+			}
+		}
+	}
+
 	// Register any missing detected compute pipes wired to the shared model store.
 	ollamaExec := "ollama"
 	if resolved, lookErr := exec.LookPath("ollama"); lookErr == nil && resolved != "" {

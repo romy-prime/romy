@@ -2,7 +2,6 @@
 Description=Romy Unified AI Application Core
 Wants=network-online.target
 After=local-fs.target network-online.target
-RequiresMountsFor=/srv/models /srv/kb /srv/aistor
 
 [Service]
 Type=simple
@@ -16,7 +15,6 @@ Environment=HOME=/var/lib/romycore
 Environment=ROMY_CONFIG_DIR=/etc/romycore
 Environment=ROMY_STATE_DIR=/var/lib/romycore
 Environment=ROMY_DATA_DIR=/var/lib/romycore
-Environment=ROMY_MODEL_STORAGE_ROOT=/srv/models
 Environment=ROMY_LISTEN_ADDR=127.0.0.1:8092
 
 StateDirectory=romycore
@@ -42,9 +40,10 @@ ProtectControlGroups=true
 LockPersonality=true
 RestrictSUIDSGID=true
 
-# Explicit writable application configuration and ZN2 SSD-backed data roots.
-# No path on the 8 TB vault is included.
-ReadWritePaths=/etc/romycore /srv/models /srv/kb /srv/aistor
+# Explicit writable application configuration and optional legacy roots.
+# Add a drop-in under /etc/systemd/system/romy.service.d/ for custom storage
+# mounts (e.g. ProtectHome=read-only and ReadWritePaths=/home/ai_ssd).
+ReadWritePaths=/etc/romycore -/srv/models -/srv/kb -/srv/aistor
 
 StandardOutput=journal
 StandardError=journal

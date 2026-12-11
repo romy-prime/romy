@@ -381,12 +381,14 @@ void SetupWizardDialog::populateFromSetup(const QJsonObject &setup)
     // Step 2 storage defaults.
     const QString rootPath = setup.value(QStringLiteral("storage_root")).toString();
     const QString existingModels = setup.value(QStringLiteral("existing_model_root")).toString();
+    const bool existingModelsExists = setup.value(QStringLiteral("existing_model_root_exists")).toBool();
     storageRootEdit_->setText(rootPath);
-    if (!existingModels.isEmpty() && existingModels != QDir(rootPath).filePath(QStringLiteral("models"))) {
+    if (existingModelsExists && !existingModels.isEmpty()
+        && existingModels != QDir(rootPath).filePath(QStringLiteral("models"))) {
         keepExistingModelsCheck_->setText(
             tr("Keep existing model store at %1 (place contexts, ComfyUI, runtimes && workspace under the new root)")
                 .arg(existingModels));
-        keepExistingModelsCheck_->setChecked(true);
+        keepExistingModelsCheck_->setChecked(false);
         keepExistingModelsCheck_->setVisible(true);
     } else {
         keepExistingModelsCheck_->setChecked(false);

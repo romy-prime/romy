@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"os"
 	"strings"
 	"time"
 
@@ -23,9 +24,10 @@ type AdvisorSetupPlan struct {
 	RecommendedCoach  *advisor.CatalogFitResult   `json:"recommended_coach,omitempty"`
 	CoachOptions      []advisor.CatalogFitResult  `json:"coach_options"`
 	LivePipes         []advisor.LivePipe          `json:"live_pipes"`
-	StorageRoot       string                      `json:"storage_root"`
-	ExistingModelRoot string                      `json:"existing_model_root,omitempty"`
-	StorageLayout     config.UnifiedStorageLayout `json:"storage_layout"`
+	StorageRoot             string                      `json:"storage_root"`
+	ExistingModelRoot       string                      `json:"existing_model_root,omitempty"`
+	ExistingModelRootExists bool                        `json:"existing_model_root_exists"`
+	StorageLayout           config.UnifiedStorageLayout `json:"storage_layout"`
 	Capabilities      []WizardCapabilityOption    `json:"capabilities"`
 	DiscoveredCount   int                         `json:"discovered_count"`
 }
@@ -82,22 +84,31 @@ func (s *Service) AdvisorSetup(ctx context.Context) AdvisorSetupPlan {
 		}
 	}
 
+	existingRoot := strings.TrimSpace(cfg.ModelStorage.Root.Path)
+	existingRootExists := false
+	if existingRoot != "" {
+		if info, err := os.Stat(existingRoot); err == nil && info.IsDir() {
+			existingRootExists = true
+		}
+	}
+
 	return AdvisorSetupPlan{
-		HardwareProfile:   profile,
-		ManagedPipesCount: managedCount,
-		RunningPipesCount: runningCount,
-		NeedsSetup:        managedCount == 0 || !hasCoach,
-		CoachAssigned:     hasCoach,
-		CoachBackendID:    coachAssign.BackendID,
-		CoachModel:        coachAssign.Model,
-		RecommendedCoach:  pickRecommendedCoach(coachOptions),
-		CoachOptions:      coachOptions,
-		LivePipes:         livePipes,
-		StorageRoot:       effectiveStorageRoot(cfg),
-		ExistingModelRoot: cfg.ModelStorage.Root.Path,
-		StorageLayout:     currentStorageLayout(cfg),
-		Capabilities:      buildWizardCapabilities(catalogItems),
-		DiscoveredCount:   unownedDiscovered,
+		HardwareProfile:         profile,
+		ManagedPipesCount:       managedCount,
+		RunningPipesCount:       runningCount,
+		NeedsSetup:              managedCount == 0 || !hasCoach,
+		CoachAssigned:           hasCoach,
+		CoachBackendID:          coachAssign.BackendID,
+		CoachModel:              coachAssign.Model,
+		RecommendedCoach:        pickRecommendedCoach(coachOptions),
+		CoachOptions:            coachOptions,
+		LivePipes:               livePipes,
+		StorageRoot:             effectiveStorageRoot(cfg),
+		ExistingModelRoot:       existingRoot,
+		ExistingModelRootExists: existingRootExists,
+		StorageLayout:           currentStorageLayout(cfg),
+		Capabilities:            buildWizardCapabilities(catalogItems),
+		DiscoveredCount:         unownedDiscovered,
 	}
 }
 
