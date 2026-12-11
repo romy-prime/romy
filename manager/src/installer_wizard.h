@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core_api_client.h"
+
 #include <QDialog>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -21,7 +23,7 @@ class InstallerWizardDialog final : public QDialog
     Q_OBJECT
 
 public:
-    explicit InstallerWizardDialog(QWidget *parent = nullptr);
+    explicit InstallerWizardDialog(CoreApiClient *api = nullptr, QWidget *parent = nullptr);
     ~InstallerWizardDialog() override;
 
     static QString findProvisionBinary();
@@ -54,7 +56,11 @@ private:
     void updateDeepPartitionDetails();
     void populateValidationResult(const QJsonObject &report);
     void populateApplyResult(const QJsonObject &report, const QString &stderrText, int exitCode);
+    void runPostInstallCoachAutoSetup();
+    void handleCoreResponse(const QString &endpoint, const QJsonObject &response);
+    void handleCoreFailure(const QString &endpoint, const QString &message);
 
+    CoreApiClient *api_ = nullptr;
     QString provisionBinary_;
     QString lastPlanFilePath_;
     QJsonObject inspectData_;
@@ -63,6 +69,7 @@ private:
     bool validationPassed_ = false;
     bool busy_ = false;
     bool installVerified_ = false;
+    bool coachAutoSetupPending_ = false;
 
     QProcess *activeProc_ = nullptr;
 
@@ -108,6 +115,8 @@ private:
     QLineEdit *memTierMountEdit_ = nullptr;
     QLabel *memTierHintLabel_ = nullptr;
     QCheckBox *cleanupLegacyDropInCheck_ = nullptr;
+    QCheckBox *resetLegacyStateCheck_ = nullptr;
+    QCheckBox *autoWireCoachCheck_ = nullptr;
     QPlainTextEdit *confPreviewEdit_ = nullptr;
 
     // Step 4: Review & Authorize

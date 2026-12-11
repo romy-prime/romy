@@ -50,6 +50,7 @@ type ProvisionPlan struct {
 	MemoryTier          MemoryTierPlan      `json:"memory_tier"`
 	ListenAddr          string              `json:"listen_addr,omitempty"`
 	CleanupLegacyDropIn bool                `json:"cleanup_legacy_dropin,omitempty"`
+	ResetLegacyState    bool                `json:"reset_legacy_state,omitempty"`
 }
 
 // InspectReport summarizes current host installation status and available
@@ -65,6 +66,7 @@ type InspectReport struct {
 	CoreReachable           bool          `json:"core_reachable"`
 	CoreHealthy             bool          `json:"core_healthy"`
 	LegacyDropInPresent     bool          `json:"legacy_dropin_present"`
+	LegacyConfigPresent     bool          `json:"legacy_config_present"`
 	HostRAMMB               int           `json:"host_ram_mb"`
 	RecommendedMemoryTierMB int           `json:"recommended_memory_tier_mb"`
 	DefaultSystemRoot       string        `json:"default_system_root"`
@@ -308,6 +310,9 @@ func ValidatePlan(raw ProvisionPlan, inventory []BlockDevice, hostRAMMB int) Val
 	)
 	if plan.CleanupLegacyDropIn {
 		rep.Actions = append(rep.Actions, "Remove obsolete per-machine drop-in /etc/systemd/system/romy.service.d/storage.conf")
+	}
+	if plan.ResetLegacyState {
+		rep.Actions = append(rep.Actions, "Archive existing /etc/romycore/config.json and old runtime state to /etc/romycore/backups/ for a clean start")
 	}
 
 	rep.Valid = true

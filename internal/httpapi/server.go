@@ -100,6 +100,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/advisor/setup/preview", s.advisorSetupPreview)
 	s.mux.HandleFunc("POST /api/v1/advisor/setup/apply", s.advisorSetupApply)
 	s.mux.HandleFunc("GET /api/v1/advisor/catalog", s.advisorCatalog)
+	s.mux.HandleFunc("POST /api/v1/advisor/catalog/install", s.advisorCatalogInstall)
 	s.mux.HandleFunc("GET /api/v1/advisor/matrix", s.advisorMatrix)
 	s.mux.HandleFunc("POST /api/v1/advisor/recommend", s.advisorRecommend)
 	s.mux.HandleFunc("GET /api/v1/ownership", s.getOwnership)

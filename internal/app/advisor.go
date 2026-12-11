@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -243,6 +244,17 @@ func (s *Service) collectLivePipes(ctx context.Context) ([]advisor.LivePipe, map
 			SupportedPipelines: supportedPipelines,
 		}
 
+		if managed {
+			switch strings.ToLower(b.Provider) {
+			case "ollama":
+				installedSet["sci-ml/romy-ollama"] = true
+			case "llama.cpp":
+				installedSet["sci-ml/romy-llama-cpp"] = true
+			case "comfyui":
+				installedSet["comfyui"] = true
+			}
+		}
+
 		// Strictly skip all network queries for external or disabled backends.
 		if managed && b.Enabled {
 			listCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -281,5 +293,22 @@ func (s *Service) collectLivePipes(ctx context.Context) ([]advisor.LivePipe, map
 		}
 		pipes = append(pipes, lp)
 	}
+	// Also recognize downloaded ComfyUI checkpoints & installed ComfyUI app on disk.
+	layout := currentStorageLayout(cfg)
+	if layout.ComfyUI != "" {
+		if _, err := os.Stat(filepath.Join(layout.ComfyUI, "app", "main.py")); err == nil {
+			installedSet["comfyui"] = true
+		}
+	}
+	if layout.ComfyUIModels != "" {
+		if entries, err := os.ReadDir(filepath.Join(layout.ComfyUIModels, "checkpoints")); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() {
+					installedSet[strings.ToLower(e.Name())] = true
+				}
+			}
+		}
+	}
+
 	return pipes, installedSet
 }

@@ -2,6 +2,7 @@ package advisor
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -19,23 +20,29 @@ type CatalogItem struct {
 	MinVRAMBytes   uint64   `json:"min_vram_bytes,omitempty"`
 	RequiresGPU    bool     `json:"requires_gpu"`
 	RequiresCUDA   bool     `json:"requires_cuda"`
-	MaxContext     int      `json:"max_context,omitempty"`
-	CoachEligible  bool     `json:"coach_eligible,omitempty"`
-	Description    string   `json:"description"`
+	MaxContext      int      `json:"max_context,omitempty"`
+	CoachEligible   bool     `json:"coach_eligible,omitempty"`
+	AutoInstallable bool     `json:"auto_installable"`
+	DownloadURL     string   `json:"download_url,omitempty"`
+	Description     string   `json:"description"`
 }
 
 // CatalogFitResult evaluates one Sources Catalog item against this host's real
 // hardware and active compute pipes. Incompatible items remain visible so the
 // user understands what exists, but Selectable is strictly false with a clear reason.
 type CatalogFitResult struct {
-	Item               CatalogItem `json:"item"`
-	Compatibility      string      `json:"compatibility"` // recommended, compatible, constrained, incompatible
-	Selectable         bool        `json:"selectable"`
-	AlreadyInstalled   bool        `json:"already_installed"`
-	BestPipeID         string      `json:"best_pipe_id,omitempty"`
-	BestPipeLabel      string      `json:"best_pipe_label,omitempty"`
-	RecommendedContext int         `json:"recommended_context,omitempty"`
-	Reason             string      `json:"reason"`
+	Item                 CatalogItem `json:"item"`
+	Compatibility        string      `json:"compatibility"` // recommended, compatible, constrained, incompatible
+	TierColor            string      `json:"tier_color"`    // green (all pipes), orange (specific pipe(s)), red (won't run)
+	Selectable           bool        `json:"selectable"`
+	AlreadyInstalled     bool        `json:"already_installed"`
+	CompatiblePipesCount int         `json:"compatible_pipes_count"`
+	TotalPipesCount      int         `json:"total_pipes_count"`
+	CompatiblePipeLabels []string    `json:"compatible_pipe_labels,omitempty"`
+	BestPipeID           string      `json:"best_pipe_id,omitempty"`
+	BestPipeLabel        string      `json:"best_pipe_label,omitempty"`
+	RecommendedContext   int         `json:"recommended_context,omitempty"`
+	Reason               string      `json:"reason"`
 }
 
 var builtinCatalog = []CatalogItem{
@@ -120,14 +127,16 @@ var builtinCatalog = []CatalogItem{
 	// Image Generation Models & Tools (ComfyUI)
 	{
 		ID: "model:sd15-checkpoint", Name: "Stable Diffusion 1.5 (512×512)", Kind: "model", Category: "image",
-		Provider: "comfyui", InstallRef: "v1-5-pruned-emaonly.safetensors", Pipelines: []string{"media.image.generate"},
-		MinMemoryBytes: 4 * giB, WeightBytes: 2200 * miB, MinVRAMBytes: 4 * giB, RequiresGPU: true,
-		Description: "Fast 512×512 image generation checkpoint (~2.2 GiB). Fits on 4–8 GiB GPUs via ComfyUI.",
+		Provider: "comfyui", InstallRef: "v1-5-pruned-emaonly-fp16.safetensors", Pipelines: []string{"media.image.generate"},
+		MinMemoryBytes: 4 * giB, WeightBytes: 2200 * miB, MinVRAMBytes: 4 * giB, RequiresGPU: true, AutoInstallable: true,
+		DownloadURL: "https://huggingface.co/Comfy-Org/stable-diffusion-v1-5-archive/resolve/main/v1-5-pruned-emaonly-fp16.safetensors",
+		Description: "Fast 512×512 image generation checkpoint (~2.1 GiB). Fits on 4–8 GiB GPUs via ComfyUI.",
 	},
 	{
 		ID: "model:sdxl-base-1.0", Name: "SDXL 1.0 Base (1024×1024)", Kind: "model", Category: "image",
 		Provider: "comfyui", InstallRef: "sd_xl_base_1.0.safetensors", Pipelines: []string{"media.image.generate"},
-		MinMemoryBytes: 7 * giB, WeightBytes: 6600 * miB, MinVRAMBytes: 7 * giB, RequiresGPU: true,
+		MinMemoryBytes: 7 * giB, WeightBytes: 6600 * miB, MinVRAMBytes: 7 * giB, RequiresGPU: true, AutoInstallable: true,
+		DownloadURL: "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/main/sd_xl_base_1.0.safetensors",
 		Description: "High-resolution 1024×1024 image generation checkpoint (~6.6 GiB). Requires an 8+ GiB GPU via ComfyUI.",
 	},
 	{
@@ -141,20 +150,20 @@ var builtinCatalog = []CatalogItem{
 	{
 		ID: "runtime:ollama", Name: "Ollama Inference Runtime", Kind: "runtime", Category: "runtime",
 		Provider: "ollama", InstallRef: "sci-ml/romy-ollama", Pipelines: []string{"chat.general", "code.assist", "text.complete", "text.proofread"},
-		MinMemoryBytes: 1 * giB, WeightBytes: 256 * miB,
+		MinMemoryBytes: 1 * giB, WeightBytes: 256 * miB, AutoInstallable: true,
 		Description: "Managed local LLM server with model pull, shared-store locking, and CUDA/Vulkan/CPU support.",
 	},
 	{
 		ID: "runtime:llama.cpp", Name: "llama.cpp Server (GGUF Engine)", Kind: "runtime", Category: "runtime",
 		Provider: "llama.cpp", InstallRef: "sci-ml/romy-llama-cpp", Pipelines: []string{"chat.general", "code.assist", "text.complete", "text.proofread"},
-		MinMemoryBytes: 1 * giB, WeightBytes: 256 * miB,
+		MinMemoryBytes: 1 * giB, WeightBytes: 256 * miB, AutoInstallable: true,
 		Description: "Native GGUF inference server supporting CUDA, Vulkan, ROCm, and AVX-512 CPU backends.",
 	},
 	{
 		ID: "runtime:comfyui", Name: "ComfyUI Image Workflow Engine", Kind: "tool", Category: "image",
 		Provider: "comfyui", InstallRef: "comfyui", Pipelines: []string{"media.image.generate"},
-		MinMemoryBytes: 4 * giB, WeightBytes: 512 * miB, MinVRAMBytes: 4 * giB, RequiresGPU: true,
-		Description: "Node-based local image generation backend for SD1.5, SDXL, and Flux workflows. Requires a GPU with >=4 GiB VRAM.",
+		MinMemoryBytes: 4 * giB, WeightBytes: 512 * miB, MinVRAMBytes: 4 * giB, RequiresGPU: true, AutoInstallable: true,
+		Description: "Node-based local image generation backend for SD1.5, SDXL, and Flux workflows. Installed automatically into Romy's managed workspace and Python venv.",
 	},
 	{
 		ID: "tool:faster-whisper", Name: "faster-whisper (Speech-to-Text)", Kind: "tool", Category: "speech",
@@ -174,15 +183,30 @@ var builtinCatalog = []CatalogItem{
 func BuiltinCatalog() []CatalogItem {
 	out := make([]CatalogItem, len(builtinCatalog))
 	for i, item := range builtinCatalog {
+		if item.Kind == "model" && item.Provider == "ollama" {
+			item.AutoInstallable = true
+		}
 		item.Pipelines = append([]string(nil), item.Pipelines...)
 		out[i] = item
 	}
 	return out
 }
 
+// LookupCatalogItem finds a curated catalog entry by ID.
+func LookupCatalogItem(id string) (CatalogItem, bool) {
+	id = strings.TrimSpace(id)
+	for _, item := range BuiltinCatalog() {
+		if item.ID == id {
+			return item, true
+		}
+	}
+	return CatalogItem{}, false
+}
+
 // EvaluateCatalog grades every item in the Sources Catalog against the host's
-// real hardware profile and installed connector adapters. Incompatible items
-// stay visible with Selectable=false and a clear plain-English explanation.
+// real hardware profile and installed connector adapters. Results are sorted
+// Software-Center style: green (runs on all pipes) -> orange (specific pipes)
+// -> red (won't run on this hardware, pushed to the bottom).
 func EvaluateCatalog(
 	profile HardwareProfile,
 	installedModels map[string]bool,
@@ -195,7 +219,21 @@ func EvaluateCatalog(
 		res := evaluateSingleCatalogItem(item, profile, installedModels, availableAdapters)
 		results = append(results, res)
 	}
+	sort.SliceStable(results, func(i, j int) bool {
+		return tierSortRank(results[i].TierColor) < tierSortRank(results[j].TierColor)
+	})
 	return results
+}
+
+func tierSortRank(color string) int {
+	switch color {
+	case "green":
+		return 0
+	case "orange":
+		return 1
+	default:
+		return 2
+	}
 }
 
 // RecommendCoachModels returns all Coach-eligible starter models graded for
@@ -242,24 +280,29 @@ func evaluateSingleCatalogItem(
 	res := CatalogFitResult{
 		Item:             item,
 		AlreadyInstalled: isModelInstalled(item.InstallRef, installedModels),
+		TotalPipesCount:  len(profile.DetectedPipes),
 	}
 
 	// Check connector adapter availability for planned tools (e.g. speech adapters not yet wired).
 	if item.Kind == "tool" && availableAdapters != nil {
 		if !availableAdapters[item.Provider] && (item.Provider == "faster-whisper" || item.Provider == "kokoro-fastapi") {
 			res.Compatibility = "incompatible"
+			res.TierColor = "red"
 			res.Selectable = false
 			res.Reason = fmt.Sprintf("Connector adapter for %s is not installed in this Romy build yet", item.Provider)
 			return res
 		}
 	}
 
-	// Find the best hardware pipe that meets this item's requirements.
+	// Evaluate every detected hardware pipe on this machine so we know whether
+	// this item runs everywhere (green), on specific pipe(s) only (orange), or
+	// nowhere on this hardware (red).
 	var bestPipe *DetectedComputePipe
 	var bestScore int
 	var gpuMemoryMax uint64
 	var cudaMemoryMax uint64
 	var anyMemoryMax uint64
+	var compatLabels []string
 
 	for i := range profile.DetectedPipes {
 		p := &profile.DetectedPipes[i]
@@ -280,8 +323,6 @@ func evaluateSingleCatalogItem(
 			continue
 		}
 		if item.MinVRAMBytes > 0 && p.ComputeClass != "cpu" {
-			// For dedicated GPUs check total VRAM (with small allowance for OS overhead);
-			// for integrated GPUs check usable shared memory.
 			availVRAM := p.VRAMTotalBytes
 			if availVRAM == 0 {
 				availVRAM = p.UsableMemBytes
@@ -294,6 +335,7 @@ func evaluateSingleCatalogItem(
 			continue
 		}
 
+		compatLabels = append(compatLabels, shortPipeClassLabel(*p))
 		score := pipeTierScore(p.ComputeClass)
 		if bestPipe == nil || score > bestScore || (score == bestScore && p.UsableMemBytes > bestPipe.UsableMemBytes) {
 			bestPipe = p
@@ -303,6 +345,7 @@ func evaluateSingleCatalogItem(
 
 	if bestPipe == nil {
 		res.Compatibility = "incompatible"
+		res.TierColor = "red"
 		res.Selectable = false
 		switch {
 		case item.RequiresCUDA && cudaMemoryMax == 0:
@@ -320,25 +363,69 @@ func evaluateSingleCatalogItem(
 	}
 
 	res.Selectable = true
+	res.CompatiblePipesCount = len(compatLabels)
+	res.CompatiblePipeLabels = compatLabels
 	res.BestPipeID = bestPipe.ID
 	res.BestPipeLabel = bestPipe.Label
 	if item.MaxContext > 0 {
 		res.RecommendedContext = SafeContextWindow(item.WeightBytes, bestPipe.UsableMemBytes, item.MaxContext)
 	}
 
+	totalPipes := len(profile.DetectedPipes)
+	allPipesFit := totalPipes > 0 && res.CompatiblePipesCount >= totalPipes
 	headroomRatio := float64(bestPipe.UsableMemBytes) / float64(maxUint64(item.MinMemoryBytes, 1))
-	if headroomRatio >= 1.35 && (bestPipe.ComputeClass != "cpu" || item.WeightBytes <= 2500*miB) {
+
+	if allPipesFit && (totalPipes > 1 || headroomRatio >= 1.25) {
+		res.TierColor = "green"
 		res.Compatibility = "compatible"
 	} else {
+		res.TierColor = "orange"
 		res.Compatibility = "constrained"
 	}
 
-	if res.RecommendedContext > 0 {
-		res.Reason = fmt.Sprintf("Fits on %s (~%s usable) with up to %dk safe context", bestPipe.Label, formatGiB(bestPipe.UsableMemBytes), res.RecommendedContext/1024)
+	pipeSummary := strings.Join(compatLabels, ", ")
+	if totalPipes > 1 {
+		if res.TierColor == "green" {
+			if res.RecommendedContext > 0 {
+				res.Reason = fmt.Sprintf("Runs on all %d pipes (%s) · up to %dk context", totalPipes, pipeSummary, res.RecommendedContext/1024)
+			} else {
+				res.Reason = fmt.Sprintf("Runs on all %d pipes (%s)", totalPipes, pipeSummary)
+			}
+		} else {
+			if res.RecommendedContext > 0 {
+				res.Reason = fmt.Sprintf("Runs on %d of %d pipes (%s) · up to %dk context", res.CompatiblePipesCount, totalPipes, pipeSummary, res.RecommendedContext/1024)
+			} else {
+				res.Reason = fmt.Sprintf("Runs on %d of %d pipes (%s)", res.CompatiblePipesCount, totalPipes, pipeSummary)
+			}
+		}
 	} else {
-		res.Reason = fmt.Sprintf("Compatible with %s (~%s usable)", bestPipe.Label, formatGiB(bestPipe.UsableMemBytes))
+		if res.RecommendedContext > 0 {
+			res.Reason = fmt.Sprintf("Fits on %s (~%s usable) · up to %dk context", bestPipe.Label, formatGiB(bestPipe.UsableMemBytes), res.RecommendedContext/1024)
+		} else {
+			res.Reason = fmt.Sprintf("Compatible with %s (~%s usable)", bestPipe.Label, formatGiB(bestPipe.UsableMemBytes))
+		}
 	}
 	return res
+}
+
+func shortPipeClassLabel(p DetectedComputePipe) string {
+	switch strings.ToLower(p.ComputeClass) {
+	case "cuda":
+		return "CUDA"
+	case "rocm":
+		return "ROCm"
+	case "vulkan":
+		if strings.Contains(strings.ToLower(p.Label), "igpu") {
+			return "iGPU"
+		}
+		return "Vulkan"
+	case "igpu":
+		return "iGPU"
+	case "gpu":
+		return "GPU"
+	default:
+		return "CPU"
+	}
 }
 
 func pipeTierScore(computeClass string) int {

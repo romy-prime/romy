@@ -70,6 +70,29 @@ func (s *Server) advisorCatalog(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) advisorCatalogInstall(w http.ResponseWriter, r *http.Request) {
+	var body app.CatalogInstallRequest
+	if err := decodeBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !body.Approved {
+		writeError(w, http.StatusBadRequest, "approved=true is required before installing catalog items")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	job, err := s.app.InstallCatalogItem(ctx, body)
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":  true,
+		"job": job,
+	})
+}
+
 func (s *Server) advisorMatrix(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()

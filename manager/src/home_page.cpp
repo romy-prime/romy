@@ -162,22 +162,22 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     choicesLayout->addLayout(grid);
 
     auto *quickBtns = new QHBoxLayout;
-    auto *changeStorageBtn = new QPushButton(tr("Change Storage or Capabilities (Wizard)…"), choicesCard);
-    auto *chooseModelsBtn = new QPushButton(tr("Select Models && Tools…"), choicesCard);
-    auto *importsBtn = new QPushButton(tr("Imports && Ownership…"), choicesCard);
-    auto *advancedBtn = new QPushButton(tr("Advanced Runtimes…"), choicesCard);
+    auto *changeStorageBtn = new QPushButton(tr("Run Setup Wizard…"), choicesCard);
+    auto *chooseModelsBtn = new QPushButton(tr("Browse Models && Tools…"), choicesCard);
+    importsBtn_ = new QPushButton(tr("Imports && Ownership…"), choicesCard);
+    advancedBtn_ = new QPushButton(tr("Advanced Runtimes…"), choicesCard);
     quickBtns->addWidget(changeStorageBtn);
     quickBtns->addWidget(chooseModelsBtn);
-    quickBtns->addWidget(importsBtn);
-    quickBtns->addWidget(advancedBtn);
+    quickBtns->addWidget(importsBtn_);
+    quickBtns->addWidget(advancedBtn_);
     quickBtns->addStretch(1);
     choicesLayout->addLayout(quickBtns);
     layout->addWidget(choicesCard);
 
-    // Live Managed Pipes & Workloads
-    auto *liveGroup = new QGroupBox(tr("Live Compute Pipes && Current Workloads"), content);
-    auto *liveLayout = new QVBoxLayout(liveGroup);
-    livePipesTable_ = new QTableWidget(liveGroup);
+    // Live Managed Pipes & Workloads (Expert Mode)
+    livePipesGroup_ = new QGroupBox(tr("Live Compute Pipes && Current Workloads"), content);
+    auto *liveLayout = new QVBoxLayout(livePipesGroup_);
+    livePipesTable_ = new QTableWidget(livePipesGroup_);
     initTable(livePipesTable_, {
         tr("Compute Pipe"), tr("Provider"), tr("State"),
         tr("Active Workload"), tr("Installed Models"), tr("Supported Pipelines")
@@ -190,7 +190,7 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     livePipesTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
     livePipesTable_->setMinimumHeight(140);
     liveLayout->addWidget(livePipesTable_);
-    layout->addWidget(liveGroup);
+    layout->addWidget(livePipesGroup_);
 
     // Ask Coach Interactive Task Advisor
     auto *coachBox = new QGroupBox(tr("Ask Coach — Best Model && Pipe Right Now"), content);
@@ -240,8 +240,9 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     connect(catalogBtn, &QPushButton::clicked, this, &HomePage::openCatalogRequested);
     connect(chooseModelsBtn, &QPushButton::clicked, this, &HomePage::openCatalogRequested);
     connect(pipelinesBtn, &QPushButton::clicked, this, &HomePage::openPipelinesRequested);
-    connect(importsBtn, &QPushButton::clicked, this, &HomePage::openImportsRequested);
-    connect(advancedBtn, &QPushButton::clicked, this, &HomePage::openAdvancedRuntimeRequested);
+    connect(importsBtn_, &QPushButton::clicked, this, &HomePage::openImportsRequested);
+    connect(advancedBtn_, &QPushButton::clicked, this, &HomePage::openAdvancedRuntimeRequested);
+    setExpertMode(false);
     connect(askCoachButton_, &QPushButton::clicked, this, &HomePage::askCoach);
     connect(taskInput_, &QLineEdit::returnPressed, this, &HomePage::askCoach);
 
@@ -260,18 +261,23 @@ void HomePage::refresh()
     api_->getJson(QStringLiteral("advisor/setup"));
 }
 
+void HomePage::setExpertMode(bool enabled)
+{
+    if (livePipesGroup_) {
+        livePipesGroup_->setVisible(enabled);
+    }
+    if (importsBtn_) {
+        importsBtn_->setVisible(enabled);
+    }
+    if (advancedBtn_) {
+        advancedBtn_->setVisible(enabled);
+    }
+}
+
 void HomePage::launchSetupWizard()
 {
-    if (!api_ || setupData_.isEmpty()) {
-        statusLabel_->setText(tr("Wait for Core hardware scan to finish before opening the wizard."));
-        return;
-    }
-    SetupWizardDialog dialog(api_, setupData_, this);
-    connect(&dialog, &SetupWizardDialog::setupCompleted, this, [this]() {
-        refresh();
-        emit setupWizardCompleted();
-    });
-    dialog.exec();
+    // Route all wizard triggers to the single unified Setup Wizard owned by MainWindow.
+    emit openSetupWizardRequested();
 }
 
 void HomePage::handleResponse(const QString &endpoint, const QJsonObject &response)

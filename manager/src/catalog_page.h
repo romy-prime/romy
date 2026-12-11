@@ -19,6 +19,7 @@ class CatalogPage final : public QWidget
 public:
     explicit CatalogPage(CoreApiClient *api, QWidget *parent = nullptr);
     void refresh();
+    void setExpertMode(bool enabled);
 
 private:
     void handleResponse(const QString &endpoint, const QJsonObject &response);
@@ -38,6 +39,7 @@ private:
     QLabel *statusLabel_ = nullptr;
     QComboBox *categoryCombo_ = nullptr;
     QLineEdit *filterEdit_ = nullptr;
+    QLabel *targetPipeLabel_ = nullptr;
     QComboBox *targetPipeCombo_ = nullptr;
     QTableWidget *catalogTable_ = nullptr;
     QPushButton *installCatalogButton_ = nullptr;

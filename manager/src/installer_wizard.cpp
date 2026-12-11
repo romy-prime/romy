@@ -71,16 +71,21 @@ QString InstallerWizardDialog::findProvisionBinary()
     return QString();
 }
 
-InstallerWizardDialog::InstallerWizardDialog(QWidget *parent)
+InstallerWizardDialog::InstallerWizardDialog(CoreApiClient *api, QWidget *parent)
     : QDialog(parent)
+    , api_(api)
     , provisionBinary_(findProvisionBinary())
 {
-    setWindowTitle(tr("Romy Environment Installer"));
+    setWindowTitle(tr("Romy Setup Wizard"));
     setMinimumSize(860, 640);
     resize(960, 720);
 
     buildUi();
     updateStepUi();
+    if (api_) {
+        connect(api_, &CoreApiClient::requestSucceeded, this, &InstallerWizardDialog::handleCoreResponse);
+        connect(api_, &CoreApiClient::requestFailed, this, &InstallerWizardDialog::handleCoreFailure);
+    }
     runInspect();
 }
 
@@ -212,8 +217,8 @@ QWidget *InstallerWizardDialog::buildStep2Storage()
     auto *scopeForm = new QFormLayout(scopeBox);
 
     scopeCombo_ = new QComboBox(scopeBox);
-    scopeCombo_->addItem(tr("System-wide service (romycore:romycore — default /var/lib/romycore)"), QStringLiteral("system"));
-    scopeCombo_->addItem(tr("User-scoped install (current user — ~/.local/share/romycore)"), QStringLiteral("user"));
+    scopeCombo_->addItem(tr("System-wide service (romycore:romycore — recommended; supports dedicated SSD/HDD mounts)"), QStringLiteral("system"));
+    scopeCombo_->addItem(tr("User-scoped install (no root/systemd — ~/.local/share/romycore only)"), QStringLiteral("user"));
 
     auto *rootRow = new QHBoxLayout;
     primaryRootEdit_ = new QLineEdit(QStringLiteral("/var/lib/romycore"), scopeBox);
@@ -382,6 +387,18 @@ QWidget *InstallerWizardDialog::buildStep3MemoryAndConf()
         memBox);
     cleanupLegacyDropInCheck_->setVisible(false);
     memLayout->addWidget(cleanupLegacyDropInCheck_);
+
+    resetLegacyStateCheck_ = new QCheckBox(
+        tr("Start clean — archive previous legacy config/runtime history to /etc/romycore/backups/ (recommended when migrating from older setups)"),
+        memBox);
+    resetLegacyStateCheck_->setVisible(false);
+    memLayout->addWidget(resetLegacyStateCheck_);
+
+    autoWireCoachCheck_ = new QCheckBox(
+        tr("Automatically detect this machine's hardware, start compute pipes, and set up the Romy Coach model right after install"),
+        memBox);
+    autoWireCoachCheck_->setChecked(true);
+    memLayout->addWidget(autoWireCoachCheck_);
 
     layout->addWidget(memBox);
 
@@ -634,6 +651,11 @@ void InstallerWizardDialog::populateInspectData(const QJsonObject &report)
     cleanupLegacyDropInCheck_->setVisible(hasLegacy);
     cleanupLegacyDropInCheck_->setChecked(hasLegacy);
 
+    const bool hasLegacyCfg = report.value(QStringLiteral("legacy_config_present")).toBool();
+    const bool confBaseExists = report.value(QStringLiteral("conf_base_exists")).toBool();
+    resetLegacyStateCheck_->setVisible(hasLegacyCfg);
+    resetLegacyStateCheck_->setChecked(hasLegacyCfg && !confBaseExists);
+
     const QJsonArray notes = report.value(QStringLiteral("notes")).toArray();
     if (!notes.isEmpty()) {
         QStringList list;
@@ -770,6 +792,7 @@ QJsonObject InstallerWizardDialog::buildPlanJson() const
     plan.insert(QStringLiteral("primary_root"), primaryRootEdit_->text().trimmed());
     plan.insert(QStringLiteral("listen_addr"), QStringLiteral("127.0.0.1:8092"));
     plan.insert(QStringLiteral("cleanup_legacy_dropin"), cleanupLegacyDropInCheck_->isVisible() && cleanupLegacyDropInCheck_->isChecked());
+    plan.insert(QStringLiteral("reset_legacy_state"), resetLegacyStateCheck_->isVisible() && resetLegacyStateCheck_->isChecked());
 
     if (topoFastRadio_->isChecked() || topoBothRadio_->isChecked()) {
         const QJsonObject d = fastPartCombo_->currentData().toJsonObject();
@@ -1009,7 +1032,11 @@ void InstallerWizardDialog::populateApplyResult(const QJsonObject &report, const
     applyLogEdit_->setPlainText(logLines.join(QStringLiteral("\n")));
 
     if (success && installVerified_) {
-        resultHeadlineLabel_->setText(tr("Installation complete — all verification checks passed!"));
+        if (api_ && autoWireCoachCheck_->isChecked() && scopeCombo_->currentData().toString() == QStringLiteral("system")) {
+            runPostInstallCoachAutoSetup();
+            return;
+        }
+        resultHeadlineLabel_->setText(tr("Setup complete — Romy is installed and verified!"));
         resultHeadlineLabel_->setStyleSheet(QStringLiteral("font-weight: 700; color: #34d399;"));
         statusLabel_->setText(tr("Romy Core is installed, configured, and verified."));
     } else {
@@ -1018,4 +1045,84 @@ void InstallerWizardDialog::populateApplyResult(const QJsonObject &report, const
         statusLabel_->setText(tr("You can run `sudo %1 apply --plan %2 --approved` in a terminal to inspect full output.")
             .arg(provisionBinary_, lastPlanFilePath_));
     }
+}
+
+void InstallerWizardDialog::runPostInstallCoachAutoSetup()
+{
+    busy_ = true;
+    coachAutoSetupPending_ = true;
+    resultHeadlineLabel_->setText(tr("System verified — automatically wiring compute pipes and Romy Coach…"));
+    resultHeadlineLabel_->setStyleSheet(QStringLiteral("font-weight: 700; color: #38bdf8;"));
+    statusLabel_->setText(tr("Scanning hardware on this machine, starting compute pipes, and setting up your Coach model…"));
+    updateStepUi();
+
+    QString storageRoot = primaryRootEdit_->text().trimmed();
+    if (topoFastRadio_->isChecked() || topoBothRadio_->isChecked()) {
+        if (!fastMountEdit_->text().trimmed().isEmpty()) {
+            storageRoot = fastMountEdit_->text().trimmed();
+        }
+    }
+    QString archivePath;
+    if (topoDeepRadio_->isChecked() || topoBothRadio_->isChecked()) {
+        if (!deepMountEdit_->text().trimmed().isEmpty()) {
+            archivePath = QDir::cleanPath(deepMountEdit_->text().trimmed() + QStringLiteral("/romy-archive"));
+        }
+    }
+
+    QJsonObject req{
+        {QStringLiteral("approved"), true},
+        {QStringLiteral("storage_root"), storageRoot},
+        {QStringLiteral("auto_start_pipes"), true},
+        {QStringLiteral("pull_coach_model"), true},
+    };
+    if (!archivePath.isEmpty()) {
+        req.insert(QStringLiteral("asset_archive_path"), archivePath);
+    }
+    api_->postJson(QStringLiteral("advisor/setup/apply"), req);
+}
+
+void InstallerWizardDialog::handleCoreResponse(const QString &endpoint, const QJsonObject &response)
+{
+    if (!coachAutoSetupPending_ || endpoint != QStringLiteral("advisor/setup/apply")) {
+        return;
+    }
+    coachAutoSetupPending_ = false;
+    busy_ = false;
+
+    const QJsonObject res = response.value(QStringLiteral("result")).toObject();
+    const int started = res.value(QStringLiteral("started_pipes")).toArray().size();
+    const QString coachModel = res.value(QStringLiteral("coach_model")).toString();
+    const QString coachStatus = res.value(QStringLiteral("coach_status")).toString();
+
+    const int row = verifyTable_->rowCount();
+    verifyTable_->insertRow(row);
+    verifyTable_->setItem(row, 0, roItem(tr("auto_pipes_and_coach")));
+    auto *passItem = roItem(tr("PASS"));
+    passItem->setForeground(QColor(QStringLiteral("#34d399")));
+    verifyTable_->setItem(row, 1, passItem);
+    verifyTable_->setItem(row, 2, roItem(tr("Started %1 compute pipe(s) · Coach: %2 (%3)")
+        .arg(started).arg(coachModel.isEmpty() ? tr("auto") : coachModel, coachStatus)));
+
+    applyLogEdit_->appendPlainText(
+        tr("\n[OK] coach_auto_setup: Started %1 compute pipe(s); Coach %2 (%3)")
+            .arg(started).arg(coachModel, coachStatus));
+
+    resultHeadlineLabel_->setText(tr("All done — Romy is installed, wired for your hardware, and ready to use!"));
+    resultHeadlineLabel_->setStyleSheet(QStringLiteral("font-weight: 700; color: #34d399;"));
+    statusLabel_->setText(tr("Click Finish to start using Romy."));
+    updateStepUi();
+}
+
+void InstallerWizardDialog::handleCoreFailure(const QString &endpoint, const QString &message)
+{
+    if (!coachAutoSetupPending_ || endpoint != QStringLiteral("advisor/setup/apply")) {
+        return;
+    }
+    coachAutoSetupPending_ = false;
+    busy_ = false;
+    applyLogEdit_->appendPlainText(tr("\n[NOTE] Automatic pipe/Coach step: %1").arg(message));
+    resultHeadlineLabel_->setText(tr("System installed and verified (auto-wiring note below)."));
+    resultHeadlineLabel_->setStyleSheet(QStringLiteral("font-weight: 700; color: #fbbf24;"));
+    statusLabel_->setText(tr("Core is running. Click Finish to continue."));
+    updateStepUi();
 }

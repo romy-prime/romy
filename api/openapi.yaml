@@ -792,6 +792,34 @@ paths:
                 properties:
                   ok: { type: boolean, const: true }
                   catalog: { type: object, additionalProperties: true }
+  /advisor/catalog/install:
+    post:
+      operationId: advisorCatalogInstall
+      summary: Execute one-click managed installation for a hardware-compatible catalog item (Ollama model, ComfyUI app+venv, checkpoint, or managed runtime pipe)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [item_id, approved]
+              properties:
+                item_id: { type: string }
+                backend_id: { type: string }
+                approved: { type: boolean, const: true }
+      responses:
+        '202':
+          description: Installation job accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, job]
+                properties:
+                  ok: { type: boolean, const: true }
+                  job: { type: object, additionalProperties: true }
+        '409':
+          description: Item incompatible, not auto-installable, or already installed
   /advisor/matrix:
     get:
       operationId: advisorMatrix

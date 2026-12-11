@@ -20,8 +20,10 @@ public:
     explicit HomePage(CoreApiClient *api, QWidget *parent = nullptr);
     void refresh();
     void launchSetupWizard();
+    void setExpertMode(bool enabled);
 
 signals:
+    void openSetupWizardRequested();
     void openCatalogRequested();
     void openPipelinesRequested();
     void openImportsRequested();
@@ -54,6 +56,9 @@ private:
     QLabel *coachSummaryValueLabel_ = nullptr;
     QLabel *discoveredValueLabel_ = nullptr;
 
+    QGroupBox *livePipesGroup_ = nullptr;
+    QPushButton *importsBtn_ = nullptr;
+    QPushButton *advancedBtn_ = nullptr;
     QTableWidget *livePipesTable_ = nullptr;
 
     QLineEdit *taskInput_ = nullptr;

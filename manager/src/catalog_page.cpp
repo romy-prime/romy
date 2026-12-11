@@ -59,9 +59,8 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     layout->setSpacing(12);
 
     hardwareBanner_ = new QLabel(
-        tr("Sources Catalog evaluates every model, app, and tool against your computer's "
-           "actual GPUs and memory. Options that cannot run properly on your hardware remain "
-           "visible for transparency but cannot be selected."),
+        tr("Software Center: Green runs on all of your machine's compute pipes · "
+           "Orange runs on specific pipe(s) only · Red won't run on your hardware and is pushed to the bottom."),
         this);
     hardwareBanner_->setWordWrap(true);
     layout->addWidget(hardwareBanner_);
@@ -82,13 +81,14 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     filterEdit_->setClearButtonEnabled(true);
     filterEdit_->setPlaceholderText(tr("Filter by name, provider, or pipeline…"));
 
+    targetPipeLabel_ = new QLabel(tr("Install via pipe:"), this);
     targetPipeCombo_ = new QComboBox(this);
     auto *refreshBtn = new QPushButton(tr("Refresh"), this);
 
     controls->addWidget(new QLabel(tr("Category:"), this));
     controls->addWidget(categoryCombo_);
     controls->addWidget(filterEdit_, 1);
-    controls->addWidget(new QLabel(tr("Install via pipe:"), this));
+    controls->addWidget(targetPipeLabel_);
     controls->addWidget(targetPipeCombo_);
     controls->addWidget(refreshBtn);
     layout->addLayout(controls);
@@ -168,6 +168,23 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
         connect(api_, &CoreApiClient::requestSucceeded, this, &CatalogPage::handleResponse);
         connect(api_, &CoreApiClient::requestFailed, this, &CatalogPage::handleFailure);
     }
+    setExpertMode(false);
+}
+
+void CatalogPage::setExpertMode(bool enabled)
+{
+    if (targetPipeLabel_) {
+        targetPipeLabel_->setVisible(enabled);
+    }
+    if (targetPipeCombo_) {
+        targetPipeCombo_->setVisible(enabled);
+    }
+    if (catalogTable_) {
+        // In Everyday Mode keep only Name, Category, Size, Compatibility, Status, and Reason.
+        catalogTable_->setColumnHidden(1, !enabled); // Kind
+        catalogTable_->setColumnHidden(5, !enabled); // Best Pipe
+        catalogTable_->setColumnHidden(6, !enabled); // Safe Context
+    }
 }
 
 void CatalogPage::refresh()
@@ -189,8 +206,8 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         const int sel = cat.value(QStringLiteral("selectable_count")).toInt();
         const int inc = cat.value(QStringLiteral("incompatible_count")).toInt();
         hardwareBanner_->setText(
-            tr("Evaluated for %1: %2 compatible option(s) ready to select · %3 incompatible option(s) "
-               "shown greyed out and locked because they cannot run properly on this hardware.")
+            tr("Software Center for %1: %2 ready to install (Green = all pipes, Orange = specific pipe(s)) · "
+               "%3 incompatible shown in Red at the bottom.")
                 .arg(hardwareProfile_.value(QStringLiteral("tier_label")).toString(tr("your hardware")))
                 .arg(sel)
                 .arg(inc));
@@ -219,17 +236,27 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         return;
     }
 
-    if (endpoint.endsWith(QStringLiteral("/models/install"))) {
+    if (endpoint == QStringLiteral("advisor/catalog/install") || endpoint.endsWith(QStringLiteral("/models/install"))) {
         const QJsonObject job = response.value(QStringLiteral("job")).toObject();
+        const QString msg = job.value(QStringLiteral("message")).toString();
+        const QString st = job.value(QStringLiteral("status")).toString();
         statusLabel_->setText(
-            tr("Model download queued (%1). Track progress in Advanced → Models → Jobs.")
-                .arg(job.value(QStringLiteral("id")).toString()));
+            tr("Install started (%1 — %2): %3")
+                .arg(job.value(QStringLiteral("name")).toString(job.value(QStringLiteral("id")).toString()),
+                     st, msg));
+        QMessageBox::information(
+            this,
+            tr("Installation Started"),
+            tr("%1\n\nStatus: %2\n%3\n\nRomy Core is handling this in the background and will update the list once complete.")
+                .arg(job.value(QStringLiteral("name")).toString(), st, msg));
+        refresh();
     }
 }
 
 void CatalogPage::handleFailure(const QString &endpoint, const QString &message)
 {
     if (endpoint == QStringLiteral("advisor/catalog")
+        || endpoint == QStringLiteral("advisor/catalog/install")
         || endpoint == QStringLiteral("catalog/ollama/search")
         || endpoint.endsWith(QStringLiteral("/models/install"))) {
         statusLabel_->setText(tr("Error (%1): %2").arg(endpoint, message));
@@ -289,15 +316,33 @@ void CatalogPage::populateCatalog()
         const bool selectable = entry.value(QStringLiteral("selectable")).toBool();
         const bool installed = entry.value(QStringLiteral("already_installed")).toBool();
         const QString compat = entry.value(QStringLiteral("compatibility")).toString();
+        const QString tierColor = entry.value(QStringLiteral("tier_color")).toString(
+            !selectable ? QStringLiteral("red")
+                        : (compat == QStringLiteral("constrained") ? QStringLiteral("orange") : QStringLiteral("green")));
+        const int compatPipes = entry.value(QStringLiteral("compatible_pipes_count")).toInt();
+        const int totalPipes = entry.value(QStringLiteral("total_pipes_count")).toInt();
         const int ctx = entry.value(QStringLiteral("recommended_context")).toInt();
 
-        QString statusText = installed ? tr("Installed") : (selectable ? tr("Available") : tr("Cannot run here"));
+        QString compatBadge;
+        if (tierColor == QStringLiteral("green")) {
+            compatBadge = (totalPipes > 1)
+                ? tr("● All %1 pipes").arg(totalPipes)
+                : tr("● Ready");
+        } else if (tierColor == QStringLiteral("orange")) {
+            compatBadge = (totalPipes > 1)
+                ? tr("● %1 of %2 pipes").arg(compatPipes).arg(totalPipes)
+                : tr("● Tight fit");
+        } else {
+            compatBadge = tr("● Won't run here");
+        }
+
+        QString statusText = installed ? tr("Installed") : (selectable ? tr("Available") : tr("Unavailable"));
         QList<QTableWidgetItem *> cols = {
             roItem(item.value(QStringLiteral("name")).toString()),
             roItem(item.value(QStringLiteral("kind")).toString()),
             roItem(item.value(QStringLiteral("category")).toString()),
             roItem(fmtSize(item.value(QStringLiteral("weight_bytes")).toDouble())),
-            roItem(compat),
+            roItem(compatBadge),
             roItem(entry.value(QStringLiteral("best_pipe_label")).toString(tr("—"))),
             roItem(ctx > 0 ? tr("%1k").arg(ctx / 1024) : tr("—")),
             roItem(statusText),
@@ -305,14 +350,16 @@ void CatalogPage::populateCatalog()
         };
 
         for (int c = 0; c < cols.size(); ++c) {
-            if (!selectable) {
-                // Strictly visible, never selectable!
+            if (tierColor == QStringLiteral("red") || !selectable) {
                 cols[c]->setFlags(cols[c]->flags() & ~Qt::ItemIsSelectable);
-                cols[c]->setForeground(QBrush(QColor(QStringLiteral("#64748b"))));
-            } else if (compat == QStringLiteral("recommended") || compat == QStringLiteral("compatible")) {
-                if (c == 4) cols[c]->setForeground(QBrush(QColor(QStringLiteral("#6ee7b7"))));
-            } else if (compat == QStringLiteral("constrained")) {
-                if (c == 4) cols[c]->setForeground(QBrush(QColor(QStringLiteral("#fbbf24"))));
+                cols[c]->setForeground(QBrush(QColor(c == 4 ? QStringLiteral("#f87171") : QStringLiteral("#64748b"))));
+            } else if (tierColor == QStringLiteral("green")) {
+                if (c == 4) cols[c]->setForeground(QBrush(QColor(QStringLiteral("#34d399"))));
+            } else if (tierColor == QStringLiteral("orange")) {
+                if (c == 4) cols[c]->setForeground(QBrush(QColor(QStringLiteral("#fb923c"))));
+            }
+            if (installed && c == 7) {
+                cols[c]->setForeground(QBrush(QColor(QStringLiteral("#38bdf8"))));
             }
             catalogTable_->setItem(row, c, cols[c]);
         }
@@ -335,14 +382,11 @@ void CatalogPage::updateActionButtons()
     const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
     const bool selectable = !entry.isEmpty() && entry.value(QStringLiteral("selectable")).toBool();
     const bool installed = entry.value(QStringLiteral("already_installed")).toBool();
-    const QString provider = item.value(QStringLiteral("provider")).toString();
-    const bool isOllamaModel = item.value(QStringLiteral("kind")).toString() == QStringLiteral("model")
-        && provider == QStringLiteral("ollama");
-    const bool hasPipe = !targetPipeCombo_->currentData().toString().isEmpty();
+    const bool autoInstallable = item.value(QStringLiteral("auto_installable")).toBool();
 
     if (!selectable) {
         installCatalogButton_->setEnabled(false);
-        installCatalogButton_->setText(tr("Install Selected Compatible Item…"));
+        installCatalogButton_->setText(tr("Install Selected Item…"));
         return;
     }
     if (installed) {
@@ -350,13 +394,13 @@ void CatalogPage::updateActionButtons()
         installCatalogButton_->setText(tr("Already Installed"));
         return;
     }
-    if (isOllamaModel) {
-        installCatalogButton_->setEnabled(hasPipe);
-        installCatalogButton_->setText(tr("Download %1…").arg(item.value(QStringLiteral("install_ref")).toString()));
-    } else {
-        installCatalogButton_->setEnabled(true);
-        installCatalogButton_->setText(tr("How to Install / Import %1…").arg(item.value(QStringLiteral("name")).toString()));
+    if (!autoInstallable) {
+        installCatalogButton_->setEnabled(false);
+        installCatalogButton_->setText(tr("Coming Soon — Auto-Installer Not Built Yet"));
+        return;
     }
+    installCatalogButton_->setEnabled(true);
+    installCatalogButton_->setText(tr("Install %1…").arg(item.value(QStringLiteral("name")).toString()));
 }
 
 void CatalogPage::installSelectedItem()
@@ -369,51 +413,33 @@ void CatalogPage::installSelectedItem()
         return;
     }
     const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
-    const QString provider = item.value(QStringLiteral("provider")).toString();
-    const QString ref = item.value(QStringLiteral("install_ref")).toString();
+    if (!item.value(QStringLiteral("auto_installable")).toBool()) {
+        return;
+    }
+    const QString itemId = item.value(QStringLiteral("id")).toString();
+    const QString name = item.value(QStringLiteral("name")).toString();
+    const QString backendId = targetPipeCombo_->currentData().toString();
 
-    if (item.value(QStringLiteral("kind")).toString() == QStringLiteral("model")
-        && provider == QStringLiteral("ollama")) {
-        const QString backendId = targetPipeCombo_->currentData().toString();
-        if (backendId.isEmpty()) {
-            QMessageBox::information(this, tr("No Managed Pipe"),
-                                     tr("Set up a Romy-managed Ollama compute pipe on Home & Coach first."));
-            return;
-        }
-        const auto ans = QMessageBox::question(
-            this,
-            tr("Confirm Model Download"),
-            tr("Download %1 (%2) into your Romy-managed model store via %3?\n\n%4")
-                .arg(item.value(QStringLiteral("name")).toString(), ref,
-                     targetPipeCombo_->currentText(),
-                     entry.value(QStringLiteral("reason")).toString()),
-            QMessageBox::Yes | QMessageBox::Cancel,
-            QMessageBox::Cancel);
-        if (ans == QMessageBox::Yes) {
-            api_->postJson(QStringLiteral("backends/") + QString::fromUtf8(QUrl::toPercentEncoding(backendId))
-                               + QStringLiteral("/models/install"),
-                           QJsonObject{
-                               {QStringLiteral("model"), ref},
-                               {QStringLiteral("approved"), true},
-                           });
-        }
+    const auto ans = QMessageBox::question(
+        this,
+        tr("Install %1").arg(name),
+        tr("Install %1 into Romy's managed storage?\n\n%2\n\nRomy will handle downloading, wiring, and verification automatically.")
+            .arg(name, entry.value(QStringLiteral("reason")).toString()),
+        QMessageBox::Yes | QMessageBox::Cancel,
+        QMessageBox::Cancel);
+    if (ans != QMessageBox::Yes) {
         return;
     }
 
-    // Compatible non-Ollama model (e.g. ComfyUI checkpoint) or Gentoo runtime package.
-    QMessageBox::information(
-        this,
-        tr("Compatible %1 — %2").arg(item.value(QStringLiteral("kind")).toString(), item.value(QStringLiteral("name")).toString()),
-        tr("%1 is compatible with your hardware (%2).\n\n"
-           "Reference: %3\n"
-           "Best compute pipe: %4\n\n"
-           "For local GGUF / Safetensors files, use Imports & Ownership → Model Import to copy "
-           "and verify them into Romy's managed storage. For Gentoo runtime packages, emerge the "
-           "package from the romycore overlay and register it under Advanced → Runtime.")
-            .arg(item.value(QStringLiteral("name")).toString(),
-                 entry.value(QStringLiteral("reason")).toString(),
-                 ref,
-                 entry.value(QStringLiteral("best_pipe_label")).toString()));
+    QJsonObject payload{
+        {QStringLiteral("item_id"), itemId},
+        {QStringLiteral("approved"), true},
+    };
+    if (!backendId.isEmpty() && item.value(QStringLiteral("provider")).toString() == QStringLiteral("ollama")) {
+        payload.insert(QStringLiteral("backend_id"), backendId);
+    }
+    statusLabel_->setText(tr("Starting managed installation of %1…").arg(name));
+    api_->postJson(QStringLiteral("advisor/catalog/install"), payload);
 }
 
 void CatalogPage::searchOllamaLibrary()

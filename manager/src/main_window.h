@@ -36,6 +36,7 @@ private:
     void buildUi();
     void openRomyFace();
     void openEnvironmentInstaller();
+    void setExpertMode(bool enabled);
     void navigateTo(int sectionIndex);
     QWidget *buildAdvancedPage();
     QWidget *buildOverviewPage();
@@ -109,6 +110,8 @@ private:
     QLabel *jobsSummaryLabel_ = nullptr;
 
     QListWidget *navList_ = nullptr;
+    QCheckBox *expertModeCheck_ = nullptr;
+    QPushButton *toggleConnBtn_ = nullptr;
     QStackedWidget *mainStack_ = nullptr;
     QWidget *connectionDrawer_ = nullptr;
     QTabWidget *pages_ = nullptr;

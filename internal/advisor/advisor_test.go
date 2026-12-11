@@ -80,12 +80,25 @@ func TestWorkstationWithRTX4060AndIGPUAndWorkloadAwareCoach(t *testing.T) {
 	}
 
 	catalog := EvaluateCatalog(profile, nil, map[string]bool{"ollama": true, "llama.cpp": true, "comfyui": true})
+	lastRank := -1
 	for _, entry := range catalog {
-		if entry.Item.ID == "model:sdxl-base-1.0" && !entry.Selectable {
-			t.Fatalf("SDXL should be selectable on 8 GiB RTX 4060: %+v", entry)
+		rank := tierSortRank(entry.TierColor)
+		if rank < lastRank {
+			t.Fatalf("catalog must be sorted green -> orange -> red, saw %s after rank %d (%+v)", entry.TierColor, lastRank, entry)
 		}
-		if entry.Item.ID == "model:flux1-dev" && entry.Selectable {
-			t.Fatalf("FLUX.1-dev (12+ GiB CUDA) must remain visible but unselectable on 8 GiB RTX 4060: %+v", entry)
+		lastRank = rank
+
+		if entry.Item.ID == "model:qwen2.5:3b" && (entry.TierColor != "green" || entry.CompatiblePipesCount != 3) {
+			t.Fatalf("qwen2.5:3b should be green (3/3 pipes) on 3-pipe host: %+v", entry)
+		}
+		if entry.Item.ID == "model:qwen2.5:14b" && (entry.TierColor != "orange" || entry.CompatiblePipesCount != 2) {
+			t.Fatalf("qwen2.5:14b should be orange (2/3 pipes: iGPU + CPU) on 8 GiB dGPU host: %+v", entry)
+		}
+		if entry.Item.ID == "model:sdxl-base-1.0" && (!entry.Selectable || entry.TierColor != "orange") {
+			t.Fatalf("SDXL should be orange (GPU-only subset) and selectable on 8 GiB RTX 4060: %+v", entry)
+		}
+		if entry.Item.ID == "model:flux1-dev" && (entry.Selectable || entry.TierColor != "red") {
+			t.Fatalf("FLUX.1-dev (12+ GiB CUDA) must be red, pushed to bottom, and unselectable on 8 GiB RTX 4060: %+v", entry)
 		}
 	}
 

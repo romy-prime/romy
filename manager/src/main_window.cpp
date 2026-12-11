@@ -105,6 +105,7 @@ MainWindow::MainWindow(QWidget *parent)
         navigateTo(row);
     });
 
+    connect(homePage_, &HomePage::openSetupWizardRequested, this, &MainWindow::openEnvironmentInstaller);
     connect(homePage_, &HomePage::openCatalogRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(2);
     });
@@ -240,8 +241,8 @@ void MainWindow::buildUi()
     navList_ = new QListWidget(sidebar);
     navList_->setObjectName(QStringLiteral("navList"));
     navList_->addItem(tr("Home & Coach"));
-    navList_->addItem(tr("Pipelines & Possibilities"));
-    navList_->addItem(tr("Sources & Catalog"));
+    navList_->addItem(tr("What Romy Can Do"));
+    navList_->addItem(tr("Models & Tools"));
     navList_->addItem(tr("Imports & Ownership"));
     navList_->addItem(tr("Storage"));
     navList_->addItem(tr("Advanced"));
@@ -252,9 +253,14 @@ void MainWindow::buildUi()
     connect(openFaceBtn, &QPushButton::clicked, this, &MainWindow::openRomyFace);
     sideLayout->addWidget(openFaceBtn);
 
-    auto *installerBtn = new QPushButton(tr("Environment Installer…"), sidebar);
+    auto *installerBtn = new QPushButton(tr("Setup Wizard…"), sidebar);
     connect(installerBtn, &QPushButton::clicked, this, &MainWindow::openEnvironmentInstaller);
     sideLayout->addWidget(installerBtn);
+
+    expertModeCheck_ = new QCheckBox(tr("Expert Mode"), sidebar);
+    expertModeCheck_->setToolTip(tr("Show advanced administration, raw storage diagnostics, imports, and runtime controls."));
+    connect(expertModeCheck_, &QCheckBox::toggled, this, &MainWindow::setExpertMode);
+    sideLayout->addWidget(expertModeCheck_);
 
     auto *connCard = new QGroupBox(tr("Romy Core"), sidebar);
     auto *connCardLayout = new QVBoxLayout(connCard);
@@ -264,12 +270,12 @@ void MainWindow::buildUi()
     apiVersionLabel_ = new QLabel(tr("—"), connCard);
     checkedAtLabel_ = new QLabel(tr("—"), connCard);
     checkedAtLabel_->setWordWrap(true);
-    auto *toggleConnBtn = new QPushButton(tr("Connection Settings…"), connCard);
+    toggleConnBtn_ = new QPushButton(tr("Connection Settings…"), connCard);
     connCardLayout->addWidget(connectionStateLabel_);
     connCardLayout->addWidget(serviceLabel_);
     connCardLayout->addWidget(apiVersionLabel_);
     connCardLayout->addWidget(checkedAtLabel_);
-    connCardLayout->addWidget(toggleConnBtn);
+    connCardLayout->addWidget(toggleConnBtn_);
     sideLayout->addWidget(connCard);
 
     // Main Content Area
@@ -284,7 +290,7 @@ void MainWindow::buildUi()
     apiBaseUrlEdit_->setClearButtonEnabled(true);
     apiBaseUrlEdit_->setPlaceholderText(QStringLiteral("http://127.0.0.1:8092/api/v1"));
     checkConnectionButton_ = new QPushButton(tr("Reconnect"), connectionDrawer_);
-    auto *drawerInstallBtn = new QPushButton(tr("Run Environment Installer…"), connectionDrawer_);
+    auto *drawerInstallBtn = new QPushButton(tr("Run Setup Wizard…"), connectionDrawer_);
     drawerInstallBtn->setObjectName(QStringLiteral("primaryBtn"));
     connect(drawerInstallBtn, &QPushButton::clicked, this, &MainWindow::openEnvironmentInstaller);
     connectionLayout->addWidget(new QLabel(tr("Core API URL"), connectionDrawer_));
@@ -292,7 +298,7 @@ void MainWindow::buildUi()
     connectionLayout->addWidget(checkConnectionButton_);
     connectionLayout->addWidget(drawerInstallBtn);
     connectionDrawer_->setVisible(false);
-    connect(toggleConnBtn, &QPushButton::clicked, this, [this]() {
+    connect(toggleConnBtn_, &QPushButton::clicked, this, [this]() {
         if (connectionDrawer_) {
             connectionDrawer_->setVisible(!connectionDrawer_->isVisible());
         }
@@ -360,11 +366,54 @@ void MainWindow::openRomyFace()
 
 void MainWindow::openEnvironmentInstaller()
 {
-    InstallerWizardDialog dlg(this);
+    InstallerWizardDialog dlg(&apiClient_, this);
     connect(&dlg, &InstallerWizardDialog::installationCompleted, this, [this]() {
         checkCoreConnection();
+        if (homePage_) {
+            homePage_->refresh();
+        }
     });
     dlg.exec();
+}
+
+void MainWindow::setExpertMode(bool enabled)
+{
+    if (navList_) {
+        for (int row = 3; row < navList_->count(); ++row) {
+            if (auto *item = navList_->item(row)) {
+                item->setHidden(!enabled);
+            }
+        }
+        if (!enabled && navList_->currentRow() >= 3) {
+            navList_->setCurrentRow(0);
+        }
+    }
+    if (toggleConnBtn_) {
+        toggleConnBtn_->setVisible(enabled);
+    }
+    if (serviceLabel_) {
+        serviceLabel_->setVisible(enabled);
+    }
+    if (apiVersionLabel_) {
+        apiVersionLabel_->setVisible(enabled);
+    }
+    if (checkedAtLabel_) {
+        checkedAtLabel_->setVisible(enabled);
+    }
+    if (!enabled && connectionDrawer_ && connectionStateLabel_ && connectionStateLabel_->text() == tr("Connected")) {
+        connectionDrawer_->setVisible(false);
+    }
+    if (homePage_) {
+        homePage_->setExpertMode(enabled);
+    }
+    if (catalogPage_) {
+        catalogPage_->setExpertMode(enabled);
+    }
+
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("ui"));
+    settings.setValue(QStringLiteral("expertMode"), enabled);
+    settings.endGroup();
 }
 
 void MainWindow::navigateTo(int sectionIndex)
@@ -1372,6 +1421,14 @@ void MainWindow::loadSettings()
     settings.endGroup();
 
     apiBaseUrlEdit_->setText(apiBaseUrl);
+
+    settings.beginGroup(QStringLiteral("ui"));
+    const bool expert = settings.value(QStringLiteral("expertMode"), false).toBool();
+    settings.endGroup();
+    if (expertModeCheck_) {
+        expertModeCheck_->setChecked(expert);
+    }
+    setExpertMode(expert);
 }
 
 void MainWindow::saveSettings()
