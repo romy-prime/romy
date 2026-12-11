@@ -67,7 +67,7 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     layout->setSpacing(14);
 
     // Hero Hardware + Coach Status Card
-    auto *heroCard = new QGroupBox(tr("Your System & Coach Overview"), content);
+    auto *heroCard = new QGroupBox(tr("Your System && Coach Overview"), content);
     auto *heroLayout = new QVBoxLayout(heroCard);
 
     bannerTitle_ = new QLabel(tr("Scanning your compute hardware…"), heroCard);
@@ -87,8 +87,8 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     wizardButton_ = new QPushButton(tr("Launch Guided Setup Wizard…"), heroCard);
     wizardButton_->setObjectName(QStringLiteral("primaryBtn"));
     auto *refreshBtn = new QPushButton(tr("Refresh"), heroCard);
-    auto *catalogBtn = new QPushButton(tr("Browse Compatible Models & Tools →"), heroCard);
-    auto *pipelinesBtn = new QPushButton(tr("View Pipelines & Possibilities →"), heroCard);
+    auto *catalogBtn = new QPushButton(tr("Browse Compatible Models && Tools →"), heroCard);
+    auto *pipelinesBtn = new QPushButton(tr("View Pipelines && Possibilities →"), heroCard);
     heroActions->addWidget(wizardButton_);
     heroActions->addWidget(refreshBtn);
     heroActions->addWidget(catalogBtn);
@@ -147,8 +147,8 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
 
     auto *quickBtns = new QHBoxLayout;
     auto *changeStorageBtn = new QPushButton(tr("Change Storage or Capabilities (Wizard)…"), choicesCard);
-    auto *chooseModelsBtn = new QPushButton(tr("Select Models & Tools…"), choicesCard);
-    auto *importsBtn = new QPushButton(tr("Imports & Ownership…"), choicesCard);
+    auto *chooseModelsBtn = new QPushButton(tr("Select Models && Tools…"), choicesCard);
+    auto *importsBtn = new QPushButton(tr("Imports && Ownership…"), choicesCard);
     auto *advancedBtn = new QPushButton(tr("Advanced Runtimes…"), choicesCard);
     quickBtns->addWidget(changeStorageBtn);
     quickBtns->addWidget(chooseModelsBtn);
@@ -159,7 +159,7 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     layout->addWidget(choicesCard);
 
     // Live Managed Pipes & Workloads
-    auto *liveGroup = new QGroupBox(tr("Live Compute Pipes & Current Workloads"), content);
+    auto *liveGroup = new QGroupBox(tr("Live Compute Pipes && Current Workloads"), content);
     auto *liveLayout = new QVBoxLayout(liveGroup);
     livePipesTable_ = new QTableWidget(liveGroup);
     initTable(livePipesTable_, {
@@ -177,7 +177,7 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     layout->addWidget(liveGroup);
 
     // Ask Coach Interactive Task Advisor
-    auto *coachBox = new QGroupBox(tr("Ask Coach — Best Model & Pipe Right Now"), content);
+    auto *coachBox = new QGroupBox(tr("Ask Coach — Best Model && Pipe Right Now"), content);
     auto *coachBoxLayout = new QVBoxLayout(coachBox);
 
     auto *askRow = new QHBoxLayout;

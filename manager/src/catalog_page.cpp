@@ -94,7 +94,7 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     layout->addLayout(controls);
 
     // Hardware-Gated Curated Sources Catalog
-    auto *catGroup = new QGroupBox(tr("Hardware-Gated Sources Catalog (Models, Apps & Tools)"), this);
+    auto *catGroup = new QGroupBox(tr("Hardware-Gated Sources Catalog (Models, Apps && Tools)"), this);
     auto *catLayout = new QVBoxLayout(catGroup);
 
     catalogTable_ = new QTableWidget(catGroup);

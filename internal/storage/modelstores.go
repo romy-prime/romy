@@ -212,3 +212,44 @@ func PrepareUnifiedStorage(storageCfg config.StorageSettings, modelCfg config.Mo
 	}
 	return created, nil
 }
+
+// CheckPathWritable verifies (read-only) that the current Romy Core process can
+// stat and write to targetPath (or its nearest existing ancestor if targetPath
+// does not exist yet). Returns an empty string when accessible, or a clear
+// plain-English diagnostic explaining permission / systemd sandbox blockers.
+func CheckPathWritable(targetPath string) string {
+	clean := filepath.Clean(targetPath)
+	if clean == "" || clean == "." {
+		return "Storage path is empty."
+	}
+	probe := clean
+	for {
+		info, err := os.Stat(probe)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Sprintf("Path %q exists but is not a directory.", probe)
+			}
+			if syscall.Access(probe, 2) != nil {
+				return fmt.Sprintf(
+					"Romy Core cannot write to %q (permission denied). Ensure the romycore service user owns or has group write access, and if running under systemd (romy.service) check ReadWritePaths= and ProtectHome=.",
+					probe,
+				)
+			}
+			return ""
+		}
+		if errors.Is(err, os.ErrPermission) {
+			return fmt.Sprintf(
+				"Romy Core cannot access %q (%v). If running under systemd (romy.service), ProtectHome=true blocks paths under /home unless a drop-in sets ProtectHome=read-only and ReadWritePaths=%s.",
+				probe, err, clean,
+			)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Sprintf("Cannot inspect %q: %v", probe, err)
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return fmt.Sprintf("No existing parent directory found for %q.", clean)
+		}
+		probe = parent
+	}
+}

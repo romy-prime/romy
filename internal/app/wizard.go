@@ -66,6 +66,7 @@ type WizardPreview struct {
 	PlannedPipes         []WizardPipePlan            `json:"planned_pipes"`
 	UserChoices          []string                    `json:"user_choices"`
 	HandledAutomatically []string                    `json:"handled_automatically"`
+	StorageBlockers      []string                    `json:"storage_blockers,omitempty"`
 	Warnings             []string                    `json:"warnings,omitempty"`
 }
 
@@ -126,7 +127,7 @@ func (s *Service) PreviewSetupWizard(ctx context.Context, req WizardPreviewReque
 	capOptions := buildWizardCapabilities(catalogItems)
 	selectedCaps := normalizeSelectedCapabilities(req.SelectedCapabilities, capOptions)
 
-	plannedPipes := buildWizardPipePlans(cfg, profile, layout.OllamaModels)
+	plannedPipes := s.buildWizardPipePlans(cfg, profile, layout.OllamaModels)
 
 	userChoices := []string{
 		fmt.Sprintf("Unified storage root: %s (models, contexts, ComfyUI, runtimes, and workspace live together off the OS disk)", layout.Root),
@@ -176,6 +177,21 @@ func (s *Service) PreviewSetupWizard(ctx context.Context, req WizardPreviewReque
 		}
 	}
 
+	var storageBlockers []string
+	if msg := storage.CheckPathWritable(layout.Root); msg != "" {
+		storageBlockers = append(storageBlockers, msg)
+	}
+	if !req.KeepExistingModelRoot && layout.ModelsRoot != "" && !strings.HasPrefix(layout.ModelsRoot, layout.Root+string(filepath.Separator)) && layout.ModelsRoot != layout.Root {
+		if msg := storage.CheckPathWritable(layout.ModelsRoot); msg != "" {
+			storageBlockers = append(storageBlockers, msg)
+		}
+	}
+	if layout.AssetArchive != "" {
+		if msg := storage.CheckPathWritable(layout.AssetArchive); msg != "" {
+			storageBlockers = append(storageBlockers, msg)
+		}
+	}
+
 	var warnings []string
 	if coachWarn != "" {
 		warnings = append(warnings, coachWarn)
@@ -195,6 +211,7 @@ func (s *Service) PreviewSetupWizard(ctx context.Context, req WizardPreviewReque
 		PlannedPipes:         plannedPipes,
 		UserChoices:          userChoices,
 		HandledAutomatically: handled,
+		StorageBlockers:      storageBlockers,
 		Warnings:             warnings,
 	}, nil
 }
@@ -530,7 +547,7 @@ func normalizeSelectedCapabilities(requested []string, available []WizardCapabil
 	return out
 }
 
-func buildWizardPipePlans(cfg config.Config, profile advisor.HardwareProfile, sharedOllamaStore string) []WizardPipePlan {
+func (s *Service) buildWizardPipePlans(cfg config.Config, profile advisor.HardwareProfile, sharedOllamaStore string) []WizardPipePlan {
 	plans := make([]WizardPipePlan, 0, len(cfg.Backends)+len(profile.DetectedPipes))
 	usedPorts := map[int]bool{}
 	usedIDs := map[string]bool{}
@@ -542,14 +559,19 @@ func buildWizardPipePlans(cfg config.Config, profile advisor.HardwareProfile, sh
 			usedPorts[port] = true
 		}
 		if hasManagedRuntime(cfg, b.ID) {
+			tags := s.ComputeBackendDisplayTags(b)
+			effectiveTarget := normalizeTargetClass(b.ExecutionTarget)
+			if effectiveTarget == "auto" {
+				effectiveTarget = normalizeTargetClass(tags.ComputeTag)
+			}
 			if strings.EqualFold(b.Provider, "ollama") {
-				existingManagedOllamaTargets[normalizeTargetClass(b.ExecutionTarget)] = true
+				existingManagedOllamaTargets[effectiveTarget] = true
 			}
 			plans = append(plans, WizardPipePlan{
 				BackendID:       b.ID,
 				Name:            b.Name,
 				Provider:        b.Provider,
-				ComputeClass:    b.ExecutionTarget,
+				ComputeClass:    effectiveTarget,
 				BaseURL:         b.BaseURL,
 				Port:            extractURLPort(b.BaseURL),
 				SharedStorePath: b.StoragePath,
@@ -598,6 +620,7 @@ func buildWizardPipePlans(cfg config.Config, profile advisor.HardwareProfile, sh
 		case "vulkan":
 			env["OLLAMA_VULKAN"] = "1"
 		case "cpu":
+			env["OLLAMA_NUM_GPU"] = "0"
 			env["CUDA_VISIBLE_DEVICES"] = ""
 			env["ROCR_VISIBLE_DEVICES"] = ""
 		}
@@ -621,14 +644,15 @@ func buildWizardPipePlans(cfg config.Config, profile advisor.HardwareProfile, sh
 }
 
 func normalizeTargetClass(target string) string {
-	switch strings.ToLower(strings.TrimSpace(target)) {
-	case "cuda", "gpu":
+	lower := strings.ToLower(strings.TrimSpace(target))
+	switch {
+	case lower == "cuda" || lower == "gpu" || strings.Contains(lower, "cuda"):
 		return "cuda"
-	case "vulkan", "igpu":
+	case lower == "vulkan" || lower == "igpu" || strings.Contains(lower, "vulkan"):
 		return "vulkan"
-	case "rocm":
+	case lower == "rocm" || strings.Contains(lower, "rocm"):
 		return "rocm"
-	case "cpu":
+	case lower == "cpu":
 		return "cpu"
 	default:
 		return "auto"

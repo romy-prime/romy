@@ -52,7 +52,7 @@ PipelinesPage::PipelinesPage(CoreApiClient *api, QWidget *parent)
     layout->addWidget(intro);
 
     // Top: Pipeline Readiness
-    auto *pipesGroup = new QGroupBox(tr("Pipelines & Auto-Selected Compute Pipes"), this);
+    auto *pipesGroup = new QGroupBox(tr("Pipelines && Auto-Selected Compute Pipes"), this);
     auto *pipesLayout = new QVBoxLayout(pipesGroup);
     pipelinesTable_ = new QTableWidget(pipesGroup);
     setupGrid(pipelinesTable_, {

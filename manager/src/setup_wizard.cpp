@@ -100,17 +100,21 @@ void SetupWizardDialog::buildUi()
 
     auto *footer = new QHBoxLayout;
     cancelButton_ = new QPushButton(tr("Cancel"), this);
+    recheckButton_ = new QPushButton(tr("Re-check Plan"), this);
+    recheckButton_->setVisible(false);
     backButton_ = new QPushButton(tr("← Back"), this);
     nextButton_ = new QPushButton(tr("Next →"), this);
     nextButton_->setObjectName(QStringLiteral("primaryBtn"));
 
     footer->addWidget(cancelButton_);
+    footer->addWidget(recheckButton_);
     footer->addStretch(1);
     footer->addWidget(backButton_);
     footer->addWidget(nextButton_);
     root->addLayout(footer);
 
     connect(cancelButton_, &QPushButton::clicked, this, &QDialog::reject);
+    connect(recheckButton_, &QPushButton::clicked, this, &SetupWizardDialog::requestPreview);
     connect(backButton_, &QPushButton::clicked, this, &SetupWizardDialog::goBack);
     connect(nextButton_, &QPushButton::clicked, this, &SetupWizardDialog::goNextOrFinish);
 }
@@ -122,7 +126,7 @@ QWidget *SetupWizardDialog::buildStep1Welcome()
     layout->setContentsMargins(0, 4, 0, 4);
     layout->setSpacing(12);
 
-    auto *hwBox = new QGroupBox(tr("Detected Hardware & Compute Pipes"), page);
+    auto *hwBox = new QGroupBox(tr("Detected Hardware && Compute Pipes"), page);
     auto *hwLayout = new QVBoxLayout(hwBox);
 
     hwTierLabel_ = new QLabel(tr("Scanning hardware…"), hwBox);
@@ -297,7 +301,7 @@ QWidget *SetupWizardDialog::buildStep4Review()
     userLayout->addWidget(userChoicesEdit_);
     layout->addWidget(userBox);
 
-    auto *autoBox = new QGroupBox(tr("Handled Automatically by Romy & Coach"), page);
+    auto *autoBox = new QGroupBox(tr("Handled Automatically by Romy && Coach"), page);
     auto *autoLayout = new QVBoxLayout(autoBox);
     handledAutoEdit_ = new QPlainTextEdit(autoBox);
     handledAutoEdit_->setReadOnly(true);
@@ -308,7 +312,7 @@ QWidget *SetupWizardDialog::buildStep4Review()
     auto *optsRow = new QHBoxLayout;
     autoStartPipesCheck_ = new QCheckBox(tr("Start newly configured compute pipes automatically"), page);
     autoStartPipesCheck_->setChecked(true);
-    pullCoachCheck_ = new QCheckBox(tr("Download & auto-assign Coach model if not yet installed"), page);
+    pullCoachCheck_ = new QCheckBox(tr("Download && auto-assign Coach model if not yet installed"), page);
     pullCoachCheck_->setChecked(true);
     optsRow->addWidget(autoStartPipesCheck_);
     optsRow->addWidget(pullCoachCheck_);
@@ -380,7 +384,7 @@ void SetupWizardDialog::populateFromSetup(const QJsonObject &setup)
     storageRootEdit_->setText(rootPath);
     if (!existingModels.isEmpty() && existingModels != QDir(rootPath).filePath(QStringLiteral("models"))) {
         keepExistingModelsCheck_->setText(
-            tr("Keep existing model store at %1 (place contexts, ComfyUI, runtimes & workspace under the new root)")
+            tr("Keep existing model store at %1 (place contexts, ComfyUI, runtimes && workspace under the new root)")
                 .arg(existingModels));
         keepExistingModelsCheck_->setChecked(true);
         keepExistingModelsCheck_->setVisible(true);
@@ -496,6 +500,8 @@ void SetupWizardDialog::updateStepUi()
     const int idx = steps_->currentIndex();
     backButton_->setEnabled(idx > 0 && !applying_);
     cancelButton_->setEnabled(!applying_);
+    recheckButton_->setVisible(idx == 3);
+    recheckButton_->setEnabled(!applying_);
 
     switch (idx) {
     case 0:
@@ -519,8 +525,8 @@ void SetupWizardDialog::updateStepUi()
     case 3:
         stepHeaderLabel_->setText(tr("Step 4 of 4 — Review & Finish"));
         stepSubLabel_->setText(tr("Here are the choices you made and everything Romy will handle automatically."));
-        nextButton_->setText(applying_ ? tr("Setting Up Romy…") : tr("Finish & Set Up Romy"));
-        nextButton_->setEnabled(!applying_ && previewReady_);
+        nextButton_->setText(applying_ ? tr("Setting Up Romy…") : tr("Finish && Set Up Romy"));
+        nextButton_->setEnabled(!applying_ && previewReady_ && !hasStorageBlockers_);
         break;
     }
 }
@@ -641,17 +647,34 @@ void SetupWizardDialog::handleResponse(const QString &endpoint, const QJsonObjec
         }
         handledAutoEdit_->setPlainText(autoLines.join(QLatin1Char('\n')));
 
+        QStringList blockers;
+        for (const QJsonValue &v : previewData_.value(QStringLiteral("storage_blockers")).toArray()) {
+            blockers << QStringLiteral("✖ %1").arg(v.toString());
+        }
+        hasStorageBlockers_ = !blockers.isEmpty();
+
         QStringList warns;
         for (const QJsonValue &v : previewData_.value(QStringLiteral("warnings")).toArray()) {
             warns << QStringLiteral("• %1").arg(v.toString());
         }
-        if (!warns.isEmpty()) {
-            warningsLabel_->setText(warns.join(QLatin1Char('\n')));
+        if (hasStorageBlockers_) {
+            QString combined = blockers.join(QLatin1Char('\n'));
+            if (!warns.isEmpty()) {
+                combined += QStringLiteral("\n") + warns.join(QLatin1Char('\n'));
+            }
+            warningsLabel_->setText(combined);
+            warningsLabel_->setStyleSheet(QStringLiteral("color: #f87171; font-weight: 600;"));
             warningsLabel_->setVisible(true);
+            statusLabel_->setText(tr("Storage permission issue detected — resolve it above and click Re-check Plan."));
+        } else if (!warns.isEmpty()) {
+            warningsLabel_->setText(warns.join(QLatin1Char('\n')));
+            warningsLabel_->setStyleSheet(QStringLiteral("color: #fbbf24;"));
+            warningsLabel_->setVisible(true);
+            statusLabel_->setText(tr("Plan validated. Nothing has been changed yet — click Finish & Set Up Romy to apply."));
         } else {
             warningsLabel_->setVisible(false);
+            statusLabel_->setText(tr("Plan validated. Nothing has been changed yet — click Finish & Set Up Romy to apply."));
         }
-        statusLabel_->setText(tr("Plan validated. Nothing has been changed yet — click Finish & Set Up Romy to apply."));
         updateStepUi();
         return;
     }

@@ -55,11 +55,13 @@ private:
     QJsonObject previewData_;
     bool applying_ = false;
     bool previewReady_ = false;
+    bool hasStorageBlockers_ = false;
 
     QLabel *stepHeaderLabel_ = nullptr;
     QLabel *stepSubLabel_ = nullptr;
     QStackedWidget *steps_ = nullptr;
     QPushButton *backButton_ = nullptr;
+    QPushButton *recheckButton_ = nullptr;
     QPushButton *nextButton_ = nullptr;
     QPushButton *cancelButton_ = nullptr;
     QLabel *statusLabel_ = nullptr;

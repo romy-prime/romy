@@ -128,7 +128,7 @@ ImportsPage::ImportsPage(CoreApiClient *api, QWidget *parent)
     form->addRow(tr("Import preview"), previewSummary_);
     importLayout->addWidget(selectGroup);
 
-    auto *historyGroup = new QGroupBox(tr("Manage Import History & Separate Original Removal"), importTab);
+    auto *historyGroup = new QGroupBox(tr("Manage Import History && Separate Original Removal"), importTab);
     auto *historyLayout = new QVBoxLayout(historyGroup);
 
     importsTable_ = new QTableWidget(historyGroup);

@@ -125,6 +125,9 @@ func runtimeComputeHint(rt *config.ProviderRuntime) string {
 	if v := strings.TrimSpace(rt.Environment["OLLAMA_NUM_GPU"]); v == "0" {
 		return "CPU"
 	}
+	if v := strings.ToLower(strings.TrimSpace(rt.Environment["OLLAMA_LLM_LIBRARY"])); strings.HasPrefix(v, "cpu") {
+		return "CPU"
+	}
 	if v := strings.TrimSpace(rt.Environment["CUDA_VISIBLE_DEVICES"]); v != "" && v != "-1" && !strings.EqualFold(v, "none") {
 		return "CUDA"
 	}
@@ -135,6 +138,9 @@ func runtimeComputeHint(rt *config.ProviderRuntime) string {
 		return "ROCm"
 	}
 	if v := strings.TrimSpace(rt.Environment["GGML_VK_VISIBLE_DEVICES"]); v != "" && v != "-1" {
+		return "Vulkan"
+	}
+	if v := strings.ToLower(strings.TrimSpace(rt.Environment["OLLAMA_VULKAN"])); v == "1" || v == "true" {
 		return "Vulkan"
 	}
 	for i := 0; i < len(rt.Args); i++ {

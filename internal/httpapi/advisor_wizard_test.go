@@ -177,3 +177,87 @@ func TestAdvisorSetupWizardPreviewAndApplyUnifiedStorage(t *testing.T) {
 		t.Fatalf("wizard probed external unowned service %d time(s); must be 0", externalHits)
 	}
 }
+
+func TestAdvisorSetupWizardDoesNotDuplicateExistingUnverifiedManagedPipesAndDetectsUnwritableRoot(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ROMY_CONFIG_DIR", filepath.Join(home, "cfg"))
+	t.Setenv("ROMY_STATE_DIR", filepath.Join(home, "state"))
+	t.Setenv("ROMY_DATA_DIR", filepath.Join(home, "data"))
+
+	svc, err := app.NewService(filepath.Join(home, "cfg", "config.json"), filepath.Join(home, "state", "jobs.json"))
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close(context.Background())
+
+	// Register 3 existing managed Ollama pipes with legacy execution_target="unverified"
+	// whose runtime env vars identify CUDA, Vulkan, and CPU (just like ZN2).
+	slots := []struct {
+		id  string
+		url string
+		env map[string]string
+	}{
+		{"ollama-local", "http://127.0.0.1:11434", map[string]string{"CUDA_VISIBLE_DEVICES": "0"}},
+		{"ollama-legacy-11435", "http://127.0.0.1:11435", map[string]string{"OLLAMA_VULKAN": "1"}},
+		{"ollama-legacy-11436", "http://127.0.0.1:11436", map[string]string{"CUDA_VISIBLE_DEVICES": "", "ROCR_VISIBLE_DEVICES": "", "OLLAMA_LLM_LIBRARY": "cpu_avx512"}},
+	}
+	for _, sl := range slots {
+		if err := svc.AddBackend(config.Backend{
+			ID:              sl.id,
+			Name:            sl.id,
+			Provider:        "ollama",
+			BaseURL:         sl.url,
+			Enabled:         true,
+			ExecutionTarget: "unverified",
+		}); err != nil {
+			t.Fatalf("AddBackend %s: %v", sl.id, err)
+		}
+		if err := svc.RegisterRuntime(config.ProviderRuntime{
+			BackendID:   sl.id,
+			Management:  "managed",
+			Executable:  "ollama",
+			Args:        []string{"serve"},
+			Environment: sl.env,
+		}); err != nil {
+			t.Fatalf("RegisterRuntime %s: %v", sl.id, err)
+		}
+	}
+
+	handler := New(svc, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	// Create a read-only parent dir to verify Preview catches storage_blockers before Finish.
+	roDir := filepath.Join(home, "readonly-mount")
+	if err := os.MkdirAll(roDir, 0o555); err != nil {
+		t.Fatalf("mkdir roDir: %v", err)
+	}
+	defer os.Chmod(roDir, 0o755)
+
+	prevResp := requestJSON(t, handler, http.MethodPost, "/api/v1/advisor/setup/preview", map[string]any{
+		"storage_root": filepath.Join(roDir, "romy"),
+	})
+	if prevResp.Code != http.StatusOK {
+		t.Fatalf("preview status = %d: %s", prevResp.Code, prevResp.Body.String())
+	}
+	var payload struct {
+		Preview struct {
+			PlannedPipes []struct {
+				BackendID  string `json:"backend_id"`
+				Provider   string `json:"provider"`
+				WillCreate bool   `json:"will_create"`
+			} `json:"planned_pipes"`
+			StorageBlockers []string `json:"storage_blockers"`
+		} `json:"preview"`
+	}
+	if err := json.Unmarshal(prevResp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode preview: %v", err)
+	}
+	for _, p := range payload.Preview.PlannedPipes {
+		if p.WillCreate && p.Provider == "ollama" {
+			t.Fatalf("expected zero duplicate Ollama pipes when CUDA/Vulkan/CPU are already managed, got planned %+v", p)
+		}
+	}
+	if os.Geteuid() != 0 && len(payload.Preview.StorageBlockers) == 0 {
+		t.Fatalf("expected non-empty storage_blockers for read-only storage root")
+	}
+}
