@@ -33,14 +33,27 @@ type Diagnostics struct {
 // changing or deleting any files. Missing paths are checked against their
 // nearest existing ancestor so the UI can show the filesystem that would hold them.
 func Inspect(settings config.StorageSettings) Diagnostics {
-	locations := []config.DirectorySetting{
-		settings.FastWorkspace,
+	locations := make([]config.DirectorySetting, 0, 10)
+	if strings.TrimSpace(settings.Root.Path) != "" {
+		locations = append(locations, settings.Root)
+	}
+	locations = append(locations, settings.FastWorkspace)
+	if strings.TrimSpace(settings.Contexts.Path) != "" {
+		locations = append(locations, settings.Contexts)
+	}
+	if strings.TrimSpace(settings.ComfyUI.Path) != "" {
+		locations = append(locations, settings.ComfyUI)
+	}
+	if strings.TrimSpace(settings.Runtimes.Path) != "" {
+		locations = append(locations, settings.Runtimes)
+	}
+	locations = append(locations,
 		settings.KnowledgeBase,
 		settings.RenderStaging,
 		settings.Projects,
 		settings.DocumentIntake,
 		settings.AssetArchive,
-	}
+	)
 	out := Diagnostics{Checked: make([]DirectoryStatus, 0, len(locations))}
 	mounts := readMounts("/proc/self/mountinfo")
 	for _, loc := range locations {

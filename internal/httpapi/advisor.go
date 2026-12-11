@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"romy/internal/app"
 )
 
 func (s *Server) advisorSetup(w http.ResponseWriter, r *http.Request) {
@@ -13,6 +15,48 @@ func (s *Server) advisorSetup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":    true,
 		"setup": s.app.AdvisorSetup(ctx),
+	})
+}
+
+func (s *Server) advisorSetupPreview(w http.ResponseWriter, r *http.Request) {
+	var body app.WizardPreviewRequest
+	if err := decodeBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	preview, err := s.app.PreviewSetupWizard(ctx, body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"preview": preview,
+	})
+}
+
+func (s *Server) advisorSetupApply(w http.ResponseWriter, r *http.Request) {
+	var body app.WizardApplyRequest
+	if err := decodeBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !body.Approved {
+		writeError(w, http.StatusBadRequest, "approved=true is required before Romy applies Setup Wizard changes")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	result, err := s.app.ApplySetupWizard(ctx, body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"result": result,
 	})
 }
 

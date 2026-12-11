@@ -42,7 +42,11 @@ type DirectorySetting struct {
 }
 
 type StorageSettings struct {
+	Root                 DirectorySetting `json:"root,omitempty"`
 	FastWorkspace        DirectorySetting `json:"fast_workspace"`
+	Contexts             DirectorySetting `json:"contexts,omitempty"`
+	ComfyUI              DirectorySetting `json:"comfyui,omitempty"`
+	Runtimes             DirectorySetting `json:"runtimes,omitempty"`
 	KnowledgeBase        DirectorySetting `json:"knowledge_base"`
 	RenderStaging        DirectorySetting `json:"render_staging"`
 	Projects             DirectorySetting `json:"projects"`
@@ -50,6 +54,27 @@ type StorageSettings struct {
 	AssetArchive         DirectorySetting `json:"asset_archive"`
 	StageArchiveOnDemand bool             `json:"stage_archive_on_demand"`
 	StagingCleanupPolicy string           `json:"staging_cleanup_policy"` // manual, after_success, after_delivery
+}
+
+// UnifiedStorageLayout describes the complete Romy directory hierarchy derived
+// from one user-selected top-level storage root (e.g., on a dedicated fast SSD)
+// so models, contexts, runtimes, ComfyUI assets, and workspaces live together
+// off the OS root filesystem.
+type UnifiedStorageLayout struct {
+	Root           string `json:"root"`
+	ModelsRoot     string `json:"models_root"`
+	OllamaModels   string `json:"ollama_models"`
+	LlamaCPPModels string `json:"llama_cpp_models"`
+	ComfyUIModels  string `json:"comfyui_models"`
+	Contexts       string `json:"contexts"`
+	ComfyUI        string `json:"comfyui"`
+	Runtimes       string `json:"runtimes"`
+	FastWorkspace  string `json:"fast_workspace"`
+	RenderStaging  string `json:"render_staging"`
+	Projects       string `json:"projects"`
+	DocumentIntake string `json:"document_intake"`
+	KnowledgeBase  string `json:"knowledge_base"`
+	AssetArchive   string `json:"asset_archive,omitempty"`
 }
 
 type ProviderModelStore struct {
@@ -307,7 +332,11 @@ func DefaultStorageSettings() StorageSettings {
 	fastRoot := defaultFastStorageRoot(dataRoot)
 	kbRoot := defaultKnowledgeBaseRoot(dataRoot)
 	return StorageSettings{
+		Root:                 DirectorySetting{Label: "Unified Romy root", Path: dataRoot, Enabled: true},
 		FastWorkspace:        DirectorySetting{Label: "Knowledge and staging SSD", Path: fastRoot, Enabled: true},
+		Contexts:             DirectorySetting{Label: "Context & session cache", Path: filepath.Join(dataRoot, "contexts"), Enabled: true},
+		ComfyUI:              DirectorySetting{Label: "ComfyUI app & workflows", Path: filepath.Join(dataRoot, "comfyui"), Enabled: true},
+		Runtimes:             DirectorySetting{Label: "Managed runtimes & venvs", Path: filepath.Join(dataRoot, "runtimes"), Enabled: true},
 		KnowledgeBase:        DirectorySetting{Label: "Knowledge collections", Path: kbRoot, Enabled: true},
 		RenderStaging:        DirectorySetting{Label: "Temporary render staging", Path: filepath.Join(fastRoot, "render-staging"), Enabled: true},
 		Projects:             DirectorySetting{Label: "Projects", Path: filepath.Join(dataRoot, "workspace", "projects"), Enabled: true},
@@ -316,6 +345,154 @@ func DefaultStorageSettings() StorageSettings {
 		StageArchiveOnDemand: true,
 		StagingCleanupPolicy: "manual",
 	}
+}
+
+// DeriveUnifiedStorageLayout computes the complete single-root directory layout
+// under one user-selected top-level path (e.g. a dedicated fast SSD such as
+// /srv/romy or the portable XDG default ~/.local/share/romy) so models,
+// contexts, runtimes, ComfyUI, and workspace staging stay off the OS root disk.
+func DeriveUnifiedStorageLayout(rootPath string) (UnifiedStorageLayout, error) {
+	root, err := ExpandUserPath(rootPath)
+	if err != nil {
+		return UnifiedStorageLayout{}, fmt.Errorf("unified storage root: %w", err)
+	}
+	modelsRoot := filepath.Join(root, "models")
+	ollamaStore, err := SuggestedProviderStorePath(modelsRoot, "ollama")
+	if err != nil {
+		return UnifiedStorageLayout{}, err
+	}
+	llamaStore, err := SuggestedProviderStorePath(modelsRoot, "llama.cpp")
+	if err != nil {
+		return UnifiedStorageLayout{}, err
+	}
+	comfyStore, err := SuggestedProviderStorePath(modelsRoot, "comfyui")
+	if err != nil {
+		return UnifiedStorageLayout{}, err
+	}
+	workspace := filepath.Join(root, "workspace")
+	return UnifiedStorageLayout{
+		Root:           root,
+		ModelsRoot:     modelsRoot,
+		OllamaModels:   ollamaStore,
+		LlamaCPPModels: llamaStore,
+		ComfyUIModels:  comfyStore,
+		Contexts:       filepath.Join(root, "contexts"),
+		ComfyUI:        filepath.Join(root, "comfyui"),
+		Runtimes:       filepath.Join(root, "runtimes"),
+		FastWorkspace:  workspace,
+		RenderStaging:  filepath.Join(workspace, "render-staging"),
+		Projects:       filepath.Join(workspace, "projects"),
+		DocumentIntake: filepath.Join(workspace, "document-intake"),
+		KnowledgeBase:  filepath.Join(workspace, "knowledge-base"),
+	}, nil
+}
+
+// ApplyUnifiedStorageRoot updates Storage and (unless keepExistingModelRoot is
+// true) ModelStorage to live cleanly under one user-selected top-level root.
+// It never creates, moves, or deletes files on disk.
+func ApplyUnifiedStorageRoot(cfg *Config, rootPath string, keepExistingModelRoot bool, assetArchivePath string) (UnifiedStorageLayout, error) {
+	layout, err := DeriveUnifiedStorageLayout(rootPath)
+	if err != nil {
+		return UnifiedStorageLayout{}, err
+	}
+
+	nextStorage := cfg.Storage
+	nextStorage.Root = DirectorySetting{Label: "Unified Romy root", Path: layout.Root, Enabled: true}
+	nextStorage.FastWorkspace = DirectorySetting{Label: "Fast workspace", Path: layout.FastWorkspace, Enabled: true}
+	nextStorage.Contexts = DirectorySetting{Label: "Context & session cache", Path: layout.Contexts, Enabled: true}
+	nextStorage.ComfyUI = DirectorySetting{Label: "ComfyUI app & workflows", Path: layout.ComfyUI, Enabled: true}
+	nextStorage.Runtimes = DirectorySetting{Label: "Managed runtimes & venvs", Path: layout.Runtimes, Enabled: true}
+	nextStorage.RenderStaging = DirectorySetting{Label: "Temporary render staging", Path: layout.RenderStaging, Enabled: true}
+	nextStorage.Projects = DirectorySetting{Label: "Projects", Path: layout.Projects, Enabled: true}
+	nextStorage.DocumentIntake = DirectorySetting{Label: "Document intake", Path: layout.DocumentIntake, Enabled: true}
+	nextStorage.KnowledgeBase = DirectorySetting{Label: "Knowledge collections", Path: layout.KnowledgeBase, Enabled: true}
+
+	archiveTrim := strings.TrimSpace(assetArchivePath)
+	if archiveTrim != "" {
+		nextStorage.AssetArchive = DirectorySetting{
+			Label:   "Long-term asset archive",
+			Path:    archiveTrim,
+			Enabled: true,
+		}
+		layout.AssetArchive = archiveTrim
+	}
+
+	normStorage, err := NormalizeStorageSettings(nextStorage)
+	if err != nil {
+		return UnifiedStorageLayout{}, err
+	}
+	if normStorage.AssetArchive.Enabled {
+		layout.AssetArchive = normStorage.AssetArchive.Path
+	}
+
+	nextModels := cfg.ModelStorage
+	if keepExistingModelRoot && strings.TrimSpace(nextModels.Root.Path) != "" {
+		existingRoot, expandErr := ExpandUserPath(nextModels.Root.Path)
+		if expandErr != nil {
+			return UnifiedStorageLayout{}, expandErr
+		}
+		layout.ModelsRoot = existingRoot
+		if p, pErr := SuggestedProviderStorePath(existingRoot, "ollama"); pErr == nil {
+			layout.OllamaModels = p
+		}
+		if p, pErr := SuggestedProviderStorePath(existingRoot, "llama.cpp"); pErr == nil {
+			layout.LlamaCPPModels = p
+		}
+		if p, pErr := SuggestedProviderStorePath(existingRoot, "comfyui"); pErr == nil {
+			layout.ComfyUIModels = p
+		}
+	} else {
+		nextModels.Root = DirectorySetting{Label: "Model storage", Path: layout.ModelsRoot, Enabled: true}
+		for i := range nextModels.Stores {
+			if nextModels.Stores[i].Managed {
+				nextModels.Stores[i].Path = ""
+			}
+		}
+	}
+
+	ensureStore := func(id, provider, label string) {
+		for _, s := range nextModels.Stores {
+			if strings.EqualFold(s.Provider, provider) && s.Enabled {
+				return
+			}
+		}
+		nextModels.Stores = append(nextModels.Stores, ProviderModelStore{
+			ID:       id,
+			Provider: provider,
+			Label:    label,
+			Enabled:  true,
+			Managed:  true,
+			Source:   "managed",
+		})
+	}
+	ensureStore("ollama-shared", "ollama", "Ollama shared model store (all compute pipes)")
+	ensureStore("llama-cpp-shared", "llama.cpp", "llama.cpp shared GGUF store")
+	ensureStore("comfyui-shared", "comfyui", "ComfyUI shared checkpoints & models")
+
+	normModels, err := NormalizeModelStorageSettings(nextModels)
+	if err != nil {
+		return UnifiedStorageLayout{}, err
+	}
+
+	// Keep layout aligned with actual enabled provider store paths (e.g. if a user
+	// kept an existing custom/managed store path).
+	for _, st := range normModels.Stores {
+		if !st.Enabled {
+			continue
+		}
+		switch strings.ToLower(st.Provider) {
+		case "ollama":
+			layout.OllamaModels = st.Path
+		case "llama.cpp":
+			layout.LlamaCPPModels = st.Path
+		case "comfyui":
+			layout.ComfyUIModels = st.Path
+		}
+	}
+
+	cfg.Storage = normStorage
+	cfg.ModelStorage = normModels
+	return layout, nil
 }
 
 // DefaultModelStorageSettings returns a portable, per-user root. It does not
@@ -502,6 +679,9 @@ func ExpandUserPath(raw string) (string, error) {
 
 func NormalizeStorageSettings(in StorageSettings) (StorageSettings, error) {
 	defaults := DefaultStorageSettings()
+	if strings.TrimSpace(in.Root.Path) == "" {
+		in.Root = defaults.Root
+	}
 	if strings.TrimSpace(in.FastWorkspace.Path) == "" {
 		in.FastWorkspace = defaults.FastWorkspace
 	}
@@ -510,6 +690,26 @@ func NormalizeStorageSettings(in StorageSettings) (StorageSettings, error) {
 	}
 	if strings.TrimSpace(in.DocumentIntake.Path) == "" {
 		in.DocumentIntake = defaults.DocumentIntake
+	}
+
+	rootPath, err := ExpandUserPath(in.Root.Path)
+	if err != nil {
+		return in, fmt.Errorf("%s: %w", labelOr(in.Root.Label, "Unified Romy root"), err)
+	}
+	in.Root.Path = rootPath
+	in.Root.Enabled = true
+	if strings.TrimSpace(in.Root.Label) == "" {
+		in.Root.Label = "Unified Romy root"
+	}
+
+	if strings.TrimSpace(in.Contexts.Path) == "" {
+		in.Contexts.Path = filepath.Join(rootPath, "contexts")
+	}
+	if strings.TrimSpace(in.ComfyUI.Path) == "" {
+		in.ComfyUI.Path = filepath.Join(rootPath, "comfyui")
+	}
+	if strings.TrimSpace(in.Runtimes.Path) == "" {
+		in.Runtimes.Path = filepath.Join(rootPath, "runtimes")
 	}
 
 	// Resolve the chosen fast workspace before deriving child defaults. This is
@@ -529,6 +729,15 @@ func NormalizeStorageSettings(in StorageSettings) (StorageSettings, error) {
 	if strings.TrimSpace(in.FastWorkspace.Label) == "" {
 		in.FastWorkspace.Label = "Fast workspace"
 	}
+	if strings.TrimSpace(in.Contexts.Label) == "" {
+		in.Contexts.Label = "Context & session cache"
+	}
+	if strings.TrimSpace(in.ComfyUI.Label) == "" {
+		in.ComfyUI.Label = "ComfyUI app & workflows"
+	}
+	if strings.TrimSpace(in.Runtimes.Label) == "" {
+		in.Runtimes.Label = "Managed runtimes & venvs"
+	}
 	if strings.TrimSpace(in.KnowledgeBase.Label) == "" {
 		in.KnowledgeBase.Label = "Knowledge base"
 	}
@@ -545,7 +754,15 @@ func NormalizeStorageSettings(in StorageSettings) (StorageSettings, error) {
 		in.AssetArchive.Label = "Asset archive"
 	}
 
-	locations := []*DirectorySetting{&in.KnowledgeBase, &in.RenderStaging, &in.Projects, &in.DocumentIntake}
+	locations := []*DirectorySetting{
+		&in.Contexts,
+		&in.ComfyUI,
+		&in.Runtimes,
+		&in.KnowledgeBase,
+		&in.RenderStaging,
+		&in.Projects,
+		&in.DocumentIntake,
+	}
 	for _, loc := range locations {
 		resolved, err := ExpandUserPath(loc.Path)
 		if err != nil {
@@ -561,7 +778,7 @@ func NormalizeStorageSettings(in StorageSettings) (StorageSettings, error) {
 		if err != nil {
 			return in, fmt.Errorf("asset archive: %w", err)
 		}
-		if pathsOverlap(fastPath, resolved) {
+		if pathsOverlap(fastPath, resolved) || pathsOverlap(rootPath, resolved) {
 			return in, errors.New("asset archive must be separate from the fast workspace; choose a distinct volume or directory")
 		}
 		in.AssetArchive.Path = resolved

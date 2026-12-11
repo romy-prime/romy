@@ -573,6 +573,17 @@ func (s *Service) ModelCatalogue(ctx context.Context) modelcatalog.Snapshot {
 }
 
 func (s *Service) InstallModel(id, model string, approved bool) (jobs.Job, error) {
+	return s.installModelWithAutoAssign(id, model, "", approved)
+}
+
+// InstallModelAndAssign downloads a model into the managed shared store and,
+// once verified across all store consumers, automatically assigns it to
+// capabilityID (e.g. "coach.advise") so the user does not have to wire it up.
+func (s *Service) InstallModelAndAssign(id, model, capabilityID string, approved bool) (jobs.Job, error) {
+	return s.installModelWithAutoAssign(id, model, strings.TrimSpace(capabilityID), approved)
+}
+
+func (s *Service) installModelWithAutoAssign(id, model, autoAssignCap string, approved bool) (jobs.Job, error) {
 	if !approved {
 		return jobs.Job{}, errors.New("explicit user approval is required before downloading a model")
 	}
@@ -626,7 +637,7 @@ func (s *Service) InstallModel(id, model string, approved bool) (jobs.Job, error
 	}
 	s.pullCancels[job.ID] = pullCancel
 	s.pullsMu.Unlock()
-	go s.runModelPull(pullCtx, job.ID, b, model, adapter, binding, pullCancel)
+	go s.runModelPull(pullCtx, job.ID, b, model, adapter, binding, autoAssignCap, pullCancel)
 	// Return the provider's canonical identifier while retaining the exact
 	// submitted value in persisted job history and assignment records.
 	job.Model = normalizeProviderModelID(adapter, model)
@@ -659,7 +670,7 @@ func verifyModelAbsentFromStore(ctx context.Context, adapter providers.Adapter, 
 	return nil
 }
 
-func (s *Service) runModelPull(ctx context.Context, jobID string, b config.Backend, model string, adapter providers.Adapter, binding modelStoreBinding, cancel context.CancelFunc) {
+func (s *Service) runModelPull(ctx context.Context, jobID string, b config.Backend, model string, adapter providers.Adapter, binding modelStoreBinding, autoAssignCap string, cancel context.CancelFunc) {
 	defer cancel()
 	defer func() {
 		s.pullsMu.Lock()
@@ -787,10 +798,27 @@ func (s *Service) runModelPull(ctx context.Context, jobID string, b config.Backe
 			return
 		}
 	}
+	assignedNote := ""
+	if autoAssignCap != "" {
+		if _, ok := capabilities.Get(autoAssignCap); ok {
+			canonicalModel := normalizeProviderModelID(adapter, model)
+			if err := s.Config.Update(func(c *config.Config) error {
+				c.Assignments[autoAssignCap] = config.Assignment{
+					BackendID: b.ID,
+					Model:     canonicalModel,
+					UpdatedAt: time.Now().UTC(),
+					Source:    "coach-wizard",
+				}
+				return nil
+			}); err == nil {
+				assignedNote = fmt.Sprintf(" and auto-assigned to %s", autoAssignCap)
+			}
+		}
+	}
 	_ = s.Jobs.Update(jobID, func(j *jobs.Job) {
 		j.Status = "succeeded"
 		j.Progress = 100
-		j.Message = fmt.Sprintf("Model installed once in store %s and verified through %d backend endpoint(s)", binding.ID, len(binding.Consumers))
+		j.Message = fmt.Sprintf("Model installed once in store %s and verified through %d backend endpoint(s)%s", binding.ID, len(binding.Consumers), assignedNote)
 		j.FinishedAt = time.Now().UTC()
 	})
 }

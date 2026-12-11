@@ -699,7 +699,7 @@ paths:
   /advisor/setup:
     get:
       operationId: advisorSetup
-      summary: Detect host compute pipes (including CPU-only) and recommend appropriately sized Coach starter models
+      summary: Detect host compute pipes (including CPU-only), unified storage layout, capabilities, and auto-selected Coach starter model
       responses:
         '200':
           description: Hardware-adaptive onboarding plan and Coach recommendations
@@ -711,6 +711,68 @@ paths:
                 properties:
                   ok: { type: boolean, const: true }
                   setup: { type: object, additionalProperties: true }
+  /advisor/setup/preview:
+    post:
+      operationId: advisorSetupPreview
+      summary: Preview unified top-level storage layout, shared model store wiring, compute pipes, and automatic Coach selection without mutating disk or config
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                storage_root: { type: string }
+                keep_existing_model_root: { type: boolean }
+                asset_archive_path: { type: string }
+                selected_capabilities:
+                  type: array
+                  items: { type: string }
+                coach_model_override: { type: string }
+      responses:
+        '200':
+          description: Read-only Setup Wizard preview separating user choices from automatic Core actions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, preview]
+                properties:
+                  ok: { type: boolean, const: true }
+                  preview: { type: object, additionalProperties: true }
+  /advisor/setup/apply:
+    post:
+      operationId: advisorSetupApply
+      summary: Apply the explicitly approved unified storage layout, shared-store compute pipe wiring, and automatic Coach assignment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approved]
+              properties:
+                approved: { type: boolean }
+                storage_root: { type: string }
+                keep_existing_model_root: { type: boolean }
+                asset_archive_path: { type: string }
+                selected_capabilities:
+                  type: array
+                  items: { type: string }
+                coach_model_override: { type: string }
+                auto_start_pipes: { type: boolean }
+                pull_coach_model: { type: boolean }
+      responses:
+        '200':
+          description: Applied unified storage, managed compute pipes, and Coach auto-assignment result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, result]
+                properties:
+                  ok: { type: boolean, const: true }
+                  result: { type: object, additionalProperties: true }
   /advisor/catalog:
     get:
       operationId: advisorCatalog

@@ -110,9 +110,19 @@ MainWindow::MainWindow(QWidget *parent)
     connect(homePage_, &HomePage::openPipelinesRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(1);
     });
+    connect(homePage_, &HomePage::openImportsRequested, this, [this]() {
+        if (navList_) navList_->setCurrentRow(3);
+    });
+    connect(homePage_, &HomePage::openStorageRequested, this, [this]() {
+        if (navList_) navList_->setCurrentRow(4);
+    });
     connect(homePage_, &HomePage::openAdvancedRuntimeRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(5);
         if (pages_) pages_->setCurrentIndex(4);
+    });
+    connect(homePage_, &HomePage::setupWizardCompleted, this, [this]() {
+        refreshOverview();
+        refreshStorage();
     });
     connect(pipelinesPage_, &PipelinesPage::openCatalogRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(2);

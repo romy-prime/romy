@@ -150,3 +150,65 @@ func PrepareModelStorage(settings config.ModelStorageSettings, approved bool) ([
 	}
 	return created, nil
 }
+
+// PrepareUnifiedStorage creates all enabled unified Romy directories under the
+// chosen top-level root (models, contexts, comfyui, runtimes, workspace, etc.)
+// only after explicit approval. Existing files are never moved or deleted.
+func PrepareUnifiedStorage(storageCfg config.StorageSettings, modelCfg config.ModelStorageSettings, approved bool) ([]string, error) {
+	if !approved {
+		return nil, errors.New("explicit approval is required before creating unified Romy storage directories")
+	}
+	candidates := []config.DirectorySetting{
+		storageCfg.Root,
+		storageCfg.Contexts,
+		storageCfg.ComfyUI,
+		storageCfg.Runtimes,
+		storageCfg.FastWorkspace,
+		storageCfg.RenderStaging,
+		storageCfg.Projects,
+		storageCfg.DocumentIntake,
+	}
+	if storageCfg.AssetArchive.Enabled && storageCfg.AssetArchive.Path != "" {
+		candidates = append(candidates, storageCfg.AssetArchive)
+	}
+
+	seen := map[string]bool{}
+	created := make([]string, 0, len(candidates)+4)
+	for _, loc := range candidates {
+		if !loc.Enabled || loc.Path == "" {
+			continue
+		}
+		clean := filepath.Clean(loc.Path)
+		if seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		info, err := os.Stat(clean)
+		if err == nil {
+			if !info.IsDir() {
+				return created, fmt.Errorf("storage path %q exists but is not a directory", clean)
+			}
+			continue
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return created, fmt.Errorf("inspect storage path %q: %w", clean, err)
+		}
+		if err := os.MkdirAll(clean, 0o750); err != nil {
+			return created, fmt.Errorf("create storage path %q: %w", clean, err)
+		}
+		created = append(created, clean)
+	}
+
+	modelCreated, err := PrepareModelStorage(modelCfg, approved)
+	if err != nil {
+		return created, err
+	}
+	for _, p := range modelCreated {
+		clean := filepath.Clean(p)
+		if !seen[clean] {
+			seen[clean] = true
+			created = append(created, clean)
+		}
+	}
+	return created, nil
+}

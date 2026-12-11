@@ -32,6 +32,8 @@ add_executable(romy-manager
     src/pipelines_page.h
     src/runtime_page.cpp
     src/runtime_page.h
+    src/setup_wizard.cpp
+    src/setup_wizard.h
     src/core_api_client.cpp
     src/core_api_client.h
     resources/romy-manager.qrc

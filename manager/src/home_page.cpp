@@ -1,8 +1,9 @@
 #include "home_page.h"
+#include "setup_wizard.h"
 
 #include <QAbstractItemView>
-#include <QBrush>
 #include <QColor>
+#include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -10,11 +11,10 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QTableWidget>
-#include <QUrl>
+#include <QTimer>
 #include <QVBoxLayout>
 
 namespace {
@@ -75,8 +75,8 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     bannerTitle_->setWordWrap(true);
 
     bannerSummary_ = new QLabel(
-        tr("Romy inspects your actual GPUs, integrated graphics, or CPU-only memory to "
-           "recommend compute pipes and starter models sized for your machine."),
+        tr("Romy inspects your actual GPUs, integrated graphics, or CPU-only memory and lets "
+           "your Romy Coach handle compute pipes, unified storage, and model sizing automatically."),
         heroCard);
     bannerSummary_->setWordWrap(true);
 
@@ -84,9 +84,12 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     coachStatusLabel_->setWordWrap(true);
 
     auto *heroActions = new QHBoxLayout;
+    wizardButton_ = new QPushButton(tr("Launch Guided Setup Wizard…"), heroCard);
+    wizardButton_->setObjectName(QStringLiteral("primaryBtn"));
     auto *refreshBtn = new QPushButton(tr("Refresh"), heroCard);
     auto *catalogBtn = new QPushButton(tr("Browse Compatible Models & Tools →"), heroCard);
     auto *pipelinesBtn = new QPushButton(tr("View Pipelines & Possibilities →"), heroCard);
+    heroActions->addWidget(wizardButton_);
     heroActions->addWidget(refreshBtn);
     heroActions->addWidget(catalogBtn);
     heroActions->addWidget(pipelinesBtn);
@@ -98,58 +101,62 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     heroLayout->addLayout(heroActions);
     layout->addWidget(heroCard);
 
-    // Guided Setup & Starter Coach Section
-    setupGroup_ = new QGroupBox(tr("Guided Setup — Compute Pipes & Starter Coach Model"), content);
-    auto *setupLayout = new QVBoxLayout(setupGroup_);
+    // First-run / Quick Setup Callout (shown prominently when setup is incomplete)
+    wizardCard_ = new QGroupBox(tr("Guided Initial Setup — Coach Handles the Plumbing"), content);
+    auto *wizardLayout = new QVBoxLayout(wizardCard_);
+    wizardHintLabel_ = new QLabel(
+        tr("Run the step-by-step Setup Wizard to choose one storage location (such as a dedicated SSD) "
+           "for models, contexts, ComfyUI, and runtimes, pick what you want to do, and let Romy "
+           "automatically wire all compute pipes and assign your Coach model."),
+        wizardCard_);
+    wizardHintLabel_->setWordWrap(true);
+    auto *wizardCardActions = new QHBoxLayout;
+    auto *startWizardBtn = new QPushButton(tr("Start Step-by-Step Setup Wizard →"), wizardCard_);
+    startWizardBtn->setObjectName(QStringLiteral("primaryBtn"));
+    wizardCardActions->addWidget(startWizardBtn);
+    wizardCardActions->addStretch(1);
+    wizardLayout->addWidget(wizardHintLabel_);
+    wizardLayout->addLayout(wizardCardActions);
+    wizardCard_->setVisible(false);
+    layout->addWidget(wizardCard_);
 
-    auto *setupHint = new QLabel(
-        tr("1. Review the compute pipes detected on this computer (CPU-only is supported automatically when no GPU is present).\n"
-           "2. Pick a starter Coach model that fits your hardware. Models that cannot run properly on this machine are shown greyed out and cannot be selected."),
-        setupGroup_);
-    setupHint->setWordWrap(true);
-    setupLayout->addWidget(setupHint);
+    // "Things You May Want to Change or Select" — clean human-level summary
+    auto *choicesCard = new QGroupBox(tr("Things You May Want to Change or Select (Everything Else Is Handled)"), content);
+    auto *choicesLayout = new QVBoxLayout(choicesCard);
 
-    detectedPipesTable_ = new QTableWidget(setupGroup_);
-    initTable(detectedPipesTable_, {
-        tr("Detected Pipe"), tr("Compute"), tr("Usable Memory"), tr("Summary")
-    });
-    detectedPipesTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    detectedPipesTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    detectedPipesTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    detectedPipesTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
-    detectedPipesTable_->setMaximumHeight(130);
-    setupLayout->addWidget(detectedPipesTable_);
+    auto *form = new QFormLayout;
+    form->setHorizontalSpacing(16);
+    form->setVerticalSpacing(6);
+    storageRootValueLabel_ = new QLabel(tr("—"), choicesCard);
+    storageRootValueLabel_->setWordWrap(true);
+    sharedModelsValueLabel_ = new QLabel(tr("—"), choicesCard);
+    sharedModelsValueLabel_->setWordWrap(true);
+    contextsValueLabel_ = new QLabel(tr("—"), choicesCard);
+    contextsValueLabel_->setWordWrap(true);
+    coachSummaryValueLabel_ = new QLabel(tr("—"), choicesCard);
+    coachSummaryValueLabel_->setWordWrap(true);
+    discoveredValueLabel_ = new QLabel(tr("—"), choicesCard);
+    discoveredValueLabel_->setWordWrap(true);
 
-    auto *pipeActions = new QHBoxLayout;
-    setupPipeButton_ = new QPushButton(tr("Set Up Recommended Compute Pipe…"), setupGroup_);
-    auto *advancedBtn = new QPushButton(tr("Manage All Runtimes…"), setupGroup_);
-    pipeActions->addWidget(setupPipeButton_);
-    pipeActions->addWidget(advancedBtn);
-    pipeActions->addStretch(1);
-    setupLayout->addLayout(pipeActions);
+    form->addRow(tr("Unified storage root:"), storageRootValueLabel_);
+    form->addRow(tr("Shared model store (all pipes):"), sharedModelsValueLabel_);
+    form->addRow(tr("Contexts & ComfyUI location:"), contextsValueLabel_);
+    form->addRow(tr("Romy Coach (automatic):"), coachSummaryValueLabel_);
+    form->addRow(tr("Local discovered services:"), discoveredValueLabel_);
+    choicesLayout->addLayout(form);
 
-    coachTable_ = new QTableWidget(setupGroup_);
-    initTable(coachTable_, {
-        tr("Starter Coach Model"), tr("Fit"), tr("Best Pipe"), tr("Safe Context"),
-        tr("Status"), tr("Why It Fits / Doesn't Fit")
-    });
-    coachTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    coachTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    coachTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    coachTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    coachTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-    coachTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
-    coachTable_->setMaximumHeight(160);
-    setupLayout->addWidget(coachTable_);
-
-    auto *coachActions = new QHBoxLayout;
-    installCoachButton_ = new QPushButton(tr("Install / Set Selected Model as Coach…"), setupGroup_);
-    installCoachButton_->setEnabled(false);
-    coachActions->addWidget(installCoachButton_);
-    coachActions->addStretch(1);
-    setupLayout->addLayout(coachActions);
-
-    layout->addWidget(setupGroup_);
+    auto *quickBtns = new QHBoxLayout;
+    auto *changeStorageBtn = new QPushButton(tr("Change Storage or Capabilities (Wizard)…"), choicesCard);
+    auto *chooseModelsBtn = new QPushButton(tr("Select Models & Tools…"), choicesCard);
+    auto *importsBtn = new QPushButton(tr("Imports & Ownership…"), choicesCard);
+    auto *advancedBtn = new QPushButton(tr("Advanced Runtimes…"), choicesCard);
+    quickBtns->addWidget(changeStorageBtn);
+    quickBtns->addWidget(chooseModelsBtn);
+    quickBtns->addWidget(importsBtn);
+    quickBtns->addWidget(advancedBtn);
+    quickBtns->addStretch(1);
+    choicesLayout->addLayout(quickBtns);
+    layout->addWidget(choicesCard);
 
     // Live Managed Pipes & Workloads
     auto *liveGroup = new QGroupBox(tr("Live Compute Pipes & Current Workloads"), content);
@@ -211,14 +218,16 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     outer->addWidget(scroll);
 
     connect(refreshBtn, &QPushButton::clicked, this, &HomePage::refresh);
+    connect(wizardButton_, &QPushButton::clicked, this, &HomePage::launchSetupWizard);
+    connect(startWizardBtn, &QPushButton::clicked, this, &HomePage::launchSetupWizard);
+    connect(changeStorageBtn, &QPushButton::clicked, this, &HomePage::launchSetupWizard);
     connect(catalogBtn, &QPushButton::clicked, this, &HomePage::openCatalogRequested);
+    connect(chooseModelsBtn, &QPushButton::clicked, this, &HomePage::openCatalogRequested);
     connect(pipelinesBtn, &QPushButton::clicked, this, &HomePage::openPipelinesRequested);
+    connect(importsBtn, &QPushButton::clicked, this, &HomePage::openImportsRequested);
     connect(advancedBtn, &QPushButton::clicked, this, &HomePage::openAdvancedRuntimeRequested);
-    connect(setupPipeButton_, &QPushButton::clicked, this, &HomePage::setupRecommendedPipe);
-    connect(installCoachButton_, &QPushButton::clicked, this, &HomePage::installOrAssignCoach);
     connect(askCoachButton_, &QPushButton::clicked, this, &HomePage::askCoach);
     connect(taskInput_, &QLineEdit::returnPressed, this, &HomePage::askCoach);
-    connect(coachTable_, &QTableWidget::itemSelectionChanged, this, &HomePage::updateCoachButton);
 
     if (api_) {
         connect(api_, &CoreApiClient::requestSucceeded, this, &HomePage::handleResponse);
@@ -231,22 +240,40 @@ void HomePage::refresh()
     if (!api_) {
         return;
     }
-    statusLabel_->setText(tr("Refreshing hardware profile, live compute pipes, and Coach status…"));
+    statusLabel_->setText(tr("Refreshing hardware profile, unified storage, and Coach status…"));
     api_->getJson(QStringLiteral("advisor/setup"));
+}
+
+void HomePage::launchSetupWizard()
+{
+    if (!api_ || setupData_.isEmpty()) {
+        statusLabel_->setText(tr("Wait for Core hardware scan to finish before opening the wizard."));
+        return;
+    }
+    SetupWizardDialog dialog(api_, setupData_, this);
+    connect(&dialog, &SetupWizardDialog::setupCompleted, this, [this]() {
+        refresh();
+        emit setupWizardCompleted();
+    });
+    dialog.exec();
 }
 
 void HomePage::handleResponse(const QString &endpoint, const QJsonObject &response)
 {
     if (endpoint == QStringLiteral("advisor/setup")) {
         setupData_ = response.value(QStringLiteral("setup")).toObject();
-        const QJsonObject hw = setupData_.value(QStringLiteral("hardware_profile")).toObject();
-        detectedPipes_ = hw.value(QStringLiteral("detected_pipes")).toArray();
-        coachOptions_ = setupData_.value(QStringLiteral("coach_options")).toArray();
         livePipes_ = setupData_.value(QStringLiteral("live_pipes")).toArray();
         populateSetup();
-        populateCoachOptions();
         populateLivePipes();
-        statusLabel_->setText(tr("System profile and live pipe workloads updated."));
+        statusLabel_->setText(tr("System profile, unified storage, and live pipe workloads updated."));
+
+        const bool needsSetup = setupData_.value(QStringLiteral("needs_setup")).toBool();
+        const int managedCount = setupData_.value(QStringLiteral("managed_pipes_count")).toInt();
+        // Auto-open the guided wizard only on a truly uninitialized host (0 managed pipes).
+        if (needsSetup && managedCount == 0 && !autoPromptedWizard_) {
+            autoPromptedWizard_ = true;
+            QTimer::singleShot(150, this, &HomePage::launchSetupWizard);
+        }
         return;
     }
 
@@ -254,56 +281,12 @@ void HomePage::handleResponse(const QString &endpoint, const QJsonObject &respon
         populateCoachAdvice(response.value(QStringLiteral("advice")).toObject());
         return;
     }
-
-    if (endpoint == QStringLiteral("backends") && !pendingPipeBackendId_.isEmpty()
-        && !response.contains(QStringLiteral("backends"))) {
-        // Step 2 of guided pipe creation: register managed runtime.
-        api_->postJson(QStringLiteral("runtime/providers"), pendingPipeRuntime_);
-        return;
-    }
-
-    if (endpoint == QStringLiteral("runtime/providers") && !pendingPipeBackendId_.isEmpty()) {
-        const QString id = pendingPipeBackendId_;
-        pendingPipeBackendId_.clear();
-        pendingPipeRuntime_ = {};
-        statusLabel_->setText(tr("Starting managed compute pipe %1…").arg(id));
-        api_->postJson(QStringLiteral("runtime/providers/") + QString::fromUtf8(QUrl::toPercentEncoding(id))
-                           + QStringLiteral("/start"),
-                       {});
-        return;
-    }
-
-    if (endpoint.startsWith(QStringLiteral("runtime/providers/"))
-        && endpoint.endsWith(QStringLiteral("/start"))) {
-        statusLabel_->setText(tr("Compute pipe started. Refreshing overview…"));
-        refresh();
-        return;
-    }
-
-    if (endpoint == QStringLiteral("models/assignments/coach.advise")) {
-        statusLabel_->setText(tr("Coach model assigned."));
-        refresh();
-        return;
-    }
-
-    if (endpoint.endsWith(QStringLiteral("/models/install"))) {
-        statusLabel_->setText(tr("Coach model download queued. Once complete, select it here to assign as Coach."));
-        return;
-    }
 }
 
 void HomePage::handleFailure(const QString &endpoint, const QString &message)
 {
-    if (endpoint == QStringLiteral("advisor/setup")
-        || endpoint == QStringLiteral("advisor/recommend")
-        || endpoint == QStringLiteral("models/assignments/coach.advise")) {
+    if (endpoint == QStringLiteral("advisor/setup") || endpoint == QStringLiteral("advisor/recommend")) {
         statusLabel_->setText(tr("Error (%1): %2").arg(endpoint, message));
-    }
-    if (!pendingPipeBackendId_.isEmpty()
-        && (endpoint == QStringLiteral("backends") || endpoint == QStringLiteral("runtime/providers"))) {
-        pendingPipeBackendId_.clear();
-        pendingPipeRuntime_ = {};
-        QMessageBox::warning(this, tr("Guided Pipe Setup"), message);
     }
 }
 
@@ -312,302 +295,131 @@ void HomePage::populateSetup()
     const QJsonObject hw = setupData_.value(QStringLiteral("hardware_profile")).toObject();
     const QString tier = hw.value(QStringLiteral("tier_label")).toString(tr("Detected System"));
     const QString cpu = hw.value(QStringLiteral("cpu_model")).toString();
-    const double ram = hw.value(QStringLiteral("system_ram_bytes")).toDouble();
-    bannerTitle_->setText(tr("%1  ·  %2  ·  %3 RAM").arg(tier, cpu, fmtGiB(ram)));
-    bannerSummary_->setText(hw.value(QStringLiteral("summary")).toString());
+    const QString summary = hw.value(QStringLiteral("summary")).toString();
+    const bool cpuOnly = hw.value(QStringLiteral("cpu_only")).toBool();
+
+    bannerTitle_->setText(QStringLiteral("%1 — %2").arg(tier, cpu));
+    bannerSummary_->setText(
+        cpuOnly ? summary + tr(" CPU-only mode is supported automatically — smaller models will be selected for you.")
+                : summary);
 
     const bool coachAssigned = setupData_.value(QStringLiteral("coach_assigned")).toBool();
+    const bool needsSetup = setupData_.value(QStringLiteral("needs_setup")).toBool();
     const int managedCount = setupData_.value(QStringLiteral("managed_pipes_count")).toInt();
     const int runningCount = setupData_.value(QStringLiteral("running_pipes_count")).toInt();
+
+    const QJsonObject recCoach = setupData_.value(QStringLiteral("recommended_coach")).toObject();
+    const QJsonObject recItem = recCoach.value(QStringLiteral("item")).toObject();
+    const QString recName = recItem.value(QStringLiteral("name")).toString();
+    const QString recRef = recItem.value(QStringLiteral("install_ref")).toString();
+
     if (coachAssigned) {
+        const QString coachModel = setupData_.value(QStringLiteral("coach_model")).toString();
+        const QString coachBackend = setupData_.value(QStringLiteral("coach_backend_id")).toString();
         coachStatusLabel_->setText(
-            tr("Coach active: %1 on %2  ·  %3 of %4 Romy-managed pipe(s) running")
-                .arg(setupData_.value(QStringLiteral("coach_model")).toString(),
-                     setupData_.value(QStringLiteral("coach_backend_id")).toString())
-                .arg(runningCount)
-                .arg(managedCount));
+            tr("Coach active: %1 on %2  •  Managed compute pipes: %3 (%4 running)")
+                .arg(coachModel, coachBackend)
+                .arg(managedCount)
+                .arg(runningCount));
+        coachStatusLabel_->setStyleSheet(QStringLiteral("color: #34d399; font-weight: 600;"));
+        coachSummaryValueLabel_->setText(
+            tr("%1 (active on %2 — managed automatically by Romy)").arg(coachModel, coachBackend));
     } else {
         coachStatusLabel_->setText(
-            tr("Coach not assigned yet  ·  %1 of %2 Romy-managed pipe(s) running. "
-               "Choose a recommended starter Coach model below.")
-                .arg(runningCount)
-                .arg(managedCount));
+            tr("Guided Setup ready: Coach will automatically configure %1  •  Managed pipes: %2 (%3 running)")
+                .arg(recName.isEmpty() ? tr("a hardware-matched Coach model") : recName)
+                .arg(managedCount)
+                .arg(runningCount));
+        coachStatusLabel_->setStyleSheet(QStringLiteral("color: #fbbf24; font-weight: 600;"));
+        coachSummaryValueLabel_->setText(
+            tr("Auto-picked: %1 (%2) — run the Setup Wizard to finish wiring automatically")
+                .arg(recName.isEmpty() ? tr("auto") : recName, recRef));
     }
 
-    detectedPipesTable_->setRowCount(detectedPipes_.size());
-    for (int row = 0; row < detectedPipes_.size(); ++row) {
-        const QJsonObject p = detectedPipes_.at(row).toObject();
-        detectedPipesTable_->setItem(row, 0, roItem(p.value(QStringLiteral("label")).toString()));
-        detectedPipesTable_->setItem(row, 1, roItem(p.value(QStringLiteral("compute_class")).toString().toUpper()));
-        detectedPipesTable_->setItem(row, 2, roItem(fmtGiB(p.value(QStringLiteral("usable_memory_bytes")).toDouble())));
-        detectedPipesTable_->setItem(row, 3, roItem(p.value(QStringLiteral("summary")).toString()));
-    }
-    setupPipeButton_->setEnabled(managedCount == 0 && !detectedPipes_.isEmpty());
-    if (managedCount > 0) {
-        setupPipeButton_->setText(tr("Managed Compute Pipes Configured (%1)").arg(managedCount));
+    wizardCard_->setVisible(needsSetup);
+    wizardButton_->setText(needsSetup ? tr("Launch Guided Setup Wizard…") : tr("Re-run Setup Wizard…"));
+
+    const QJsonObject layout = setupData_.value(QStringLiteral("storage_layout")).toObject();
+    const QString rootPath = layout.value(QStringLiteral("root")).toString(
+        setupData_.value(QStringLiteral("storage_root")).toString());
+    const QString ollamaStore = layout.value(QStringLiteral("ollama_models")).toString();
+    const QString modelsRoot = layout.value(QStringLiteral("models_root")).toString();
+    const QString contextsPath = layout.value(QStringLiteral("contexts")).toString();
+    const QString comfyPath = layout.value(QStringLiteral("comfyui")).toString();
+
+    storageRootValueLabel_->setText(rootPath.isEmpty() ? tr("Not set yet (run Setup Wizard)") : rootPath);
+    sharedModelsValueLabel_->setText(
+        ollamaStore.isEmpty()
+            ? (modelsRoot.isEmpty() ? tr("—") : modelsRoot)
+            : tr("%1  (shared across all compute pipes)").arg(ollamaStore));
+    contextsValueLabel_->setText(
+        tr("Contexts: %1  •  ComfyUI: %2")
+            .arg(contextsPath.isEmpty() ? tr("—") : contextsPath,
+                 comfyPath.isEmpty() ? tr("—") : comfyPath));
+
+    const int discCount = setupData_.value(QStringLiteral("discovered_count")).toInt();
+    if (discCount > 0) {
+        discoveredValueLabel_->setText(
+            tr("%1 unowned local service(s) noticed (untouched — optional import available in Imports & Ownership)")
+                .arg(discCount));
     } else {
-        setupPipeButton_->setText(tr("Set Up Recommended Compute Pipe…"));
+        discoveredValueLabel_->setText(tr("None detected (Romy manages her own isolated resources)"));
     }
-}
-
-void HomePage::populateCoachOptions()
-{
-    coachTable_->setRowCount(coachOptions_.size());
-    int recommendedRow = -1;
-    for (int row = 0; row < coachOptions_.size(); ++row) {
-        const QJsonObject entry = coachOptions_.at(row).toObject();
-        const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
-        const bool selectable = entry.value(QStringLiteral("selectable")).toBool();
-        const bool installed = entry.value(QStringLiteral("already_installed")).toBool();
-        const QString compat = entry.value(QStringLiteral("compatibility")).toString();
-        const int ctx = entry.value(QStringLiteral("recommended_context")).toInt();
-
-        QList<QTableWidgetItem *> cols = {
-            roItem(item.value(QStringLiteral("name")).toString()),
-            roItem(compat),
-            roItem(entry.value(QStringLiteral("best_pipe_label")).toString(tr("—"))),
-            roItem(ctx > 0 ? tr("%1k tokens").arg(ctx / 1024) : tr("—")),
-            roItem(installed ? tr("Installed") : (selectable ? tr("Ready to download") : tr("Unavailable"))),
-            roItem(entry.value(QStringLiteral("reason")).toString()),
-        };
-        for (int c = 0; c < cols.size(); ++c) {
-            if (!selectable) {
-                cols[c]->setFlags(cols[c]->flags() & ~Qt::ItemIsSelectable);
-                cols[c]->setForeground(QBrush(QColor(QStringLiteral("#64748b"))));
-            } else if (compat == QStringLiteral("recommended")) {
-                cols[c]->setForeground(QBrush(QColor(QStringLiteral("#6ee7b7"))));
-            }
-            coachTable_->setItem(row, c, cols[c]);
-        }
-        if (compat == QStringLiteral("recommended") && selectable) {
-            recommendedRow = row;
-        }
-    }
-    if (recommendedRow >= 0) {
-        coachTable_->selectRow(recommendedRow);
-    }
-    updateCoachButton();
 }
 
 void HomePage::populateLivePipes()
 {
     livePipesTable_->setRowCount(livePipes_.size());
-    for (int row = 0; row < livePipes_.size(); ++row) {
-        const QJsonObject p = livePipes_.at(row).toObject();
+    for (int i = 0; i < livePipes_.size(); ++i) {
+        const QJsonObject p = livePipes_.at(i).toObject();
         const bool managed = p.value(QStringLiteral("managed")).toBool();
-        const QJsonArray activeModels = p.value(QStringLiteral("active_models")).toArray();
-        const QJsonArray installedModels = p.value(QStringLiteral("installed_models")).toArray();
-        const QJsonArray pipes = p.value(QStringLiteral("supported_pipelines")).toArray();
+        const QString label = p.value(QStringLiteral("display_label")).toString(
+            p.value(QStringLiteral("name")).toString());
+        const QString state = p.value(QStringLiteral("state")).toString();
+        const int activeCount = p.value(QStringLiteral("active_model_count")).toInt();
+        const double activeVram = p.value(QStringLiteral("active_vram_bytes")).toDouble();
 
-        QStringList activeList;
-        for (const QJsonValue &v : activeModels) activeList << v.toString();
-        QString workload = !managed
-            ? tr("Not inspected (external)")
-            : (activeList.isEmpty() ? tr("Idle") : tr("Loaded: %1").arg(activeList.join(QStringLiteral(", "))));
-        const double vram = p.value(QStringLiteral("active_vram_bytes")).toDouble();
-        if (managed && vram > 0) {
-            workload += tr(" (%1 VRAM)").arg(fmtGiB(vram));
-        }
-
-        QStringList pipeNames;
-        for (const QJsonValue &v : pipes) pipeNames << v.toString();
-
-        QList<QTableWidgetItem *> cols = {
-            roItem(p.value(QStringLiteral("display_label")).toString(p.value(QStringLiteral("name")).toString())),
-            roItem(p.value(QStringLiteral("provider")).toString()),
-            roItem(p.value(QStringLiteral("state")).toString()),
-            roItem(workload),
-            roItem(managed ? QString::number(installedModels.size()) : tr("—")),
-            roItem(pipeNames.join(QStringLiteral(", "))),
-        };
-        for (int c = 0; c < cols.size(); ++c) {
-            if (!managed) {
-                cols[c]->setForeground(QBrush(QColor(QStringLiteral("#94a3b8"))));
+        QString workloadText = tr("Idle");
+        if (!managed) {
+            workloadText = tr("External (untouched)");
+        } else if (state != QStringLiteral("running")) {
+            workloadText = tr("Stopped");
+        } else if (activeCount > 0) {
+            QStringList activeNames;
+            for (const QJsonValue &m : p.value(QStringLiteral("active_models")).toArray()) {
+                activeNames << m.toString();
             }
-            livePipesTable_->setItem(row, c, cols[c]);
+            workloadText = tr("%1 loaded (%2)").arg(activeNames.join(QStringLiteral(", ")), fmtGiB(activeVram));
         }
-    }
-}
 
-void HomePage::populateCoachAdvice(const QJsonObject &advice)
-{
-    const bool hasRec = advice.value(QStringLiteral("has_recommendation")).toBool();
-    const QString pipeId = advice.value(QStringLiteral("detected_pipeline_id")).toString();
-    const QString loadSummary = advice.value(QStringLiteral("workload_summary")).toString();
-    if (hasRec) {
-        adviceSummaryLabel_->setText(
-            tr("Coach recommends: %1 on %2  (pipeline: %3)\nWhy: %4  ·  Live load: %5")
-                .arg(advice.value(QStringLiteral("recommended_model")).toString(),
-                     advice.value(QStringLiteral("recommended_label")).toString(),
-                     pipeId,
-                     advice.value(QStringLiteral("recommended_reason")).toString(),
-                     loadSummary));
-    } else {
-        adviceSummaryLabel_->setText(
-            tr("No ready pipe for %1: %2  (%3)")
-                .arg(pipeId,
-                     advice.value(QStringLiteral("recommended_reason")).toString(),
-                     loadSummary));
-    }
+        const QJsonArray installed = p.value(QStringLiteral("installed_models")).toArray();
+        QStringList pipes;
+        for (const QJsonValue &sp : p.value(QStringLiteral("supported_pipelines")).toArray()) {
+            pipes << sp.toString();
+        }
 
-    const QJsonArray alts = advice.value(QStringLiteral("alternatives")).toArray();
-    adviceTable_->setRowCount(alts.size());
-    for (int row = 0; row < alts.size(); ++row) {
-        const QJsonObject a = alts.at(row).toObject();
-        const bool ok = a.value(QStringLiteral("selectable")).toBool();
-        QList<QTableWidgetItem *> cols = {
-            roItem(a.value(QStringLiteral("display_label")).toString(a.value(QStringLiteral("backend_id")).toString())),
-            roItem(a.value(QStringLiteral("model")).toString(tr("—"))),
-            roItem(ok ? tr("Ready") : tr("Unavailable")),
-            roItem(tr("%1 active").arg(a.value(QStringLiteral("active_model_count")).toInt())),
-            roItem(a.value(QStringLiteral("reason")).toString()),
-        };
-        for (int c = 0; c < cols.size(); ++c) {
-            if (!ok) {
-                cols[c]->setFlags(cols[c]->flags() & ~Qt::ItemIsSelectable);
-                cols[c]->setForeground(QBrush(QColor(QStringLiteral("#64748b"))));
+        auto *labelItem = roItem(label);
+        auto *provItem = roItem(p.value(QStringLiteral("provider")).toString());
+        auto *stateItem = roItem(state);
+        auto *loadItem = roItem(workloadText);
+        auto *instItem = roItem(managed ? QString::number(installed.size()) : QStringLiteral("—"));
+        auto *pipeItem = roItem(pipes.join(QStringLiteral(", ")));
+
+        if (!managed) {
+            const QColor muted(148, 163, 184);
+            for (QTableWidgetItem *it : {labelItem, provItem, stateItem, loadItem, instItem, pipeItem}) {
+                it->setForeground(muted);
             }
-            adviceTable_->setItem(row, c, cols[c]);
+        } else if (state == QStringLiteral("running")) {
+            stateItem->setForeground(QColor(52, 211, 153));
         }
-    }
-}
 
-QJsonObject HomePage::selectedCoachOption() const
-{
-    if (!coachTable_ || coachTable_->currentRow() < 0) {
-        return {};
-    }
-    const int idx = coachTable_->currentRow();
-    return (idx >= 0 && idx < coachOptions_.size()) ? coachOptions_.at(idx).toObject() : QJsonObject{};
-}
-
-QString HomePage::preferredManagedOllamaBackendId() const
-{
-    QString fallback;
-    for (const QJsonValue &v : livePipes_) {
-        const QJsonObject p = v.toObject();
-        if (!p.value(QStringLiteral("managed")).toBool() || !p.value(QStringLiteral("enabled")).toBool()) {
-            continue;
-        }
-        if (p.value(QStringLiteral("provider")).toString() != QStringLiteral("ollama")) {
-            continue;
-        }
-        const QString id = p.value(QStringLiteral("backend_id")).toString();
-        if (p.value(QStringLiteral("state")).toString() == QStringLiteral("running")) {
-            return id;
-        }
-        if (fallback.isEmpty()) {
-            fallback = id;
-        }
-    }
-    return fallback;
-}
-
-void HomePage::updateCoachButton()
-{
-    const QJsonObject opt = selectedCoachOption();
-    const bool selectable = !opt.isEmpty() && opt.value(QStringLiteral("selectable")).toBool();
-    const bool installed = opt.value(QStringLiteral("already_installed")).toBool();
-    installCoachButton_->setEnabled(selectable && !preferredManagedOllamaBackendId().isEmpty());
-    if (installed) {
-        installCoachButton_->setText(tr("Assign Selected Model as Coach"));
-    } else {
-        installCoachButton_->setText(tr("Download Selected Starter Coach Model…"));
-    }
-}
-
-void HomePage::setupRecommendedPipe()
-{
-    if (!api_ || detectedPipes_.isEmpty()) {
-        return;
-    }
-    const QJsonObject primary = detectedPipes_.at(0).toObject();
-    const QString computeClass = primary.value(QStringLiteral("compute_class")).toString(QStringLiteral("cpu"));
-    const int port = primary.value(QStringLiteral("recommended_port")).toInt(11434);
-    const QString backendId = QStringLiteral("romy-ollama-") + computeClass;
-    const QString name = tr("Romy %1 Pipe (:%2)").arg(computeClass.toUpper()).arg(port);
-
-    const auto ans = QMessageBox::question(
-        this,
-        tr("Set Up Recommended Compute Pipe"),
-        tr("Register and start a Romy-managed %1 pipe on http://127.0.0.1:%2?\n\n"
-           "Detected hardware: %3\n"
-           "Romy owns and supervises this runtime cleanly inside your configured model storage.")
-            .arg(computeClass.toUpper())
-            .arg(port)
-            .arg(primary.value(QStringLiteral("summary")).toString()),
-        QMessageBox::Yes | QMessageBox::Cancel,
-        QMessageBox::Cancel);
-    if (ans != QMessageBox::Yes) {
-        return;
-    }
-
-    QJsonObject env;
-    if (computeClass == QStringLiteral("cpu")) {
-        env.insert(QStringLiteral("OLLAMA_NUM_GPU"), QStringLiteral("0"));
-    }
-    pendingPipeBackendId_ = backendId;
-    pendingPipeRuntime_ = QJsonObject{
-        {QStringLiteral("backend_id"), backendId},
-        {QStringLiteral("management"), QStringLiteral("managed")},
-        {QStringLiteral("executable"), QStringLiteral("ollama")},
-        {QStringLiteral("args"), QJsonArray{QStringLiteral("serve")}},
-        {QStringLiteral("environment"), env},
-        {QStringLiteral("auto_start"), true},
-    };
-
-    api_->postJson(QStringLiteral("backends"), QJsonObject{
-        {QStringLiteral("id"), backendId},
-        {QStringLiteral("name"), name},
-        {QStringLiteral("provider"), QStringLiteral("ollama")},
-        {QStringLiteral("base_url"), QStringLiteral("http://127.0.0.1:%1").arg(port)},
-        {QStringLiteral("execution_target"), computeClass},
-        {QStringLiteral("enabled"), true},
-    });
-}
-
-void HomePage::installOrAssignCoach()
-{
-    if (!api_) {
-        return;
-    }
-    const QJsonObject opt = selectedCoachOption();
-    if (opt.isEmpty() || !opt.value(QStringLiteral("selectable")).toBool()) {
-        return;
-    }
-    const QString backendId = preferredManagedOllamaBackendId();
-    if (backendId.isEmpty()) {
-        QMessageBox::information(this, tr("Compute Pipe Needed"),
-                                 tr("Set up a Romy-managed compute pipe first."));
-        return;
-    }
-    const QJsonObject item = opt.value(QStringLiteral("item")).toObject();
-    const QString ref = item.value(QStringLiteral("install_ref")).toString();
-    const bool installed = opt.value(QStringLiteral("already_installed")).toBool();
-
-    if (installed) {
-        api_->putJson(QStringLiteral("models/assignments/coach.advise"), QJsonObject{
-            {QStringLiteral("backend_id"), backendId},
-            {QStringLiteral("model"), ref},
-        });
-        return;
-    }
-
-    const auto ans = QMessageBox::question(
-        this,
-        tr("Download Starter Coach Model"),
-        tr("Download %1 (%2) into your Romy-managed store via %3?\n\n%4")
-            .arg(item.value(QStringLiteral("name")).toString(), ref, backendId,
-                 opt.value(QStringLiteral("reason")).toString()),
-        QMessageBox::Yes | QMessageBox::Cancel,
-        QMessageBox::Cancel);
-    if (ans == QMessageBox::Yes) {
-        api_->postJson(QStringLiteral("backends/") + QString::fromUtf8(QUrl::toPercentEncoding(backendId))
-                           + QStringLiteral("/models/install"),
-                       QJsonObject{
-                           {QStringLiteral("model"), ref},
-                           {QStringLiteral("approved"), true},
-                       });
+        livePipesTable_->setItem(i, 0, labelItem);
+        livePipesTable_->setItem(i, 1, provItem);
+        livePipesTable_->setItem(i, 2, stateItem);
+        livePipesTable_->setItem(i, 3, loadItem);
+        livePipesTable_->setItem(i, 4, instItem);
+        livePipesTable_->setItem(i, 5, pipeItem);
     }
 }
 
@@ -618,10 +430,59 @@ void HomePage::askCoach()
     }
     const QString task = taskInput_->text().trimmed();
     if (task.isEmpty()) {
+        statusLabel_->setText(tr("Enter a task description to ask Coach."));
         return;
     }
-    adviceSummaryLabel_->setText(tr("Asking Coach to evaluate live pipes and workloads…"));
-    api_->postJson(QStringLiteral("advisor/recommend"), QJsonObject{
-        {QStringLiteral("task"), task},
-    });
+    statusLabel_->setText(tr("Asking Coach to evaluate live pipes and workloads…"));
+    QJsonObject payload;
+    payload.insert(QStringLiteral("task"), task);
+    api_->postJson(QStringLiteral("advisor/recommend"), payload);
+}
+
+void HomePage::populateCoachAdvice(const QJsonObject &advice)
+{
+    const bool hasRec = advice.value(QStringLiteral("has_recommendation")).toBool();
+    const QString workload = advice.value(QStringLiteral("workload_summary")).toString();
+    const QString pipeId = advice.value(QStringLiteral("detected_pipeline_id")).toString();
+    if (hasRec) {
+        adviceSummaryLabel_->setText(
+            tr("Recommended for [%1]: %2 using %3 — %4  (%5)")
+                .arg(pipeId,
+                     advice.value(QStringLiteral("recommended_label")).toString(),
+                     advice.value(QStringLiteral("recommended_model")).toString(),
+                     advice.value(QStringLiteral("recommended_reason")).toString(),
+                     workload));
+        adviceSummaryLabel_->setStyleSheet(QStringLiteral("color: #34d399; font-weight: 600;"));
+    } else {
+        adviceSummaryLabel_->setText(
+            tr("No ready managed pipe for [%1]: %2  (%3)")
+                .arg(pipeId, advice.value(QStringLiteral("recommended_reason")).toString(), workload));
+        adviceSummaryLabel_->setStyleSheet(QStringLiteral("color: #fbbf24;"));
+    }
+
+    const QJsonArray alts = advice.value(QStringLiteral("alternatives")).toArray();
+    adviceTable_->setRowCount(alts.size());
+    for (int i = 0; i < alts.size(); ++i) {
+        const QJsonObject a = alts.at(i).toObject();
+        const bool usable = a.value(QStringLiteral("usable")).toBool();
+        auto *pipeItem = roItem(a.value(QStringLiteral("display_label")).toString());
+        auto *modelItem = roItem(a.value(QStringLiteral("model")).toString(QStringLiteral("—")));
+        auto *usableItem = roItem(usable ? tr("Yes") : tr("No"));
+        auto *loadItem = roItem(a.value(QStringLiteral("active_load")).toString());
+        auto *reasonItem = roItem(a.value(QStringLiteral("reason")).toString());
+        if (!usable) {
+            const QColor muted(148, 163, 184);
+            for (QTableWidgetItem *it : {pipeItem, modelItem, usableItem, loadItem, reasonItem}) {
+                it->setForeground(muted);
+            }
+        } else {
+            usableItem->setForeground(QColor(52, 211, 153));
+        }
+        adviceTable_->setItem(i, 0, pipeItem);
+        adviceTable_->setItem(i, 1, modelItem);
+        adviceTable_->setItem(i, 2, usableItem);
+        adviceTable_->setItem(i, 3, loadItem);
+        adviceTable_->setItem(i, 4, reasonItem);
+    }
+    statusLabel_->setText(tr("Coach recommendation updated."));
 }

@@ -13,15 +13,21 @@ import (
 // AdvisorSetupPlan is returned by GET /api/v1/advisor/setup to drive
 // hardware-adaptive first-run onboarding and Coach setup in Romy Manager.
 type AdvisorSetupPlan struct {
-	HardwareProfile   advisor.HardwareProfile    `json:"hardware_profile"`
-	ManagedPipesCount int                        `json:"managed_pipes_count"`
-	RunningPipesCount int                        `json:"running_pipes_count"`
-	NeedsSetup        bool                       `json:"needs_setup"`
-	CoachAssigned     bool                       `json:"coach_assigned"`
-	CoachBackendID    string                     `json:"coach_backend_id,omitempty"`
-	CoachModel        string                     `json:"coach_model,omitempty"`
-	CoachOptions      []advisor.CatalogFitResult `json:"coach_options"`
-	LivePipes         []advisor.LivePipe         `json:"live_pipes"`
+	HardwareProfile   advisor.HardwareProfile     `json:"hardware_profile"`
+	ManagedPipesCount int                         `json:"managed_pipes_count"`
+	RunningPipesCount int                         `json:"running_pipes_count"`
+	NeedsSetup        bool                        `json:"needs_setup"`
+	CoachAssigned     bool                        `json:"coach_assigned"`
+	CoachBackendID    string                      `json:"coach_backend_id,omitempty"`
+	CoachModel        string                      `json:"coach_model,omitempty"`
+	RecommendedCoach  *advisor.CatalogFitResult   `json:"recommended_coach,omitempty"`
+	CoachOptions      []advisor.CatalogFitResult  `json:"coach_options"`
+	LivePipes         []advisor.LivePipe          `json:"live_pipes"`
+	StorageRoot       string                      `json:"storage_root"`
+	ExistingModelRoot string                      `json:"existing_model_root,omitempty"`
+	StorageLayout     config.UnifiedStorageLayout `json:"storage_layout"`
+	Capabilities      []WizardCapabilityOption    `json:"capabilities"`
+	DiscoveredCount   int                         `json:"discovered_count"`
 }
 
 // AdvisorCatalogResponse returns all curated Sources Catalog items graded for
@@ -66,6 +72,16 @@ func (s *Service) AdvisorSetup(ctx context.Context) AdvisorSetupPlan {
 		}
 	}
 
+	coachOptions := advisor.RecommendCoachModels(profile, installedSet, adapters)
+	catalogItems := advisor.EvaluateCatalog(profile, installedSet, adapters)
+	discovered := s.DiscoverLocalConnectors(connectors.DiscoverOptions{})
+	unownedDiscovered := 0
+	for _, obs := range discovered {
+		if !obs.Declined && obs.Ownership != "romy-managed" {
+			unownedDiscovered++
+		}
+	}
+
 	return AdvisorSetupPlan{
 		HardwareProfile:   profile,
 		ManagedPipesCount: managedCount,
@@ -74,8 +90,14 @@ func (s *Service) AdvisorSetup(ctx context.Context) AdvisorSetupPlan {
 		CoachAssigned:     hasCoach,
 		CoachBackendID:    coachAssign.BackendID,
 		CoachModel:        coachAssign.Model,
-		CoachOptions:      advisor.RecommendCoachModels(profile, installedSet, adapters),
+		RecommendedCoach:  pickRecommendedCoach(coachOptions),
+		CoachOptions:      coachOptions,
 		LivePipes:         livePipes,
+		StorageRoot:       effectiveStorageRoot(cfg),
+		ExistingModelRoot: cfg.ModelStorage.Root.Path,
+		StorageLayout:     currentStorageLayout(cfg),
+		Capabilities:      buildWizardCapabilities(catalogItems),
+		DiscoveredCount:   unownedDiscovered,
 	}
 }
 

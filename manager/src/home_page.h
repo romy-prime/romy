@@ -6,7 +6,6 @@
 #include <QJsonObject>
 #include <QWidget>
 
-class QComboBox;
 class QGroupBox;
 class QLabel;
 class QLineEdit;
@@ -20,28 +19,24 @@ class HomePage final : public QWidget
 public:
     explicit HomePage(CoreApiClient *api, QWidget *parent = nullptr);
     void refresh();
+    void launchSetupWizard();
 
 signals:
     void openCatalogRequested();
     void openPipelinesRequested();
+    void openImportsRequested();
+    void openStorageRequested();
     void openAdvancedRuntimeRequested();
+    void setupWizardCompleted();
 
 private:
     void handleResponse(const QString &endpoint, const QJsonObject &response);
     void handleFailure(const QString &endpoint, const QString &message);
 
     void populateSetup();
-    void populateCoachOptions();
     void populateLivePipes();
     void populateCoachAdvice(const QJsonObject &advice);
-
-    void setupRecommendedPipe();
-    void installOrAssignCoach();
     void askCoach();
-    void updateCoachButton();
-
-    QJsonObject selectedCoachOption() const;
-    QString preferredManagedOllamaBackendId() const;
 
     CoreApiClient *api_ = nullptr;
     QLabel *bannerTitle_ = nullptr;
@@ -49,11 +44,15 @@ private:
     QLabel *coachStatusLabel_ = nullptr;
     QLabel *statusLabel_ = nullptr;
 
-    QGroupBox *setupGroup_ = nullptr;
-    QTableWidget *detectedPipesTable_ = nullptr;
-    QPushButton *setupPipeButton_ = nullptr;
-    QTableWidget *coachTable_ = nullptr;
-    QPushButton *installCoachButton_ = nullptr;
+    QGroupBox *wizardCard_ = nullptr;
+    QLabel *wizardHintLabel_ = nullptr;
+    QPushButton *wizardButton_ = nullptr;
+
+    QLabel *storageRootValueLabel_ = nullptr;
+    QLabel *sharedModelsValueLabel_ = nullptr;
+    QLabel *contextsValueLabel_ = nullptr;
+    QLabel *coachSummaryValueLabel_ = nullptr;
+    QLabel *discoveredValueLabel_ = nullptr;
 
     QTableWidget *livePipesTable_ = nullptr;
 
@@ -63,9 +62,6 @@ private:
     QTableWidget *adviceTable_ = nullptr;
 
     QJsonObject setupData_;
-    QJsonArray detectedPipes_;
-    QJsonArray coachOptions_;
     QJsonArray livePipes_;
-    QString pendingPipeBackendId_;
-    QJsonObject pendingPipeRuntime_;
+    bool autoPromptedWizard_ = false;
 };
