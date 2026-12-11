@@ -268,3 +268,12 @@ completed successfully on commit `94af541a646af585bc38e09d7ca3727134b66e80`.
   - Added `TestRomyFaceNeverExposesManageImportOrCleanupActions` verifying **Romy-Face** (`web/`) contains zero references to Manage import or source-removal endpoints.
 - Extended `romyctl` (`cmd/romyctl/manage_imports.go`: `ownership list|verify|attest`, `import list|preview|model|remove-source|decline|restore`) and Qt 6 `romy-manager` (`manager/src/imports_page.*` **Imports & Ownership** tab + passive discovery **Decline / Restore** actions on Backends).
 - **Automated validation PASS:** `go test -count=1 -race ./...` (all 20 packages), `go vet ./...`, `go build ./cmd/romy`, `go build ./cmd/romyctl`, `go build ./cmd/romy-store-migrate`, `api/openapi.yaml` YAML parse (56 paths), and Qt 6 `manager/` Ninja build + `ctest` (1/1). Live ZN2 `emerge` / runtime validation pending consolidation.
+
+## Romy-Face Studio UX, SQLite chat sessions & `chat.general` tuning — 2026-12-11 (workbench)
+
+- Tuned `chat.general` / non-code text pipeline scoring (`internal/app/pipelines.go`, `internal/app/pipelines_test.go`) to prefer general conversational/instruct models over code-specialized models (while keeping `code.assist` preferring coder models and falling back cleanly when only code models are installed), and recognized `cuda`, `rocm`, and `vulkan` execution targets in scoring.
+- Added SQLite-backed saved chat session persistence in Core (`internal/sessions/store.go`, `internal/app/sessions.go`, `internal/httpapi/sessions.go`, `api/openapi.yaml`) using `internal/sqlite` (system `libsqlite3`, WAL mode, `sessions.db` alongside `jobs.json`):
+  - `GET /api/v1/sessions`, `POST /api/v1/sessions`, `GET /api/v1/sessions/{id}`, `PATCH /api/v1/sessions/{id}`, `DELETE /api/v1/sessions/{id}`, `POST /api/v1/sessions/{id}/messages`.
+  - Auto-titles untitled sessions from the first user prompt and cascades deletes cleanly.
+- Added safe DOM-only Markdown rendering with syntax-highlighted fenced code blocks and one-click **Copy** buttons (`web/src/markdown.js`) plus a **Saved Sessions** list (New / Load / Rename / Delete) in **Romy-Face** Studio (`web/index.html`, `web/src/api.js`, `web/src/app.js`, `web/styles.css`).
+- **Automated validation PASS:** `go test -count=1 -race ./...` (all 21 packages), `go vet ./...`, `go build ./cmd/romy`, `node --check web/src/*.js`, `api/openapi.yaml` YAML parse (59 paths), and Qt 6 `manager/` build + `ctest`.

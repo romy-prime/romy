@@ -28,6 +28,7 @@ add_executable(romy-manager
     src/runtime_page.h
     src/core_api_client.cpp
     src/core_api_client.h
+    resources/romy-manager.qrc
 )
 
 target_link_libraries(romy-manager
@@ -38,6 +39,10 @@ target_compile_definitions(romy-manager PRIVATE ROMY_MANAGER_VERSION="${PROJECT_
 
 include(GNUInstallDirs)
 install(TARGETS romy-manager RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES resources/romy-manager.desktop
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES resources/romy-manager.svg
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 
 option(ROMY_MANAGER_BUILD_TESTS "Build Romy Manager unit tests" OFF)
 

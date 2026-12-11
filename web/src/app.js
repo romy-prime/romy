@@ -1,6 +1,7 @@
 // @ts-check
 
 import { RomyCoreClient } from "./api.js";
+import { renderMarkdown } from "./markdown.js";
 import {
   connectivityVariant,
   declaredVariant,
@@ -69,6 +70,10 @@ const state = {
   runtime: null,
   /** @type {any[]} */
   jobs: [],
+  /** @type {any[]} */
+  sessions: [],
+  /** @type {string} */
+  activeSessionId: "",
 };
 
 /** @param {string} id @returns {HTMLElement} */
@@ -208,9 +213,154 @@ async function loadSystemData() {
   }
 }
 
+async function loadSessions() {
+  try {
+    const res = await api.listSessions();
+    state.sessions = res.sessions || [];
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "Failed to load saved sessions", "err");
+  }
+  renderSessionsList();
+}
+
+function renderSessionsList() {
+  const listEl = byId("studio-sessions-list");
+  const countEl = byId("studio-sessions-count");
+  countEl.textContent = String(state.sessions.length);
+
+  if (state.sessions.length === 0) {
+    replaceChildren(listEl, el("div", { className: "muted small" }, "No saved sessions yet."));
+    return;
+  }
+
+  const nodes = state.sessions.map((s) => {
+    const active = s.id === state.activeSessionId;
+    const renameBtn = el("button", { type: "button", className: "session-icon-btn", title: "Rename session" }, "✎");
+    renameBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const next = window.prompt("Rename session:", s.title || "");
+      if (next === null || !next.trim()) return;
+      try {
+        await api.updateSession(s.id, { title: next.trim() });
+        await loadSessions();
+        showToast("Session renamed.", "ok");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to rename session", "err");
+      }
+    });
+
+    const delBtn = el("button", { type: "button", className: "session-icon-btn", title: "Delete session" }, "×");
+    delBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (!window.confirm(`Delete saved session "${s.title}"?`)) return;
+      try {
+        await api.deleteSession(s.id);
+        if (state.activeSessionId === s.id) {
+          state.activeSessionId = "";
+          state.studioTranscript = [];
+          state.chatHistory = [];
+          renderStudioTranscript();
+        }
+        await loadSessions();
+        showToast("Session deleted.", "ok");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to delete session", "err");
+      }
+    });
+
+    const row = el(
+      "div",
+      { className: `session-item${active ? " active" : ""}` },
+      el(
+        "div",
+        { className: "session-item-main" },
+        el("div", { className: "session-item-title" }, s.title || "Untitled Session"),
+        el("div", { className: "session-item-meta" }, `${s.pipeline_id || "chat"} · ${s.message_count || 0} msg`)
+      ),
+      el("div", { className: "session-item-actions" }, renameBtn, delBtn)
+    );
+    row.addEventListener("click", () => {
+      void openSession(s.id);
+    });
+    return row;
+  });
+
+  replaceChildren(listEl, ...nodes);
+}
+
+/** @param {string} id */
+async function openSession(id) {
+  if (state.studioBusy) return;
+  try {
+    const res = await api.getSession(id);
+    const sess = res.session;
+    state.activeSessionId = sess.id;
+    if (sess.pipeline_id && state.pipelines.some((p) => p.pipeline?.id === sess.pipeline_id)) {
+      state.selectedPipelineId = sess.pipeline_id;
+    }
+    const sysEl = /** @type {HTMLTextAreaElement} */ (byId("studio-system"));
+    sysEl.value = sess.system_prompt || "";
+    state.studioTranscript = (sess.messages || []).map((/** @type {any} */ m) => ({
+      role: m.role,
+      content: m.content,
+      meta: m.meta || "",
+    }));
+    state.chatHistory = (sess.messages || [])
+      .filter((/** @type {any} */ m) => m.role === "user" || m.role === "assistant")
+      .map((/** @type {any} */ m) => ({ role: m.role, content: m.content }));
+    renderStudioPipelines();
+    renderStudioTranscript();
+    renderSessionsList();
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "Failed to load session", "err");
+  }
+}
+
+function startNewSession() {
+  if (state.studioAbort) {
+    state.studioAbort.abort();
+  }
+  state.activeSessionId = "";
+  state.studioTranscript = [];
+  state.chatHistory = [];
+  renderStudioTranscript();
+  renderSessionsList();
+}
+
+/**
+ * Persist a completed user + assistant turn to Core's SQLite session store.
+ * @param {string} userContent
+ * @param {string} userMeta
+ * @param {string} assistantContent
+ * @param {string} assistantMeta
+ * @param {string} backendId
+ * @param {string} model
+ */
+async function persistSessionTurn(userContent, userMeta, assistantContent, assistantMeta, backendId, model) {
+  try {
+    if (!state.activeSessionId) {
+      const sysOverride = /** @type {HTMLTextAreaElement} */ (byId("studio-system")).value.trim();
+      const created = await api.createSession({
+        pipeline_id: state.selectedPipelineId,
+        backend_id: backendId || "",
+        model: model || "",
+        system_prompt: sysOverride,
+      });
+      state.activeSessionId = created.session.id;
+    }
+    await api.appendSessionMessages(state.activeSessionId, [
+      { role: "user", content: userContent, meta: userMeta },
+      { role: "assistant", content: assistantContent, meta: assistantMeta },
+    ]);
+    await loadSessions();
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "Failed to save session turn", "err");
+  }
+}
+
 async function refreshAll() {
   await loadCoreHealth();
-  await Promise.all([loadAvailability(), loadCatalogueAndPipelines()]);
+  await Promise.all([loadAvailability(), loadCatalogueAndPipelines(), loadSessions()]);
   if (state.view === "system") {
     await loadSystemData();
   }
@@ -414,6 +564,10 @@ function renderStudioTranscript() {
             })
           )
         : null;
+    const bodyEl =
+      item.role === "assistant"
+        ? renderMarkdown(item.content)
+        : el("div", { className: "msg-plain" }, item.content);
     return el(
       "div",
       { className: `msg msg-${item.role}` },
@@ -423,7 +577,7 @@ function renderStudioTranscript() {
         el("strong", null, roleLabel),
         el("span", null, item.meta || "")
       ),
-      el("div", null, item.content),
+      bodyEl,
       imageGallery
     );
   });
@@ -496,10 +650,11 @@ async function handleStudioSubmit(event) {
   stopBtn.classList.remove("hidden");
   runMeta.textContent = `Running ${evalItem.pipeline.name}...`;
 
+  const userMeta = `${evalItem.pipeline.name} · ${state.selectedTargetKey === "auto" ? "auto target" : state.selectedTargetKey.replace("::", " / ")}`;
   state.studioTranscript.push({
     role: "user",
     content: prompt,
-    meta: `${evalItem.pipeline.name} · ${state.selectedTargetKey === "auto" ? "auto target" : state.selectedTargetKey.replace("::", " / ")}`,
+    meta: userMeta,
   });
   /** @type {StudioEntry} */
   const assistantEntry = {
@@ -514,7 +669,7 @@ async function handleStudioSubmit(event) {
   const container = byId("studio-messages");
   const lastMsg = container.lastElementChild;
   const liveMetaNode = lastMsg ? lastMsg.querySelector(".msg-meta span") : null;
-  const liveBodyNode = lastMsg ? lastMsg.lastElementChild : null;
+  const liveBodyNode = lastMsg ? lastMsg.querySelector(".md-body") || lastMsg.lastElementChild : null;
 
   const started = performance.now();
   /** @type {any} */
@@ -572,6 +727,14 @@ async function handleStudioSubmit(event) {
       state.chatHistory.push({ role: "user", content: prompt });
       state.chatHistory.push({ role: "assistant", content: accumulated });
     }
+    void persistSessionTurn(
+      prompt,
+      userMeta,
+      accumulated,
+      assistantEntry.meta,
+      selected?.backend_id || "",
+      selected?.model || ""
+    );
     runMeta.textContent = selected
       ? `Streamed from ${selected.backend_id} (${selected.model}) in ${elapsedSec}s`
       : `Completed in ${elapsedSec}s`;
@@ -653,7 +816,7 @@ function renderAvailabilityView() {
           el(
             "div",
             null,
-            el("div", { className: "connector-card-title" }, c.name || c.id),
+            el("div", { className: "connector-card-title" }, c.display_label || c.name || c.id),
             el("div", { className: "muted small" }, c.id)
           ),
           c.checked_at ? el("span", { className: "muted small" }, formatTime(c.checked_at)) : null
@@ -1101,13 +1264,12 @@ function bindEvents() {
     renderStudioPipelineDetails();
   });
 
+  byId("studio-new-session-btn").addEventListener("click", () => {
+    startNewSession();
+  });
+
   byId("studio-clear-btn").addEventListener("click", () => {
-    if (state.studioAbort) {
-      state.studioAbort.abort();
-    }
-    state.studioTranscript = [];
-    state.chatHistory = [];
-    renderStudioTranscript();
+    startNewSession();
   });
 
   byId("studio-stop-btn").addEventListener("click", () => {

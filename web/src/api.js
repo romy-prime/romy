@@ -226,4 +226,34 @@ export class RomyCoreClient {
   jobs() {
     return this.request("GET", "/jobs?limit=50");
   }
+
+  /** @returns {Promise<{ ok: boolean, sessions: any[] }>} */
+  listSessions() {
+    return this.request("GET", "/sessions?limit=100");
+  }
+
+  /** @param {object} payload @returns {Promise<{ ok: boolean, session: any }>} */
+  createSession(payload) {
+    return this.request("POST", "/sessions", payload);
+  }
+
+  /** @param {string} id @returns {Promise<{ ok: boolean, session: any }>} */
+  getSession(id) {
+    return this.request("GET", `/sessions/${encodeURIComponent(id)}`);
+  }
+
+  /** @param {string} id @param {object} payload @returns {Promise<{ ok: boolean, session: any }>} */
+  updateSession(id, payload) {
+    return this.request("PATCH", `/sessions/${encodeURIComponent(id)}`, payload);
+  }
+
+  /** @param {string} id @returns {Promise<{ ok: boolean }>} */
+  deleteSession(id) {
+    return this.request("DELETE", `/sessions/${encodeURIComponent(id)}`);
+  }
+
+  /** @param {string} id @param {any[]} messages @returns {Promise<{ ok: boolean, session: any }>} */
+  appendSessionMessages(id, messages) {
+    return this.request("POST", `/sessions/${encodeURIComponent(id)}/messages`, { messages });
+  }
 }

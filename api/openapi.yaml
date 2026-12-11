@@ -538,6 +538,164 @@ paths:
                   ok: { type: boolean, const: true }
                   message: { type: string }
         '404': { $ref: '#/components/responses/Error' }
+  /sessions:
+    get:
+      operationId: listSessions
+      summary: List saved Studio chat sessions persisted in Core SQLite storage
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500 }
+      responses:
+        '200':
+          description: Saved session summaries ordered by most recently updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, sessions]
+                properties:
+                  ok: { type: boolean, const: true }
+                  sessions:
+                    type: array
+                    items: { type: object, additionalProperties: true }
+    post:
+      operationId: createSession
+      summary: Create a new saved Studio chat session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string }
+                pipeline_id: { type: string }
+                backend_id: { type: string }
+                model: { type: string }
+                system_prompt: { type: string }
+      responses:
+        '201':
+          description: Created session detail
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, session]
+                properties:
+                  ok: { type: boolean, const: true }
+                  session: { type: object, additionalProperties: true }
+  /sessions/{id}:
+    get:
+      operationId: getSession
+      summary: Load a saved Studio chat session with its full message history
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Session detail and ordered messages
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, session]
+                properties:
+                  ok: { type: boolean, const: true }
+                  session: { type: object, additionalProperties: true }
+        '404': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: updateSession
+      summary: Rename or update metadata for a saved Studio session
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string }
+                pipeline_id: { type: string }
+                backend_id: { type: string }
+                model: { type: string }
+                system_prompt: { type: string }
+      responses:
+        '200':
+          description: Updated session detail
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, session]
+                properties:
+                  ok: { type: boolean, const: true }
+                  session: { type: object, additionalProperties: true }
+        '404': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteSession
+      summary: Delete a saved Studio chat session and its messages
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Session deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean, const: true }
+        '404': { $ref: '#/components/responses/Error' }
+  /sessions/{id}/messages:
+    post:
+      operationId: appendSessionMessages
+      summary: Append one or more conversation turns to a saved Studio session
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [messages]
+              properties:
+                messages:
+                  type: array
+                  items:
+                    type: object
+                    required: [role, content]
+                    properties:
+                      role: { type: string, enum: [user, assistant, error] }
+                      content: { type: string }
+                      meta: { type: string }
+      responses:
+        '200':
+          description: Updated session with appended messages
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, session]
+                properties:
+                  ok: { type: boolean, const: true }
+                  session: { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
   /pipelines:
     get:
       operationId: listPipelines

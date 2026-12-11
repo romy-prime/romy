@@ -586,6 +586,19 @@ func looksLikeCodeModel(modelID string) bool {
 	return false
 }
 
+func looksLikeGeneralChatModel(modelID string) bool {
+	if looksLikeCodeModel(modelID) || looksLikeEmbeddingOnlyModel(modelID) {
+		return false
+	}
+	lower := strings.ToLower(modelID)
+	for _, marker := range []string{"qwen", "llama", "mistral", "gemma", "phi", "dolphin", "hermes", "command", "instruct", "chat", "smollm", "tinyllama"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func scoreCandidate(
 	pipeline PipelineDefinition,
 	backend config.Backend,
@@ -615,13 +628,24 @@ func scoreCandidate(
 	if ownership == "managed" {
 		score += 10
 	}
-	if strings.EqualFold(backend.ExecutionTarget, "gpu") {
-		score += 8
-		reasons = append(reasons, "gpu target")
+	switch strings.ToLower(strings.TrimSpace(backend.ExecutionTarget)) {
+	case "cuda", "gpu":
+		score += 10
+		reasons = append(reasons, strings.ToLower(backend.ExecutionTarget)+" target")
+	case "rocm", "vulkan", "igpu":
+		score += 5
+		reasons = append(reasons, strings.ToLower(backend.ExecutionTarget)+" target")
 	}
 	if pipeline.PrefersCode && looksLikeCodeModel(modelID) {
 		score += 40
 		reasons = append(reasons, "code-specialized model")
+	} else if !pipeline.PrefersCode && pipeline.Modality == "text" {
+		if looksLikeCodeModel(modelID) {
+			score -= 10
+		} else if looksLikeGeneralChatModel(modelID) {
+			score += 15
+			reasons = append(reasons, "general chat model")
+		}
 	}
 	return score, strings.Join(reasons, ", "), evidence
 }

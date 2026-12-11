@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Romy Manager
+GenericName=Romy AI Ecosystem Manager
+Comment=Configure, operate, and monitor local Romy AI runtimes, models, and pipelines
+Exec=romy-manager
+Icon=romy-manager
+Terminal=false
+Categories=Utility;Qt;
+Keywords=AI;LLM;Ollama;llama.cpp;ComfyUI;Romy;Models;
+StartupNotify=true
+StartupWMClass=romy-manager

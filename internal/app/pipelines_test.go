@@ -101,6 +101,14 @@ func TestServiceEvaluateAndExecutePipelinesUsesManagedOnlyAndAutoSelectsCoder(t 
 		t.Fatalf("expected code.assist to auto-select managed qwen2.5-coder:7b, got %#v", codeEval.Recommended)
 	}
 
+	chatEval := byID["chat.general"]
+	if !chatEval.Available || chatEval.Recommended == nil {
+		t.Fatalf("expected chat.general available, got %#v", chatEval)
+	}
+	if chatEval.Recommended.Model != "qwen2.5:3b" {
+		t.Fatalf("expected chat.general to prefer general chat model qwen2.5:3b over coder model, got %#v", chatEval.Recommended)
+	}
+
 	foundEmbedRejected := false
 	foundExternalRejected := false
 	for _, c := range codeEval.Candidates {

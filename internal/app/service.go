@@ -25,6 +25,7 @@ import (
 	"romy/internal/ownership"
 	"romy/internal/providers"
 	"romy/internal/runtimes"
+	"romy/internal/sessions"
 	"romy/internal/storage"
 )
 
@@ -32,6 +33,7 @@ type Service struct {
 	Config                *config.Store
 	Jobs                  *jobs.Manager
 	Ownership             *ownership.Ledger
+	Sessions              *sessions.Store
 	Providers             *providers.Registry
 	ConnectorExecution    *connectors.ExecutionRegistry
 	ConnectorObservations *connectors.ObservationStore
@@ -76,16 +78,22 @@ func NewServiceWithAdapters(configPath, jobsPath string, providerAdapters []prov
 	}
 	lockDir := filepath.Join(filepath.Dir(jobsPath), "model-store-locks")
 	ledgerPath := ""
+	sessionsPath := ":memory:"
 	if strings.TrimSpace(jobsPath) == "" {
 		lockDir = filepath.Join(os.TempDir(), "romy-model-store-locks")
 	} else {
 		ledgerPath = filepath.Join(filepath.Dir(jobsPath), "ownership-ledger.json")
+		sessionsPath = filepath.Join(filepath.Dir(jobsPath), "sessions.db")
 	}
 	ledger, err := ownership.NewLedger(ledgerPath)
 	if err != nil {
 		return nil, fmt.Errorf("initialize ownership ledger: %w", err)
 	}
-	s := &Service{Config: store, Jobs: jm, Ownership: ledger, Providers: providerRegistry, ConnectorExecution: connectorExecution, ConnectorObservations: connectors.NewObservationStore(), RuntimeManager: runtimes.NewManager(store), ObserveExecution: hardware.ObserveBackendExecution, StoreCoordinator: storage.NewCoordinator(lockDir), pullCancels: make(map[string]context.CancelFunc)}
+	sessionStore, err := sessions.Open(sessionsPath)
+	if err != nil {
+		return nil, fmt.Errorf("initialize SQLite session store: %w", err)
+	}
+	s := &Service{Config: store, Jobs: jm, Ownership: ledger, Sessions: sessionStore, Providers: providerRegistry, ConnectorExecution: connectorExecution, ConnectorObservations: connectors.NewObservationStore(), RuntimeManager: runtimes.NewManager(store), ObserveExecution: hardware.ObserveBackendExecution, StoreCoordinator: storage.NewCoordinator(lockDir), pullCancels: make(map[string]context.CancelFunc)}
 	if err := s.bootstrapIfEmpty(); err != nil {
 		return nil, err
 	}
@@ -240,10 +248,18 @@ func (s *Service) AutoStartRuntimes(ctx context.Context) []error {
 }
 
 func (s *Service) Close(ctx context.Context) error {
-	if s.RuntimeManager == nil {
-		return nil
+	var firstErr error
+	if s.RuntimeManager != nil {
+		if err := s.RuntimeManager.Close(ctx); err != nil {
+			firstErr = err
+		}
 	}
-	return s.RuntimeManager.Close(ctx)
+	if s.Sessions != nil {
+		if err := s.Sessions.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 func (s *Service) AddBackend(b config.Backend) error {

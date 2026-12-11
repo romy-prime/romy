@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/icons">
+    <file alias="romy-manager.svg">romy-manager.svg</file>
+  </qresource>
+</RCC>

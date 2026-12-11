@@ -63,7 +63,8 @@
             <p class="muted">Select a pipeline and let Romy choose the best available local model—or pick one directly. Configure backends and runtimes in <strong>Romy-Manager</strong>.</p>
           </div>
           <div class="header-actions">
-            <button type="button" class="btn btn-secondary" id="studio-clear-btn">Clear</button>
+            <button type="button" class="btn btn-secondary" id="studio-new-session-btn">+ New Session</button>
+            <button type="button" class="btn btn-secondary" id="studio-clear-btn">Clear View</button>
           </div>
         </header>
 
@@ -131,6 +132,13 @@
             </div>
             <div class="connector-quick-meta" id="studio-pipeline-meta"></div>
             <div id="studio-unsuitable-wrap" class="unsuitable-box hidden"></div>
+            <div class="sessions-panel">
+              <div class="sessions-head">
+                <span class="sessions-title">Saved Sessions</span>
+                <span class="muted small" id="studio-sessions-count">0</span>
+              </div>
+              <div class="sessions-list" id="studio-sessions-list"></div>
+            </div>
           </div>
 
           <div class="studio-workspace card">
