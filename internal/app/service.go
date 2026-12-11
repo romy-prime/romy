@@ -614,7 +614,7 @@ func (s *Service) installModelWithAutoAssign(id, model, autoAssignCap string, ap
 
 	checkCtx, checkCancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer checkCancel()
-	if err := verifyModelAbsentFromStore(checkCtx, adapter, binding, model); err != nil {
+	if err := s.verifyModelAbsentFromStore(checkCtx, adapter, b, binding, model); err != nil {
 		return jobs.Job{}, err
 	}
 
@@ -653,12 +653,50 @@ func (s *Service) storeCoordinator() *storage.Coordinator {
 	return s.StoreCoordinator
 }
 
-func verifyModelAbsentFromStore(ctx context.Context, adapter providers.Adapter, binding modelStoreBinding, model string) error {
-	for _, consumer := range binding.Consumers {
+func (s *Service) managedRuntimeState(backendID string) (string, bool) {
+	if s.RuntimeManager == nil {
+		return "", false
+	}
+	snap := s.RuntimeSnapshot()
+	for _, st := range snap.Providers {
+		if st.BackendID == backendID && st.Management == "managed" {
+			return st.State, true
+		}
+	}
+	return "", false
+}
+
+func (s *Service) orderedStoreConsumers(target config.Backend, binding modelStoreBinding) []config.Backend {
+	out := make([]config.Backend, 0, len(binding.Consumers))
+	// Always put the target backend first so any connectivity failure reports it clearly.
+	for _, c := range binding.Consumers {
+		if c.ID == target.ID {
+			out = append(out, c)
+			break
+		}
+	}
+	for _, c := range binding.Consumers {
+		if c.ID != target.ID {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (s *Service) verifyModelAbsentFromStore(ctx context.Context, adapter providers.Adapter, target config.Backend, binding modelStoreBinding, model string) error {
+	for _, consumer := range s.orderedStoreConsumers(target, binding) {
 		consumerCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 		models, err := adapter.ListModels(consumerCtx, consumer)
 		cancel()
 		if err != nil {
+			if state, managed := s.managedRuntimeState(consumer.ID); managed && (state == "stopped" || state == "exited") {
+				if consumer.ID == target.ID {
+					return fmt.Errorf("compute pipe %q is currently %s; start it in Advanced → Runtimes (or run Setup Wizard) before downloading models", target.ID, state)
+				}
+				// Offline sibling consumer of the same shared directory; it will
+				// read the exact same model store once started.
+				continue
+			}
 			return fmt.Errorf("cannot verify shared model store %q through backend %q: %w", binding.ID, consumer.ID, err)
 		}
 		for _, installed := range models {
@@ -701,7 +739,7 @@ func (s *Service) runModelPull(ctx context.Context, jobID string, b config.Backe
 
 	// The store may have changed while this job waited. Recheck under the
 	// exclusive lock before issuing a provider mutation.
-	if err := verifyModelAbsentFromStore(ctx, adapter, binding, model); err != nil {
+	if err := s.verifyModelAbsentFromStore(ctx, adapter, b, binding, model); err != nil {
 		_ = s.Jobs.Update(jobID, func(j *jobs.Job) {
 			j.Status = "failed"
 			j.Error = err.Error()
@@ -770,12 +808,17 @@ func (s *Service) runModelPull(ctx context.Context, jobID string, b config.Backe
 		return
 	}
 
-	// Every configured endpoint consuming this physical store must see the
+	// Every active endpoint consuming this physical store must see the
 	// completed provider-managed artifact before Romy records success.
-	for _, consumer := range binding.Consumers {
+	for _, consumer := range s.orderedStoreConsumers(b, binding) {
 		verifyCtx, verifyCancel := context.WithTimeout(ctx, 30*time.Second)
 		models, verifyErr := adapter.ListModels(verifyCtx, consumer)
 		verifyCancel()
+		if verifyErr != nil && consumer.ID != b.ID {
+			if state, managed := s.managedRuntimeState(consumer.ID); managed && (state == "stopped" || state == "exited") {
+				continue
+			}
+		}
 		if verifyErr == nil {
 			found := false
 			for _, installed := range models {

@@ -422,7 +422,9 @@ void SetupWizardDialog::populateFromSetup(const QJsonObject &setup)
             auto *cardLayout = new QVBoxLayout(card);
             cardLayout->setSpacing(4);
 
-            auto *chk = new QCheckBox(title, card);
+            QString escapedTitle = title;
+            escapedTitle.replace(QLatin1Char('&'), QStringLiteral("&&"));
+            auto *chk = new QCheckBox(escapedTitle, card);
             chk->setProperty("capabilityId", id);
             chk->setEnabled(selectable);
             chk->setChecked(selectable && defOn);

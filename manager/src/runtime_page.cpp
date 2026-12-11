@@ -359,8 +359,11 @@ void RuntimePage::showSelectedDetails()
     const QString startedAt = status.value(QStringLiteral("started_at")).toString();
     if (!startedAt.isEmpty()) {
         const QDateTime started = QDateTime::fromString(startedAt, Qt::ISODateWithMs);
-        lines << tr("Started: %1").arg(started.isValid()
-            ? QLocale().toString(started.toLocalTime(), QLocale::LongFormat) : startedAt);
+        if (!started.isValid() || started.date().year() <= 1) {
+            lines << tr("Started: Never (not started in this Core session)");
+        } else {
+            lines << tr("Started: %1").arg(QLocale().toString(started.toLocalTime(), QLocale::LongFormat));
+        }
     }
     if (!registration.isEmpty()
         && registration.value(QStringLiteral("management")).toString() == QStringLiteral("managed")) {

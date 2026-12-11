@@ -270,11 +270,12 @@ func (s *Service) ApplySetupWizard(ctx context.Context, req WizardApplyRequest) 
 	}
 
 	// When unifying models under the chosen top-level root (not keeping an older
-	// model root), point existing Romy-managed Ollama pipes at the new shared
-	// model store and restart any running pipe whose OLLAMA_MODELS changed.
+	// model root), point existing Romy-managed Ollama and llama.cpp pipes at the
+	// new shared model stores and restart/start managed Ollama pipes cleanly.
 	if !req.KeepExistingModelRoot && strings.TrimSpace(finalLayout.OllamaModels) != "" {
 		newOllamaStore := filepath.Clean(finalLayout.OllamaModels)
-		var updatedPipeIDs []string
+		newLlamaStore := filepath.Clean(finalLayout.LlamaCPPModels)
+		updatedSet := map[string]bool{}
 		if updateErr := s.Config.Update(func(c *config.Config) error {
 			for i := range c.Runtime.Providers {
 				rt := &c.Runtime.Providers[i]
@@ -288,46 +289,84 @@ func (s *Service) ApplySetupWizard(ctx context.Context, req WizardApplyRequest) 
 						break
 					}
 				}
-				if backend == nil || !strings.EqualFold(backend.Provider, "ollama") {
+				if backend == nil {
 					continue
 				}
-				if rt.Environment == nil {
-					rt.Environment = map[string]string{}
-				}
-				prev := filepath.Clean(strings.TrimSpace(rt.Environment["OLLAMA_MODELS"]))
-				if prev != newOllamaStore || filepath.Clean(strings.TrimSpace(backend.StoragePath)) != newOllamaStore {
-					rt.Environment["OLLAMA_MODELS"] = newOllamaStore
-					backend.StoragePath = newOllamaStore
-					backend.StoragePathSource = "coach-wizard-shared-store"
-					updatedPipeIDs = append(updatedPipeIDs, backend.ID)
+				switch strings.ToLower(backend.Provider) {
+				case "ollama":
+					if rt.Environment == nil {
+						rt.Environment = map[string]string{}
+					}
+					prev := filepath.Clean(strings.TrimSpace(rt.Environment["OLLAMA_MODELS"]))
+					if prev != newOllamaStore || filepath.Clean(strings.TrimSpace(backend.StoragePath)) != newOllamaStore {
+						rt.Environment["OLLAMA_MODELS"] = newOllamaStore
+						backend.StoragePath = newOllamaStore
+						backend.StoragePathSource = "coach-wizard-shared-store"
+						updatedSet[backend.ID] = true
+					}
+				case "llama.cpp":
+					if newLlamaStore != "" && newLlamaStore != "." {
+						changed := false
+						if filepath.Clean(strings.TrimSpace(backend.StoragePath)) != newLlamaStore {
+							backend.StoragePath = newLlamaStore
+							backend.StoragePathSource = "coach-wizard-shared-store"
+							changed = true
+						}
+						for k := 0; k < len(rt.Args); k++ {
+							if (rt.Args[k] == "--models-dir" || rt.Args[k] == "--model-dir") && k+1 < len(rt.Args) {
+								if filepath.Clean(rt.Args[k+1]) != newLlamaStore {
+									rt.Args[k+1] = newLlamaStore
+									changed = true
+								}
+							}
+						}
+						if changed {
+							updatedSet[backend.ID] = true
+						}
+					}
 				}
 			}
 			return nil
 		}); updateErr != nil {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("Could not update existing managed Ollama pipes to %s: %v", newOllamaStore, updateErr))
-		} else if len(updatedPipeIDs) > 0 {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("Could not update existing managed compute pipes to %s: %v", newOllamaStore, updateErr))
+		} else {
 			rtSnap := s.RuntimeSnapshot()
-			runningSet := map[string]bool{}
+			stateByID := map[string]string{}
 			for _, st := range rtSnap.Providers {
-				if st.State == "running" {
-					runningSet[st.BackendID] = true
-				}
+				stateByID[st.BackendID] = st.State
 			}
-			for _, id := range updatedPipeIDs {
-				if runningSet[id] {
-					_ = s.StopRuntime(ctx, id)
+			snapAfter := s.Config.Snapshot()
+			for _, rt := range snapAfter.Runtime.Providers {
+				if !strings.EqualFold(rt.Management, "managed") {
+					continue
+				}
+				var backend *config.Backend
+				for j := range snapAfter.Backends {
+					if snapAfter.Backends[j].ID == rt.BackendID {
+						backend = &snapAfter.Backends[j]
+						break
+					}
+				}
+				if backend == nil || !backend.Enabled {
+					continue
+				}
+				st := stateByID[rt.BackendID]
+				if updatedSet[rt.BackendID] && st == "running" {
+					_ = s.StopRuntime(ctx, rt.BackendID)
 					if req.AutoStartPipes {
-						if _, startErr := s.StartRuntime(ctx, id); startErr != nil {
-							result.Warnings = append(result.Warnings, fmt.Sprintf("Re-pointed %s to %s, but restart failed: %v", id, newOllamaStore, startErr))
+						if _, startErr := s.StartRuntime(ctx, rt.BackendID); startErr != nil {
+							result.Warnings = append(result.Warnings, fmt.Sprintf("Re-pointed %s to new store, but restart failed: %v", rt.BackendID, startErr))
 						} else {
-							result.StartedPipes = append(result.StartedPipes, id)
+							result.StartedPipes = append(result.StartedPipes, rt.BackendID)
 						}
 					}
-				} else if req.AutoStartPipes {
-					if _, startErr := s.StartRuntime(ctx, id); startErr != nil {
-						result.Warnings = append(result.Warnings, fmt.Sprintf("Re-pointed %s to %s, but start failed: %v", id, newOllamaStore, startErr))
+				} else if req.AutoStartPipes && strings.EqualFold(backend.Provider, "ollama") && st != "running" {
+					// Ensure stopped/exited managed Ollama pipes are started so
+					// shared-store downloads and Coach assignment work immediately.
+					if _, startErr := s.StartRuntime(ctx, rt.BackendID); startErr != nil {
+						result.Warnings = append(result.Warnings, fmt.Sprintf("Could not start managed pipe %s: %v", rt.BackendID, startErr))
 					} else {
-						result.StartedPipes = append(result.StartedPipes, id)
+						result.StartedPipes = append(result.StartedPipes, rt.BackendID)
 					}
 				}
 			}

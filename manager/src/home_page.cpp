@@ -3,7 +3,7 @@
 
 #include <QAbstractItemView>
 #include <QColor>
-#include <QFormLayout>
+#include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -123,27 +123,43 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     // "Things You May Want to Change or Select" — clean human-level summary
     auto *choicesCard = new QGroupBox(tr("Things You May Want to Change or Select (Everything Else Is Handled)"), content);
     auto *choicesLayout = new QVBoxLayout(choicesCard);
+    choicesLayout->setSpacing(10);
 
-    auto *form = new QFormLayout;
-    form->setHorizontalSpacing(16);
-    form->setVerticalSpacing(6);
-    storageRootValueLabel_ = new QLabel(tr("—"), choicesCard);
-    storageRootValueLabel_->setWordWrap(true);
-    sharedModelsValueLabel_ = new QLabel(tr("—"), choicesCard);
-    sharedModelsValueLabel_->setWordWrap(true);
-    contextsValueLabel_ = new QLabel(tr("—"), choicesCard);
-    contextsValueLabel_->setWordWrap(true);
-    coachSummaryValueLabel_ = new QLabel(tr("—"), choicesCard);
-    coachSummaryValueLabel_->setWordWrap(true);
-    discoveredValueLabel_ = new QLabel(tr("—"), choicesCard);
-    discoveredValueLabel_->setWordWrap(true);
+    auto *grid = new QGridLayout;
+    grid->setHorizontalSpacing(18);
+    grid->setVerticalSpacing(8);
+    grid->setColumnStretch(0, 0);
+    grid->setColumnStretch(1, 1);
 
-    form->addRow(tr("Unified storage root:"), storageRootValueLabel_);
-    form->addRow(tr("Shared model store (all pipes):"), sharedModelsValueLabel_);
-    form->addRow(tr("Contexts & ComfyUI location:"), contextsValueLabel_);
-    form->addRow(tr("Romy Coach (automatic):"), coachSummaryValueLabel_);
-    form->addRow(tr("Local discovered services:"), discoveredValueLabel_);
-    choicesLayout->addLayout(form);
+    auto makeValueLabel = [choicesCard]() {
+        auto *lbl = new QLabel(QObject::tr("—"), choicesCard);
+        lbl->setWordWrap(true);
+        lbl->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        lbl->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+        lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        return lbl;
+    };
+    auto addChoiceRow = [grid, choicesCard](int row, const QString &keyText, QLabel *valueLbl) {
+        auto *k = new QLabel(keyText, choicesCard);
+        k->setAlignment(Qt::AlignRight | Qt::AlignTop);
+        k->setStyleSheet(QStringLiteral("color: #94a3b8; font-weight: 600;"));
+        k->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Minimum);
+        grid->addWidget(k, row, 0);
+        grid->addWidget(valueLbl, row, 1);
+    };
+
+    storageRootValueLabel_ = makeValueLabel();
+    sharedModelsValueLabel_ = makeValueLabel();
+    contextsValueLabel_ = makeValueLabel();
+    coachSummaryValueLabel_ = makeValueLabel();
+    discoveredValueLabel_ = makeValueLabel();
+
+    addChoiceRow(0, tr("Unified storage root:"), storageRootValueLabel_);
+    addChoiceRow(1, tr("Shared model store (all pipes):"), sharedModelsValueLabel_);
+    addChoiceRow(2, tr("Contexts & ComfyUI location:"), contextsValueLabel_);
+    addChoiceRow(3, tr("Romy Coach (automatic):"), coachSummaryValueLabel_);
+    addChoiceRow(4, tr("Local discovered services:"), discoveredValueLabel_);
+    choicesLayout->addLayout(grid);
 
     auto *quickBtns = new QHBoxLayout;
     auto *changeStorageBtn = new QPushButton(tr("Change Storage or Capabilities (Wizard)…"), choicesCard);

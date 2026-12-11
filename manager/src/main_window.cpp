@@ -1136,7 +1136,6 @@ void MainWindow::populateInstalledModels()
             installedModelsTable_->setItem(row, 0, cell(backendName + QStringLiteral(" (") + backendId + QLatin1Char(')')));
             installedModelsTable_->setItem(row, 1, cell(tr("Inventory unavailable")));
             installedModelsTable_->setItem(row, 2, cell(error));
-            installedModelsTable_->setItem(row, 0, installedModelsTable_->item(row, 0));
             continue;
         }
         for (const QJsonValue &modelValue : models) {
@@ -2360,9 +2359,11 @@ void MainWindow::populateStorageDiagnostics(const QJsonObject &response)
     storageDiagnosticsTable_->setRowCount(checked.size());
     for (int row = 0; row < checked.size(); ++row) {
         const QJsonObject item = checked.at(row).toObject();
-        const QString locationLabel = row == 1
+        const QString rawLabel = item.value(QStringLiteral("label")).toString();
+        const QString locationLabel =
+            (rawLabel.compare(QStringLiteral("Knowledge base"), Qt::CaseInsensitive) == 0)
             ? tr("Legacy Knowledge Base (migration only)")
-            : item.value(QStringLiteral("label")).toString();
+            : rawLabel;
         storageDiagnosticsTable_->setItem(row, 0, cell(locationLabel));
         storageDiagnosticsTable_->setItem(row, 1, cell(item.value(QStringLiteral("path")).toString()));
         storageDiagnosticsTable_->setItem(row, 2, cell(

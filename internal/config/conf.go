@@ -454,6 +454,66 @@ func ApplyConfHierarchy(cfg *Config, h *ConfHierarchy) (string, error) {
 	}
 	cfg.Storage = normStorage
 
+	// If managed runtimes still point to a retired/non-existent model store path
+	// while a unified .conf models_root is configured, heal their store paths so
+	// auto-started pipes do not crash-loop on boot.
+	var ollamaManagedPath, llamaManagedPath string
+	for _, st := range cfg.ModelStorage.Stores {
+		if !st.Enabled {
+			continue
+		}
+		switch strings.ToLower(st.Provider) {
+		case "ollama":
+			ollamaManagedPath = st.Path
+		case "llama.cpp":
+			llamaManagedPath = st.Path
+		}
+	}
+	if ollamaManagedPath != "" || llamaManagedPath != "" {
+		for i := range cfg.Runtime.Providers {
+			rt := &cfg.Runtime.Providers[i]
+			if !strings.EqualFold(rt.Management, "managed") {
+				continue
+			}
+			var backend *Backend
+			for j := range cfg.Backends {
+				if cfg.Backends[j].ID == rt.BackendID {
+					backend = &cfg.Backends[j]
+					break
+				}
+			}
+			if backend == nil {
+				continue
+			}
+			switch strings.ToLower(backend.Provider) {
+			case "ollama":
+				if ollamaManagedPath == "" {
+					continue
+				}
+				cur := strings.TrimSpace(rt.Environment["OLLAMA_MODELS"])
+				if cur != "" {
+					if _, statErr := os.Stat(cur); errors.Is(statErr, os.ErrNotExist) {
+						if rt.Environment == nil {
+							rt.Environment = map[string]string{}
+						}
+						rt.Environment["OLLAMA_MODELS"] = ollamaManagedPath
+						backend.StoragePath = ollamaManagedPath
+					}
+				}
+			case "llama.cpp":
+				if llamaManagedPath == "" {
+					continue
+				}
+				cur := strings.TrimSpace(backend.StoragePath)
+				if cur != "" {
+					if _, statErr := os.Stat(cur); errors.Is(statErr, os.ErrNotExist) {
+						backend.StoragePath = llamaManagedPath
+					}
+				}
+			}
+		}
+	}
+
 	// Volatile RAM working-memory tier settings.
 	if cfg.MemoryTier.Backend == "" {
 		cfg.MemoryTier = DefaultMemoryTierSettings()
