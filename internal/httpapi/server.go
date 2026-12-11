@@ -66,6 +66,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/connectors/{id}/inference/generate/stream", s.generateConnectorTextStream)
 	s.mux.HandleFunc("POST /api/v1/connectors/{id}/inference/chat", s.generateConnectorChat)
 	s.mux.HandleFunc("POST /api/v1/connectors/{id}/inference/chat/stream", s.generateConnectorChatStream)
+	s.mux.HandleFunc("POST /api/v1/connectors/{id}/media/generate", s.generateConnectorImage)
 	s.mux.HandleFunc("GET /api/v1/pipelines", s.listPipelines)
 	s.mux.HandleFunc("POST /api/v1/pipelines/execute", s.executePipeline)
 	s.mux.HandleFunc("POST /api/v1/pipelines/execute/stream", s.executePipelineStream)
@@ -505,7 +506,7 @@ func (s *Server) executePipeline(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "pipeline_id is required")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
 	response, err := s.app.ExecutePipeline(ctx, request)
 	if err != nil {
@@ -885,6 +886,26 @@ func (s *Server) generateConnectorChat(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusConflict
 		}
 		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": response})
+}
+
+func (s *Server) generateConnectorImage(w http.ResponseWriter, r *http.Request) {
+	var request connectors.ImageGenerateRequest
+	if err := decodeBody(w, r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := request.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	response, err := s.app.GenerateImage(ctx, r.PathValue("id"), request)
+	if err != nil {
+		writeConnectorErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": response})

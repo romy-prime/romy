@@ -124,7 +124,7 @@ func TestConnectorTypeAPIListsProfilesAndReturnsNativeMappings(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &listing); err != nil {
 		t.Fatal(err)
 	}
-	if !listing.OK || len(listing.Types) != 2 || listing.Types[0].ID != "llama.cpp" || listing.Types[1].ID != "ollama" {
+	if !listing.OK || len(listing.Types) != 3 || listing.Types[0].ID != "comfyui" || listing.Types[1].ID != "llama.cpp" || listing.Types[2].ID != "ollama" {
 		t.Fatalf("unexpected connector type list: %#v", listing)
 	}
 

@@ -18,8 +18,15 @@ func TestBuiltinRegistryDescribesOllamaAndLlamaCPP(t *testing.T) {
 	if len(llama.Sources) == 0 {
 		t.Fatal("llama.cpp profile must identify its fact sources")
 	}
-	if len(registry.List()) != 2 {
-		t.Fatalf("expected two built-in definitions, got %d", len(registry.List()))
+	if len(registry.List()) != 3 {
+		t.Fatalf("expected three built-in definitions (comfyui, llama.cpp, ollama), got %d", len(registry.List()))
+	}
+	comfy, ok := registry.Get("comfyui")
+	if !ok {
+		t.Fatal("ComfyUI definition missing")
+	}
+	if findOperation(comfy, "media.generate").Support != SupportTranslated {
+		t.Fatal("ComfyUI media.generate should be translated")
 	}
 	if findOperation(ollama, "resource.models.install").Support != SupportNative {
 		t.Fatal("Ollama install should be native")

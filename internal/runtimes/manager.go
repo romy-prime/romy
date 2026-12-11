@@ -124,7 +124,7 @@ func (m *Manager) UpdateSettings(settings config.RuntimeSettings) error {
 		}
 		if runtime.Management == managementManaged {
 			if !isSupportedManagedProvider(backend.Provider) {
-				return fmt.Errorf("Romy-managed process supervision currently supports Ollama and llama.cpp runtimes; backend %q uses %q", backend.ID, backend.Provider)
+				return fmt.Errorf("Romy-managed process supervision currently supports Ollama, llama.cpp, and ComfyUI runtimes; backend %q uses %q", backend.ID, backend.Provider)
 			}
 			host, port, _, err := managedLocalEndpoint(backend.BaseURL)
 			if err != nil {
@@ -137,6 +137,10 @@ func (m *Manager) UpdateSettings(settings config.RuntimeSettings) error {
 			}
 			if strings.EqualFold(backend.Provider, "llama.cpp") {
 				if err := validateLlamaCPPEndpointOverrides(host, port, runtime.Args, runtime.Environment); err != nil {
+					return fmt.Errorf("managed runtime %q: %w", backend.ID, err)
+				}
+			} else if strings.EqualFold(backend.Provider, "comfyui") {
+				if err := validateComfyUIEndpointOverrides(host, port, runtime.Args); err != nil {
 					return fmt.Errorf("managed runtime %q: %w", backend.ID, err)
 				}
 			}
@@ -192,7 +196,7 @@ func (m *Manager) Register(runtime config.ProviderRuntime) error {
 				backendExists = true
 				if runtime.Management == managementManaged {
 					if !isSupportedManagedProvider(b.Provider) {
-						return fmt.Errorf("Romy-managed process supervision currently supports Ollama and llama.cpp runtimes; backend %q uses %q", b.ID, b.Provider)
+						return fmt.Errorf("Romy-managed process supervision currently supports Ollama, llama.cpp, and ComfyUI runtimes; backend %q uses %q", b.ID, b.Provider)
 					}
 					host, port, _, err := managedLocalEndpoint(b.BaseURL)
 					if err != nil {
@@ -203,6 +207,10 @@ func (m *Manager) Register(runtime config.ProviderRuntime) error {
 					}
 					if strings.EqualFold(b.Provider, "llama.cpp") {
 						if err := validateLlamaCPPEndpointOverrides(host, port, runtime.Args, runtime.Environment); err != nil {
+							return fmt.Errorf("managed runtime %q: %w", b.ID, err)
+						}
+					} else if strings.EqualFold(b.Provider, "comfyui") {
+						if err := validateComfyUIEndpointOverrides(host, port, runtime.Args); err != nil {
 							return fmt.Errorf("managed runtime %q: %w", b.ID, err)
 						}
 					}
@@ -413,6 +421,12 @@ func (m *Manager) Start(ctx context.Context, backendID string) (ProviderStatus, 
 		}
 		// Large GGUF models can take longer than 20s to load into VRAM/RAM.
 		startupTimeout = 60 * time.Second
+	case "comfyui":
+		args, err = prepareComfyUILaunch(host, port, args)
+		if err != nil {
+			return ProviderStatus{}, err
+		}
+		startupTimeout = 60 * time.Second
 	}
 	if registration.LogPath == "" {
 		registration.LogPath = filepath.Join(config.DefaultStateDir(), "runtime", backendID+".log")
@@ -600,7 +614,7 @@ func (m *Manager) statusFor(backend config.Backend, runtime config.ProviderRunti
 
 func isSupportedManagedProvider(provider string) bool {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "ollama", "llama.cpp":
+	case "ollama", "llama.cpp", "comfyui":
 		return true
 	default:
 		return false
@@ -610,7 +624,7 @@ func isSupportedManagedProvider(provider string) bool {
 func (m *Manager) providerResponds(ctx context.Context, provider, baseURL string) bool {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	operationID := "connector.version"
-	if provider == "llama.cpp" {
+	if provider == "llama.cpp" || provider == "comfyui" {
 		operationID = "connector.health"
 	}
 	operation, err := connectors.BuiltinEndpointRegistry().Resolve(
@@ -767,15 +781,39 @@ func prepareLlamaCPPLaunch(host, port string, args []string, overrides, env map[
 	return outArgs, nil
 }
 
+func validateComfyUIEndpointOverrides(host, port string, args []string) error {
+	if argListen, ok := findFlagValue(args, "--listen"); ok && strings.TrimSpace(argListen) != host {
+		return fmt.Errorf("runtime --listen %q does not match backend host %q", argListen, host)
+	}
+	if argPort, ok := findFlagValue(args, "--port"); ok && strings.TrimSpace(argPort) != port {
+		return fmt.Errorf("runtime --port %q does not match backend port %q", argPort, port)
+	}
+	return nil
+}
+
+func prepareComfyUILaunch(host, port string, args []string) ([]string, error) {
+	if err := validateComfyUIEndpointOverrides(host, port, args); err != nil {
+		return nil, err
+	}
+	outArgs := append([]string(nil), args...)
+	if _, hasListen := findFlagValue(outArgs, "--listen"); !hasListen {
+		outArgs = append(outArgs, "--listen", host)
+	}
+	if _, hasPort := findFlagValue(outArgs, "--port"); !hasPort {
+		outArgs = append(outArgs, "--port", port)
+	}
+	return outArgs, nil
+}
+
 func allowedEnvironmentKey(key string) bool {
 	key = strings.TrimSpace(key)
-	for _, prefix := range []string{"OLLAMA_", "LLAMA_", "CUDA_", "ROCR_", "HIP_", "GGML_", "VK_", "VULKAN_"} {
+	for _, prefix := range []string{"OLLAMA_", "LLAMA_", "COMFYUI_", "PYTORCH_", "TORCH_", "CUDA_", "ROCR_", "HIP_", "HSA_", "GGML_", "VK_", "VULKAN_"} {
 		if strings.HasPrefix(key, prefix) {
 			return true
 		}
 	}
 	switch key {
-	case "HOME", "PATH", "LD_LIBRARY_PATH":
+	case "HOME", "PATH", "LD_LIBRARY_PATH", "PYTHONUNBUFFERED":
 		return true
 	}
 	return false

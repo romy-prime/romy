@@ -208,3 +208,24 @@ func (s *Service) GenerateText(ctx context.Context, backendID string, request co
 	}
 	return response, nil
 }
+
+// GenerateImage executes the versioned media.generate v1 contract against a
+// Romy-managed media connector (such as ComfyUI) and returns normalized images.
+func (s *Service) GenerateImage(ctx context.Context, backendID string, request connectors.ImageGenerateRequest) (connectors.ImageGenerateResponse, error) {
+	if err := request.Validate(); err != nil {
+		return connectors.ImageGenerateResponse{}, err
+	}
+	input, err := json.Marshal(request)
+	if err != nil {
+		return connectors.ImageGenerateResponse{}, fmt.Errorf("encode Romy media generation request: %w", err)
+	}
+	output, err := s.ExecuteConnectorOperation(ctx, backendID, connectors.MediaGenerateOperationID, input)
+	if err != nil {
+		return connectors.ImageGenerateResponse{}, err
+	}
+	var response connectors.ImageGenerateResponse
+	if err := json.Unmarshal(output, &response); err != nil {
+		return connectors.ImageGenerateResponse{}, fmt.Errorf("decode Romy media generation response: %w", err)
+	}
+	return response, nil
+}

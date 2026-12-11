@@ -322,7 +322,8 @@ void RuntimePage::updateActions()
     const QJsonObject registration = selectedRegistration();
     const QString provider = selectedStatus().value(QStringLiteral("provider")).toString();
     const bool supportsManaged = provider == QStringLiteral("ollama")
-        || provider == QStringLiteral("llama.cpp");
+        || provider == QStringLiteral("llama.cpp")
+        || provider == QStringLiteral("comfyui");
     const bool registrationManaged = selected
         && registration.value(QStringLiteral("management")).toString()
             == QStringLiteral("managed");
@@ -463,6 +464,7 @@ void RuntimePage::openRegistrationDialog(bool createNew)
     const QJsonObject registration = selectedRegistration();
     const QString provider = status.value(QStringLiteral("provider")).toString();
     const bool isLlamaCpp = provider == QStringLiteral("llama.cpp");
+    const bool isComfyUI = provider == QStringLiteral("comfyui");
     if (backendId.isEmpty()
         || status.value(QStringLiteral("state")).toString() == QStringLiteral("running")
         || status.value(QStringLiteral("state")).toString() == QStringLiteral("starting")) {
@@ -470,7 +472,7 @@ void RuntimePage::openRegistrationDialog(bool createNew)
     }
     if (createNew) {
         if (!registration.isEmpty()
-            || (provider != QStringLiteral("ollama") && !isLlamaCpp)) {
+            || (provider != QStringLiteral("ollama") && !isLlamaCpp && !isComfyUI)) {
             return;
         }
     } else {
@@ -488,7 +490,8 @@ void RuntimePage::openRegistrationDialog(bool createNew)
     auto *form = new QFormLayout(&dialog);
 
     const QString defaultExecutable = isLlamaCpp ? QStringLiteral("llama-server")
-                                                 : QStringLiteral("ollama");
+                                                 : (isComfyUI ? QStringLiteral("python3")
+                                                              : QStringLiteral("ollama"));
     auto *executableEdit = new QLineEdit(
         createNew ? defaultExecutable
                   : registration.value(QStringLiteral("executable")).toString(),
@@ -501,9 +504,14 @@ void RuntimePage::openRegistrationDialog(bool createNew)
     argsEdit->setPlaceholderText(isLlamaCpp
         ? tr("One argument per line (for example:\n-m\n/path/to/model.gguf\n--ctx-size\n8192\n-ngl\n99)\n"
              "Core binds --host and --port automatically from the backend Base URL.")
-        : tr("One argument per line. Leave empty for the provider default (serve)."));
+        : (isComfyUI
+            ? tr("One argument per line (for example:\nmain.py\n--output-directory\n/path/to/outputs)\n"
+                 "Core binds --listen and --port automatically from the backend Base URL.")
+            : tr("One argument per line. Leave empty for the provider default (serve).")));
     if (createNew) {
-        if (!isLlamaCpp) {
+        if (isComfyUI) {
+            argsEdit->setPlainText(QStringLiteral("main.py"));
+        } else if (!isLlamaCpp) {
             argsEdit->setPlainText(QStringLiteral("serve"));
         }
     } else {
@@ -595,8 +603,12 @@ void RuntimePage::openRegistrationDialog(bool createNew)
             ? tr("Core launches llama-server directly as an owned child process, binds "
                  "--host and --port from the backend Base URL, verifies the port is "
                  "unoccupied without probing external services, and waits for /health HTTP 200.")
-            : tr("Core validates the executable, endpoint, process identity and "
-                 "environment allowlist. Stop the runtime before changing its registration."),
+            : (isComfyUI
+                ? tr("Core launches ComfyUI directly as an owned child process, binds "
+                     "--listen and --port from the backend Base URL, verifies the port is "
+                     "unoccupied without probing external services, and waits for /system_stats HTTP 200.")
+                : tr("Core validates the executable, endpoint, process identity and "
+                     "environment allowlist. Stop the runtime before changing its registration.")),
         &dialog);
     note->setWordWrap(true);
 

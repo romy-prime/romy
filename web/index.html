@@ -85,7 +85,7 @@
               <label for="studio-system">System Prompt <span class="muted">(optional override)</span></label>
               <textarea id="studio-system" rows="2" placeholder="Leave blank to use pipeline default."></textarea>
             </div>
-            <div class="param-grid">
+            <div class="param-grid" id="studio-text-params">
               <div class="field">
                 <label for="studio-temp">Temperature</label>
                 <input id="studio-temp" type="number" min="0" max="2" step="0.1" placeholder="default" />
@@ -97,6 +97,36 @@
               <div class="field">
                 <label for="studio-max-tokens">Max Tokens</label>
                 <input id="studio-max-tokens" type="number" min="1" step="16" placeholder="default" />
+              </div>
+            </div>
+            <div id="studio-image-params" class="hidden">
+              <div class="field">
+                <label for="studio-neg-prompt">Negative Prompt <span class="muted">(optional)</span></label>
+                <textarea id="studio-neg-prompt" rows="2" placeholder="What to avoid (e.g. blurry, low quality)..."></textarea>
+              </div>
+              <div class="param-grid">
+                <div class="field">
+                  <label for="studio-img-width">Width</label>
+                  <input id="studio-img-width" type="number" min="64" max="4096" step="64" placeholder="512" />
+                </div>
+                <div class="field">
+                  <label for="studio-img-height">Height</label>
+                  <input id="studio-img-height" type="number" min="64" max="4096" step="64" placeholder="512" />
+                </div>
+                <div class="field">
+                  <label for="studio-img-steps">Steps</label>
+                  <input id="studio-img-steps" type="number" min="1" max="150" step="1" placeholder="20" />
+                </div>
+              </div>
+              <div class="inline-field">
+                <div class="field">
+                  <label for="studio-img-cfg">CFG Scale</label>
+                  <input id="studio-img-cfg" type="number" min="0" max="30" step="0.5" placeholder="7.0" />
+                </div>
+                <div class="field">
+                  <label for="studio-img-seed">Seed</label>
+                  <input id="studio-img-seed" type="number" min="0" step="1" placeholder="random" />
+                </div>
               </div>
             </div>
             <div class="connector-quick-meta" id="studio-pipeline-meta"></div>

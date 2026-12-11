@@ -311,10 +311,9 @@ func (a LlamaCPP) ListModelResources(ctx context.Context, instance connectors.In
 
 func (a LlamaCPP) client() *http.Client { return clientOrDefault(a.HTTPClient) }
 
-// Builtins returns the first executable adapters. The initial operation set
-// includes typed text generation and llama.cpp's read-only served-model inventory.
+// Builtins returns the built-in executable connector adapters.
 func Builtins() []connectors.Adapter {
-	return []connectors.Adapter{Ollama{}, LlamaCPP{}}
+	return []connectors.Adapter{Ollama{}, LlamaCPP{}, ComfyUI{}}
 }
 
 func clientOrDefault(client *http.Client) *http.Client {

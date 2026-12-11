@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -52,33 +53,46 @@ type PipelineEvaluation struct {
 // PipelineExecuteRequest executes a selectable pipeline through Core,
 // auto-selecting a suitable connector and model when omitted.
 type PipelineExecuteRequest struct {
-	PipelineID  string                   `json:"pipeline_id"`
-	BackendID   string                   `json:"backend_id,omitempty"`
-	Model       string                   `json:"model,omitempty"`
-	Prompt      string                   `json:"prompt,omitempty"`
-	System      string                   `json:"system,omitempty"`
-	Messages    []connectors.ChatMessage `json:"messages,omitempty"`
-	Temperature *float64                 `json:"temperature,omitempty"`
-	TopP        *float64                 `json:"top_p,omitempty"`
-	MaxTokens   *int                     `json:"max_tokens,omitempty"`
-	Stop        []string                 `json:"stop,omitempty"`
+	PipelineID     string                   `json:"pipeline_id"`
+	BackendID      string                   `json:"backend_id,omitempty"`
+	Model          string                   `json:"model,omitempty"`
+	Prompt         string                   `json:"prompt,omitempty"`
+	NegativePrompt string                   `json:"negative_prompt,omitempty"`
+	System         string                   `json:"system,omitempty"`
+	Messages       []connectors.ChatMessage `json:"messages,omitempty"`
+	Temperature    *float64                 `json:"temperature,omitempty"`
+	TopP           *float64                 `json:"top_p,omitempty"`
+	MaxTokens      *int                     `json:"max_tokens,omitempty"`
+	Stop           []string                 `json:"stop,omitempty"`
+	Width          int                      `json:"width,omitempty"`
+	Height         int                      `json:"height,omitempty"`
+	Steps          int                      `json:"steps,omitempty"`
+	CFGScale       *float64                 `json:"cfg_scale,omitempty"`
+	Seed           *int64                   `json:"seed,omitempty"`
+	Sampler        string                   `json:"sampler,omitempty"`
+	Scheduler      string                   `json:"scheduler,omitempty"`
+	BatchSize      int                      `json:"batch_size,omitempty"`
+	Workflow       json.RawMessage          `json:"workflow,omitempty"`
 }
 
 // PipelineExecuteResponse returns normalized output together with the exact
 // connector and model Core selected.
 type PipelineExecuteResponse struct {
-	PipelineID      string                    `json:"pipeline_id"`
-	OperationID     string                    `json:"operation_id"`
-	BackendID       string                    `json:"backend_id"`
-	Provider        string                    `json:"provider"`
-	Model           string                    `json:"model"`
-	SelectionMode   string                    `json:"selection_mode"`
-	SelectionReason string                    `json:"selection_reason"`
-	Output          string                    `json:"output"`
-	Message         *connectors.ChatMessage   `json:"message,omitempty"`
-	Done            bool                      `json:"done"`
-	FinishReason    string                    `json:"finish_reason,omitempty"`
-	Usage           *connectors.GenerateUsage `json:"usage,omitempty"`
+	PipelineID      string                      `json:"pipeline_id"`
+	OperationID     string                      `json:"operation_id"`
+	BackendID       string                      `json:"backend_id"`
+	Provider        string                      `json:"provider"`
+	Model           string                      `json:"model"`
+	SelectionMode   string                      `json:"selection_mode"`
+	SelectionReason string                      `json:"selection_reason"`
+	Output          string                      `json:"output"`
+	Message         *connectors.ChatMessage     `json:"message,omitempty"`
+	Images          []connectors.GeneratedImage `json:"images,omitempty"`
+	PromptID        string                      `json:"prompt_id,omitempty"`
+	Seed            int64                       `json:"seed,omitempty"`
+	Done            bool                        `json:"done"`
+	FinishReason    string                      `json:"finish_reason,omitempty"`
+	Usage           *connectors.GenerateUsage   `json:"usage,omitempty"`
 }
 
 var builtinPipelines = []PipelineDefinition{
@@ -130,10 +144,9 @@ var builtinPipelines = []PipelineDefinition{
 		ID:                "media.image.generate",
 		Name:              "Image Generation",
 		Category:          "image",
-		Description:       "Headless image generation workflows across local diffusion/workflow engines.",
-		RequiredOperation: "media.generate",
+		Description:       "Headless image generation workflows through Romy-managed ComfyUI connectors.",
+		RequiredOperation: connectors.MediaGenerateOperationID,
 		Modality:          "image",
-		PlannedConnector:  "ComfyUI / InvokeAI / Diffusers",
 	},
 	{
 		ID:                "speech.transcribe",
@@ -471,6 +484,40 @@ func (s *Service) ExecutePipeline(ctx context.Context, req PipelineExecuteReques
 			Done:            res.Done,
 			FinishReason:    res.FinishReason,
 			Usage:           res.Usage,
+		}, nil
+
+	case connectors.MediaGenerateOperationID:
+		res, err := s.GenerateImage(ctx, selectedBackendID, connectors.ImageGenerateRequest{
+			Model:          selectedModel,
+			Prompt:         req.Prompt,
+			NegativePrompt: req.NegativePrompt,
+			Width:          req.Width,
+			Height:         req.Height,
+			Steps:          req.Steps,
+			CFGScale:       req.CFGScale,
+			Seed:           req.Seed,
+			Sampler:        req.Sampler,
+			Scheduler:      req.Scheduler,
+			BatchSize:      req.BatchSize,
+			Workflow:       req.Workflow,
+		})
+		if err != nil {
+			return PipelineExecuteResponse{}, err
+		}
+		return PipelineExecuteResponse{
+			PipelineID:      pipelineID,
+			OperationID:     connectors.MediaGenerateOperationID,
+			BackendID:       selectedBackendID,
+			Provider:        selectedProvider,
+			Model:           selectedModel,
+			SelectionMode:   selectionMode,
+			SelectionReason: selectionReason,
+			Output:          fmt.Sprintf("Generated %d image(s) (seed %d).", len(res.Images), res.Seed),
+			Images:          res.Images,
+			PromptID:        res.PromptID,
+			Seed:            res.Seed,
+			Done:            res.Done,
+			FinishReason:    "stop",
 		}, nil
 
 	default:

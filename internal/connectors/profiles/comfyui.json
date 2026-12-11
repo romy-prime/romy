@@ -1,0 +1,102 @@
+{
+  "id": "comfyui",
+  "name": "ComfyUI",
+  "category": "media",
+  "definition_version": "1",
+  "description": "Headless ComfyUI local HTTP workflow engine for diffusion image generation.",
+  "integration_methods": [
+    "local-http-service",
+    "python-runtime"
+  ],
+  "protocols": [
+    "http-json"
+  ],
+  "modalities": [
+    "image"
+  ],
+  "resources": [
+    "checkpoints",
+    "workflows"
+  ],
+  "operations": [
+    {
+      "id": "connector.health",
+      "support": "native",
+      "modality": "health",
+      "description": "Queries ComfyUI system statistics, version, and compute device summary.",
+      "native_bindings": [
+        {
+          "protocol": "http-json",
+          "method": "GET",
+          "path": "/system_stats"
+        }
+      ]
+    },
+    {
+      "id": "resource.models.list",
+      "support": "native",
+      "modality": "models",
+      "description": "Lists installed diffusion checkpoints advertised by CheckpointLoaderSimple.",
+      "native_bindings": [
+        {
+          "protocol": "http-json",
+          "method": "GET",
+          "path": "/object_info/CheckpointLoaderSimple"
+        }
+      ],
+      "limitations": [
+        "Reports standard checkpoint files visible to CheckpointLoaderSimple; LoRAs, VAEs, and ControlNets require separate node queries."
+      ]
+    },
+    {
+      "id": "media.generate",
+      "support": "translated",
+      "modality": "image",
+      "description": "Queues a ComfyUI API prompt graph, polls execution history, and fetches generated output images via /view.",
+      "request_schema": {
+        "id": "romy.media.generate.request",
+        "version": "1"
+      },
+      "response_schema": {
+        "id": "romy.media.generate.response",
+        "version": "1"
+      },
+      "native_bindings": [
+        {
+          "protocol": "http-json",
+          "method": "POST",
+          "path": "/prompt"
+        }
+      ]
+    },
+    {
+      "id": "resource.models.install",
+      "support": "unsupported",
+      "modality": "models",
+      "limitations": [
+        "ComfyUI does not expose a native model pull API; checkpoints are managed on disk."
+      ]
+    },
+    {
+      "id": "resource.models.delete",
+      "support": "unsupported",
+      "modality": "models",
+      "limitations": [
+        "ComfyUI does not expose a native model deletion API."
+      ]
+    }
+  ],
+  "limitations": [
+    "Default text-to-image translation uses CheckpointLoaderSimple, CLIPTextEncode, EmptyLatentImage, KSampler, VAEDecode, and SaveImage.",
+    "Flux/SD3 or custom node graphs can be submitted explicitly via the workflow field."
+  ],
+  "sources": [
+    "https://github.com/comfyanonymous/ComfyUI"
+  ],
+  "lifecycle": {
+    "start": true,
+    "stop": true,
+    "install": false,
+    "update": false
+  }
+}

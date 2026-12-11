@@ -16,10 +16,20 @@ import {
 const api = new RomyCoreClient("/api/v1");
 
 /**
+ * @typedef {object} StudioImage
+ * @property {string} filename
+ * @property {string} mime_type
+ * @property {string} data_base64
+ * @property {number} [width]
+ * @property {number} [height]
+ */
+
+/**
  * @typedef {object} StudioEntry
  * @property {"user"|"assistant"|"error"} role
  * @property {string} content
  * @property {string} [meta]
+ * @property {StudioImage[]} [images]
  */
 
 const state = {
@@ -278,8 +288,14 @@ function renderStudioPipelineDetails() {
   }
 
   const p = evalItem.pipeline;
+  const isImage = p.modality === "image";
   descEl.textContent = p.description || "";
   systemField.classList.toggle("hidden", p.required_operation !== "inference.chat");
+  byId("studio-text-params").classList.toggle("hidden", isImage);
+  byId("studio-image-params").classList.toggle("hidden", !isImage);
+  /** @type {HTMLTextAreaElement} */ (byId("studio-input")).placeholder = isImage
+    ? "Describe the image to generate... (Ctrl+Enter to run)"
+    : "Enter your prompt or message... (Ctrl+Enter to run)";
 
   const suitable = (evalItem.candidates || []).filter((/** @type {any} */ c) => c.suitable);
   const unsuitable = (evalItem.candidates || []).filter((/** @type {any} */ c) => !c.suitable);
@@ -366,6 +382,37 @@ function renderStudioTranscript() {
   const nodes = state.studioTranscript.map((item) => {
     const roleLabel =
       item.role === "user" ? "You" : item.role === "assistant" ? "Romy" : "Error";
+    const imageGallery =
+      item.images && item.images.length > 0
+        ? el(
+            "div",
+            { className: "msg-images" },
+            ...item.images.map((img) => {
+              const dataUrl = `data:${img.mime_type || "image/png"};base64,${img.data_base64}`;
+              const dimText =
+                img.width && img.height ? `${img.width}×${img.height}` : img.filename;
+              return el(
+                "div",
+                { className: "msg-image-card" },
+                el("img", { src: dataUrl, alt: img.filename || "Generated image" }),
+                el(
+                  "div",
+                  { className: "msg-image-footer" },
+                  el("span", null, dimText),
+                  el(
+                    "a",
+                    {
+                      href: dataUrl,
+                      download: img.filename || "romy-image.png",
+                      className: "btn btn-secondary btn-sm",
+                    },
+                    "Download"
+                  )
+                )
+              );
+            })
+          )
+        : null;
     return el(
       "div",
       { className: `msg msg-${item.role}` },
@@ -375,7 +422,8 @@ function renderStudioTranscript() {
         el("strong", null, roleLabel),
         el("span", null, item.meta || "")
       ),
-      el("div", null, item.content)
+      el("div", null, item.content),
+      imageGallery
     );
   });
   replaceChildren(container, ...nodes);
@@ -416,9 +464,24 @@ async function handleStudioSubmit(event) {
     payload.backend_id = backendId;
     payload.model = modelParts.join("::");
   }
-  if (tempRaw !== "") payload.temperature = Number(tempRaw);
-  if (topPRaw !== "") payload.top_p = Number(topPRaw);
-  if (maxTokensRaw !== "") payload.max_tokens = Number.parseInt(maxTokensRaw, 10);
+  if (evalItem.pipeline.modality === "image") {
+    const negPrompt = /** @type {HTMLTextAreaElement} */ (byId("studio-neg-prompt")).value.trim();
+    const widthRaw = /** @type {HTMLInputElement} */ (byId("studio-img-width")).value.trim();
+    const heightRaw = /** @type {HTMLInputElement} */ (byId("studio-img-height")).value.trim();
+    const stepsRaw = /** @type {HTMLInputElement} */ (byId("studio-img-steps")).value.trim();
+    const cfgRaw = /** @type {HTMLInputElement} */ (byId("studio-img-cfg")).value.trim();
+    const seedRaw = /** @type {HTMLInputElement} */ (byId("studio-img-seed")).value.trim();
+    if (negPrompt) payload.negative_prompt = negPrompt;
+    if (widthRaw !== "") payload.width = Number.parseInt(widthRaw, 10);
+    if (heightRaw !== "") payload.height = Number.parseInt(heightRaw, 10);
+    if (stepsRaw !== "") payload.steps = Number.parseInt(stepsRaw, 10);
+    if (cfgRaw !== "") payload.cfg_scale = Number(cfgRaw);
+    if (seedRaw !== "") payload.seed = Number.parseInt(seedRaw, 10);
+  } else {
+    if (tempRaw !== "") payload.temperature = Number(tempRaw);
+    if (topPRaw !== "") payload.top_p = Number(topPRaw);
+    if (maxTokensRaw !== "") payload.max_tokens = Number.parseInt(maxTokensRaw, 10);
+  }
 
   state.studioBusy = true;
   const controller = new AbortController();
@@ -487,6 +550,9 @@ async function handleStudioSubmit(event) {
             accumulated = finalText;
             assistantEntry.content = accumulated;
             if (liveBodyNode) liveBodyNode.textContent = accumulated;
+          }
+          if (Array.isArray(ev?.images) && ev.images.length > 0) {
+            assistantEntry.images = ev.images;
           }
         },
       },
@@ -802,7 +868,10 @@ function renderModelsView() {
 function openInStudio(backendId, modelId) {
   setView("studio");
   const lower = modelId.toLowerCase();
-  if (lower.includes("coder") || lower.includes("codellama") || lower.includes("starcoder")) {
+  const connector = state.connectors.find((c) => c.id === backendId);
+  if (connector?.type_id === "comfyui" || lower.endsWith(".safetensors") || lower.endsWith(".ckpt")) {
+    state.selectedPipelineId = "media.image.generate";
+  } else if (lower.includes("coder") || lower.includes("codellama") || lower.includes("starcoder")) {
     state.selectedPipelineId = "code.assist";
   } else {
     state.selectedPipelineId = "chat.general";

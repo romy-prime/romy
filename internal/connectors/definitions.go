@@ -17,7 +17,10 @@ const DefinitionVersion = "1"
 
 type Category string
 
-const CategoryInference Category = "inference"
+const (
+	CategoryInference Category = "inference"
+	CategoryMedia     Category = "media"
+)
 
 type Support string
 

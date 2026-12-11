@@ -88,6 +88,10 @@ var operationSchemaContracts = map[string]operationSchemaContract{
 		Request:  SchemaReference{ID: ChatRequestSchemaID, Version: ChatSchemaVersion},
 		Response: SchemaReference{ID: ChatResponseSchemaID, Version: ChatSchemaVersion},
 	},
+	MediaGenerateOperationID: {
+		Request:  SchemaReference{ID: MediaGenerateRequestSchemaID, Version: MediaGenerateSchemaVersion},
+		Response: SchemaReference{ID: MediaGenerateResponseSchemaID, Version: MediaGenerateSchemaVersion},
+	},
 }
 
 func validateOperationSchemaContract(operationID string, request, response SchemaReference) error {
@@ -114,6 +118,10 @@ func validateRequestSchemaReference(reference SchemaReference) error {
 		if reference.Version == ChatSchemaVersion {
 			return nil
 		}
+	case MediaGenerateRequestSchemaID:
+		if reference.Version == MediaGenerateSchemaVersion {
+			return nil
+		}
 	}
 	return fmt.Errorf("unknown request schema %q version %q", reference.ID, reference.Version)
 }
@@ -126,6 +134,10 @@ func validateResponseSchemaReference(reference SchemaReference) error {
 		}
 	case ChatResponseSchemaID:
 		if reference.Version == ChatSchemaVersion {
+			return nil
+		}
+	case MediaGenerateResponseSchemaID:
+		if reference.Version == MediaGenerateSchemaVersion {
 			return nil
 		}
 	}
@@ -143,6 +155,8 @@ func validateRequestPayload(reference SchemaReference, payload json.RawMessage) 
 		target = &GenerateRequest{}
 	case ChatRequestSchemaID:
 		target = &ChatRequest{}
+	case MediaGenerateRequestSchemaID:
+		target = &ImageGenerateRequest{}
 	default:
 		return fmt.Errorf("unknown request schema %q", reference.ID)
 	}
@@ -161,6 +175,8 @@ func validateRequestPayload(reference SchemaReference, payload json.RawMessage) 
 	case *GenerateRequest:
 		return request.Validate()
 	case *ChatRequest:
+		return request.Validate()
+	case *ImageGenerateRequest:
 		return request.Validate()
 	default:
 		return fmt.Errorf("request schema %q has no validator", reference.ID)
@@ -183,6 +199,8 @@ func validateResponsePayload(reference SchemaReference, payload json.RawMessage)
 	required := []string{"text", "done"}
 	if reference.ID == ChatResponseSchemaID {
 		required = []string{"message", "done"}
+	} else if reference.ID == MediaGenerateResponseSchemaID {
+		required = []string{"images", "done"}
 	}
 	for _, field := range required {
 		value, ok := fields[field]
@@ -213,6 +231,12 @@ func validateResponsePayload(reference SchemaReference, payload json.RawMessage)
 			return errors.New("non-streaming chat response must be complete")
 		}
 		return validateUsage(response.Usage)
+	case MediaGenerateResponseSchemaID:
+		var response ImageGenerateResponse
+		if err := json.Unmarshal(payload, &response); err != nil {
+			return fmt.Errorf("decode normalized media generation response: %w", err)
+		}
+		return response.Validate()
 	default:
 		return fmt.Errorf("response schema %q has no validator", reference.ID)
 	}

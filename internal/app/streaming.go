@@ -100,6 +100,24 @@ func (s *Service) GenerateTextStream(
 	return s.ExecuteConnectorStream(ctx, backendID, connectors.GenerateOperationID, input, emit)
 }
 
+// GenerateImageStream executes a streaming media.generate request for a
+// Romy-managed media connector (such as ComfyUI).
+func (s *Service) GenerateImageStream(
+	ctx context.Context,
+	backendID string,
+	request connectors.ImageGenerateRequest,
+	emit connectors.StreamCallback,
+) error {
+	if err := request.Validate(); err != nil {
+		return err
+	}
+	input, err := json.Marshal(request)
+	if err != nil {
+		return fmt.Errorf("encode Romy media generation request: %w", err)
+	}
+	return s.ExecuteConnectorStream(ctx, backendID, connectors.MediaGenerateOperationID, input, emit)
+}
+
 // PreparePipelineStream validates the pipeline request and resolves the
 // Romy-managed connector and model BEFORE an HTTP handler switches to SSE,
 // returning the resolved selection plus a starter closure that streams events.
@@ -249,6 +267,28 @@ func (s *Service) PreparePipelineStream(
 		}
 		return selection, func(streamCtx context.Context, emit connectors.StreamCallback) error {
 			return s.GenerateTextStream(streamCtx, selectedBackendID, genReq, emit)
+		}, nil
+
+	case connectors.MediaGenerateOperationID:
+		imgReq := connectors.ImageGenerateRequest{
+			Model:          selectedModel,
+			Prompt:         req.Prompt,
+			NegativePrompt: req.NegativePrompt,
+			Width:          req.Width,
+			Height:         req.Height,
+			Steps:          req.Steps,
+			CFGScale:       req.CFGScale,
+			Seed:           req.Seed,
+			Sampler:        req.Sampler,
+			Scheduler:      req.Scheduler,
+			BatchSize:      req.BatchSize,
+			Workflow:       req.Workflow,
+		}
+		if err := imgReq.Validate(); err != nil {
+			return PipelineSelection{}, nil, err
+		}
+		return selection, func(streamCtx context.Context, emit connectors.StreamCallback) error {
+			return s.GenerateImageStream(streamCtx, selectedBackendID, imgReq, emit)
 		}, nil
 
 	default:

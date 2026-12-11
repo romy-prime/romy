@@ -632,6 +632,53 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
         '502': { $ref: '#/components/responses/Error' }
+  /connectors/{id}/media/generate:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: generateConnectorImage
+      summary: Generate images through a Romy-managed media connector (ComfyUI)
+      description: >-
+        Executes Romy's versioned media.generate v1 contract on an enabled,
+        Romy-managed media connector (such as ComfyUI). External registrations
+        are rejected with 409 Conflict without sending any outbound request.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                model: { type: string }
+                prompt: { type: string }
+                negative_prompt: { type: string }
+                width: { type: integer, minimum: 64, maximum: 4096 }
+                height: { type: integer, minimum: 64, maximum: 4096 }
+                steps: { type: integer, minimum: 1, maximum: 150 }
+                cfg_scale: { type: number, minimum: 0, maximum: 30 }
+                seed: { type: integer, minimum: 0 }
+                sampler: { type: string }
+                scheduler: { type: string }
+                batch_size: { type: integer, minimum: 1, maximum: 4 }
+                workflow: { type: object, additionalProperties: true }
+      responses:
+        '200':
+          description: Normalized image generation output with base64-encoded images
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, result]
+                properties:
+                  ok: { type: boolean, const: true }
+                  result: { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '502': { $ref: '#/components/responses/Error' }
   /providers:
     get:
       operationId: listRegisteredProviders

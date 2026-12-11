@@ -91,6 +91,24 @@ func TestLlamaCPPSubprocessHelper(t *testing.T) {
 	}
 }
 
+func TestComfyUISubprocessHelper(t *testing.T) {
+	for _, arg := range os.Args {
+		if strings.HasPrefix(arg, "-test.run=") && strings.Contains(arg, "TestComfyUISubprocessHelper") {
+			host, _ := findFlagValue(os.Args, "--listen")
+			port, _ := findFlagValue(os.Args, "--port")
+			if host == "" || port == "" {
+				os.Exit(2)
+			}
+			mux := http.NewServeMux()
+			mux.HandleFunc("/system_stats", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"system":{"comfyui_version":"0.3.27"}}`))
+			})
+			_ = http.ListenAndServe(net.JoinHostPort(host, port), mux)
+			return
+		}
+	}
+}
+
 func TestManagedRuntimeStartsAndStopsOwnedChildProcess(t *testing.T) {
 	// A globally exported OLLAMA_HOST belongs to the Core environment and must
 	// not redirect or block a managed child configured for its own endpoint.
@@ -436,5 +454,61 @@ func TestManagedLlamaCPPValidation(t *testing.T) {
 	}
 	if _, err := manager.Start(context.Background(), "llama-local"); err == nil || !strings.Contains(err.Error(), "not accessible") {
 		t.Fatalf("expected missing model file error on Start, got %v", err)
+	}
+}
+
+func TestManagedComfyUIRuntimeStartsAndStops(t *testing.T) {
+	endpoint := freeLoopbackEndpoint(t)
+	path := filepath.Join(t.TempDir(), "config.json")
+	store, err := config.NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(c *config.Config) error {
+		c.Backends = append(c.Backends, config.Backend{
+			ID: "comfy-gpu", Name: "Managed ComfyUI", Provider: "comfyui", BaseURL: endpoint,
+			Enabled: true, ExecutionTarget: "gpu",
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewManager(store)
+
+	// Reject conflicting --listen override.
+	if err := manager.Register(config.ProviderRuntime{
+		BackendID:  "comfy-gpu",
+		Management: "managed",
+		Executable: os.Args[0],
+		Args:       []string{"--listen", "0.0.0.0"},
+	}); err == nil || !strings.Contains(err.Error(), "--listen") {
+		t.Fatalf("expected conflicting --listen error, got %v", err)
+	}
+
+	if err := manager.Register(config.ProviderRuntime{
+		BackendID:   "comfy-gpu",
+		Management:  "managed",
+		Executable:  os.Args[0],
+		Args:        []string{"-test.run=TestComfyUISubprocessHelper", "--"},
+		Environment: map[string]string{"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"},
+		LogPath:     filepath.Join(t.TempDir(), "comfyui.log"),
+	}); err != nil {
+		t.Fatalf("Register comfyui: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	status, err := manager.Start(ctx, "comfy-gpu")
+	if err != nil {
+		t.Fatalf("Start comfyui: %v", err)
+	}
+	if status.State != "running" || status.PID <= 0 || status.Provider != "comfyui" {
+		t.Fatalf("unexpected comfyui status: %#v", status)
+	}
+	if err := manager.Stop(ctx, "comfy-gpu"); err != nil {
+		t.Fatalf("Stop comfyui: %v", err)
+	}
+	if manager.IsRunning("comfy-gpu") {
+		t.Fatal("managed comfyui still running after stop")
 	}
 }

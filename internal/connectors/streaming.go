@@ -8,16 +8,19 @@ import (
 	"strings"
 )
 
-// StreamEvent is one connector-neutral incremental inference event.
+// StreamEvent is one connector-neutral incremental inference or media event.
 type StreamEvent struct {
-	Event        string         `json:"event"` // "delta" | "done" | "error"
-	Delta        string         `json:"delta,omitempty"`
-	Text         string         `json:"text,omitempty"`
-	Message      *ChatMessage   `json:"message,omitempty"`
-	Done         bool           `json:"done,omitempty"`
-	FinishReason string         `json:"finish_reason,omitempty"`
-	Usage        *GenerateUsage `json:"usage,omitempty"`
-	Error        string         `json:"error,omitempty"`
+	Event        string           `json:"event"` // "delta" | "done" | "error"
+	Delta        string           `json:"delta,omitempty"`
+	Text         string           `json:"text,omitempty"`
+	Message      *ChatMessage     `json:"message,omitempty"`
+	Images       []GeneratedImage `json:"images,omitempty"`
+	PromptID     string           `json:"prompt_id,omitempty"`
+	Seed         int64            `json:"seed,omitempty"`
+	Done         bool             `json:"done,omitempty"`
+	FinishReason string           `json:"finish_reason,omitempty"`
+	Usage        *GenerateUsage   `json:"usage,omitempty"`
+	Error        string           `json:"error,omitempty"`
 }
 
 // StreamCallback receives normalized incremental events in order. Returning a
