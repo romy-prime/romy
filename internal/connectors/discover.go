@@ -12,6 +12,7 @@ import (
 // Discovery creates an opportunity to offer an explicit Manage import; it
 // never grants permission to connect to or operate non-owned resources.
 type PassiveLocalObservation struct {
+	CandidateID       string `json:"candidate_id"`
 	Kind              string `json:"kind"`
 	Port              int    `json:"port,omitempty"`
 	Endpoint          string `json:"endpoint,omitempty"`
@@ -19,6 +20,8 @@ type PassiveLocalObservation struct {
 	Ownership         string `json:"ownership"`
 	AlreadyRegistered bool   `json:"already_registered"`
 	RegisteredID      string `json:"registered_id,omitempty"`
+	Declined          bool   `json:"declined,omitempty"`
+	ImportAction      string `json:"import_action,omitempty"`
 	Detail            string `json:"detail,omitempty"`
 }
 
@@ -84,11 +87,13 @@ func ObserveLocalPassive(opts DiscoverOptions) []PassiveLocalObservation {
 		}
 		seenPorts[p] = struct{}{}
 		out = append(out, PassiveLocalObservation{
-			Kind:      "local-listener",
-			Port:      p,
-			Endpoint:  fmt.Sprintf("http://127.0.0.1:%d", p),
-			Ownership: "unowned",
-			Detail:    hint + "; Romy never probes non-owned listeners",
+			CandidateID:  fmt.Sprintf("listener:127.0.0.1:%d", p),
+			Kind:         "local-listener",
+			Port:         p,
+			Endpoint:     fmt.Sprintf("http://127.0.0.1:%d", p),
+			Ownership:    "unowned",
+			ImportAction: "informational_only",
+			Detail:       hint + "; Romy never probes non-owned listeners",
 		})
 	}
 
@@ -98,11 +103,14 @@ func ObserveLocalPassive(opts DiscoverOptions) []PassiveLocalObservation {
 	}
 	for _, bin := range passiveBinaries {
 		if path, err := lookPath(bin.name); err == nil && strings.TrimSpace(path) != "" {
+			cleanPath := strings.TrimSpace(path)
 			out = append(out, PassiveLocalObservation{
-				Kind:       bin.kind,
-				BinaryPath: strings.TrimSpace(path),
-				Ownership:  "system-binary",
-				Detail:     fmt.Sprintf("Installed executable %q detected on PATH (informational only)", bin.name),
+				CandidateID:  fmt.Sprintf("binary:%s:%s", bin.name, cleanPath),
+				Kind:         bin.kind,
+				BinaryPath:   cleanPath,
+				Ownership:    "system-binary",
+				ImportAction: "register_managed_runtime",
+				Detail:       fmt.Sprintf("Installed executable %q detected on PATH (informational only)", bin.name),
 			})
 		}
 	}

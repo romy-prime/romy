@@ -683,7 +683,7 @@ func ValidateBackend(b Backend) error {
 		return err
 	}
 	switch b.ExecutionTarget {
-	case "", "auto", "cpu", "igpu", "gpu", "unverified":
+	case "", "auto", "cpu", "igpu", "gpu", "cuda", "rocm", "vulkan", "unverified":
 	default:
 		return fmt.Errorf("invalid execution_target %q", b.ExecutionTarget)
 	}

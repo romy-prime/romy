@@ -14,16 +14,20 @@ import (
 )
 
 type connectorCLIInstance struct {
-	ID           string `json:"id"`
-	TypeID       string `json:"type_id"`
-	Name         string `json:"name"`
-	Enabled      bool   `json:"enabled"`
-	BaseURL      string `json:"base_url"`
-	Ownership    string `json:"ownership"`
-	Connectivity string `json:"connectivity"`
-	Readiness    string `json:"readiness,omitempty"`
-	Version      string `json:"version,omitempty"`
-	CheckedAt    string `json:"checked_at,omitempty"`
+	ID              string `json:"id"`
+	TypeID          string `json:"type_id"`
+	Name            string `json:"name"`
+	Enabled         bool   `json:"enabled"`
+	BaseURL         string `json:"base_url"`
+	ComputeTag      string `json:"compute_tag,omitempty"`
+	TagBadge        string `json:"tag_badge,omitempty"`
+	DisplayLabel    string `json:"display_label,omitempty"`
+	Ownership       string `json:"ownership"`
+	OwnershipStatus string `json:"ownership_status,omitempty"`
+	Connectivity    string `json:"connectivity"`
+	Readiness       string `json:"readiness,omitempty"`
+	Version         string `json:"version,omitempty"`
+	CheckedAt       string `json:"checked_at,omitempty"`
 }
 
 type connectorCLICapability struct {
@@ -100,10 +104,14 @@ func connectorsCommand(c *apiClient, args []string, jsonOutput bool) error {
 			return printValue(response.Connectors, true)
 		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "ID\tTYPE\tNAME\tENABLED\tOWNERSHIP\tCONNECTIVITY")
+		fmt.Fprintln(w, "ID\tTYPE\tDISPLAY\tENABLED\tOWNERSHIP\tCONNECTIVITY")
 		for _, item := range response.Connectors {
+			label := item.DisplayLabel
+			if label == "" {
+				label = item.Name
+			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%t\t%s\t%s\n",
-				item.ID, item.TypeID, item.Name, item.Enabled,
+				item.ID, item.TypeID, label, item.Enabled,
 				item.Ownership, item.Connectivity)
 		}
 		return w.Flush()

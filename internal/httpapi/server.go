@@ -90,6 +90,15 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/jobs/{id}", s.getJob)
 	s.mux.HandleFunc("POST /api/v1/jobs/{id}/cancel", s.cancelJob)
 	s.mux.HandleFunc("GET /api/v1/catalog/ollama/search", s.searchCatalog)
+	s.mux.HandleFunc("GET /api/v1/ownership", s.getOwnership)
+	s.mux.HandleFunc("POST /api/v1/ownership/verify", s.verifyOwnership)
+	s.mux.HandleFunc("POST /api/v1/ownership/runtimes/{id}/attest", s.attestRuntimeOwnership)
+	s.mux.HandleFunc("GET /api/v1/manage/imports", s.listManageImports)
+	s.mux.HandleFunc("POST /api/v1/manage/imports/preview", s.previewManageImport)
+	s.mux.HandleFunc("POST /api/v1/manage/imports", s.startManageImport)
+	s.mux.HandleFunc("POST /api/v1/manage/imports/{id}/remove-source", s.removeImportedSource)
+	s.mux.HandleFunc("POST /api/v1/manage/imports/decline", s.declineDiscoveryCandidate)
+	s.mux.HandleFunc("DELETE /api/v1/manage/imports/decline/{id}", s.restoreDiscoveryCandidate)
 	s.mux.HandleFunc("GET /", s.serveWebUI(http.FileServerFS(web.FS())))
 }
 
@@ -329,24 +338,31 @@ func (s *Server) connectorType(w http.ResponseWriter, r *http.Request) {
 }
 
 type connectorInstanceResponse struct {
-	ID           string     `json:"id"`
-	TypeID       string     `json:"type_id"`
-	Name         string     `json:"name"`
-	Enabled      bool       `json:"enabled"`
-	BaseURL      string     `json:"base_url,omitempty"`
-	Ownership    string     `json:"ownership"`
-	Connectivity string     `json:"connectivity"`
-	Readiness    string     `json:"readiness,omitempty"`
-	Version      string     `json:"version,omitempty"`
-	CheckedAt    *time.Time `json:"checked_at,omitempty"`
+	ID              string     `json:"id"`
+	TypeID          string     `json:"type_id"`
+	Name            string     `json:"name"`
+	Enabled         bool       `json:"enabled"`
+	BaseURL         string     `json:"base_url,omitempty"`
+	ExecutionTarget string     `json:"execution_target,omitempty"`
+	ComputeTag      string     `json:"compute_tag,omitempty"`
+	PipelineTags    []string   `json:"pipeline_tags,omitempty"`
+	TagBadge        string     `json:"tag_badge,omitempty"`
+	DisplayLabel    string     `json:"display_label,omitempty"`
+	Ownership       string     `json:"ownership"`
+	OwnershipStatus string     `json:"ownership_status,omitempty"`
+	OwnershipDetail string     `json:"ownership_detail,omitempty"`
+	Connectivity    string     `json:"connectivity"`
+	Readiness       string     `json:"readiness,omitempty"`
+	Version         string     `json:"version,omitempty"`
+	CheckedAt       *time.Time `json:"checked_at,omitempty"`
 }
 
 func (s *Server) connectorInstances() []connectorInstanceResponse {
 	out := make([]connectorInstanceResponse, 0)
 	for _, backend := range s.app.Backends() {
-		ownership := "external"
+		ownershipMode := "external"
 		if s.app.IsManagedBackend(backend.ID) {
-			ownership = "managed"
+			ownershipMode = "managed"
 		}
 		baseURL := backend.BaseURL
 		if parsed, err := url.Parse(baseURL); err == nil {
@@ -355,10 +371,21 @@ func (s *Server) connectorInstances() []connectorInstanceResponse {
 			parsed.Fragment = ""
 			baseURL = parsed.String()
 		}
+		tags := s.app.ComputeBackendDisplayTags(backend)
 		item := connectorInstanceResponse{
 			ID: backend.ID, TypeID: backend.Provider, Name: backend.Name,
-			Enabled: backend.Enabled, BaseURL: baseURL, Ownership: ownership,
-			Connectivity: string(connectors.ConnectivityUnknown),
+			Enabled: backend.Enabled, BaseURL: baseURL,
+			ExecutionTarget: backend.ExecutionTarget,
+			ComputeTag:      tags.ComputeTag,
+			PipelineTags:    tags.PipelineTags,
+			TagBadge:        tags.TagBadge,
+			DisplayLabel:    tags.DisplayLabel,
+			Ownership:       ownershipMode,
+			Connectivity:    string(connectors.ConnectivityUnknown),
+		}
+		if rtStatus, ok := s.app.RuntimeOwnershipStatus(backend.ID); ok {
+			item.OwnershipStatus = string(rtStatus.Status)
+			item.OwnershipDetail = rtStatus.Detail
 		}
 		if obs, ok := s.app.ConnectorObservation(backend.ID); ok {
 			if obs.Connectivity != "" {
@@ -558,8 +585,28 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "capabilities": s.app.Capabilities()})
 }
 
+type backendResponse struct {
+	config.Backend
+	ComputeTag   string   `json:"compute_tag,omitempty"`
+	PipelineTags []string `json:"pipeline_tags,omitempty"`
+	TagBadge     string   `json:"tag_badge,omitempty"`
+	DisplayLabel string   `json:"display_label,omitempty"`
+}
+
 func (s *Server) backends(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "backends": s.app.Backends()})
+	raw := s.app.Backends()
+	enriched := make([]backendResponse, 0, len(raw))
+	for _, b := range raw {
+		tags := s.app.ComputeBackendDisplayTags(b)
+		enriched = append(enriched, backendResponse{
+			Backend:      b,
+			ComputeTag:   tags.ComputeTag,
+			PipelineTags: tags.PipelineTags,
+			TagBadge:     tags.TagBadge,
+			DisplayLabel: tags.DisplayLabel,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "backends": enriched})
 }
 
 func (s *Server) addBackend(w http.ResponseWriter, r *http.Request) {

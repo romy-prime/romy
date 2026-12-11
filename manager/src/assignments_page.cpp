@@ -128,7 +128,8 @@ void AssignmentsPage::populate()
         for (const auto &b : backends_) {
             const auto backend = b.toObject();
             if (backend.value(QStringLiteral("id")).toString() == backendId) {
-                backendLabel = backend.value(QStringLiteral("name")).toString(backendId)
+                backendLabel = backend.value(QStringLiteral("display_label")).toString(
+                    backend.value(QStringLiteral("name")).toString(backendId))
                     + QStringLiteral(" (") + backendId + QLatin1Char(')');
                 if (!isBackendManaged(backendId)) {
                     backendLabel += tr(" — external; import only");
@@ -170,7 +171,10 @@ void AssignmentsPage::assignSelected()
         if (b.value(QStringLiteral("enabled")).toBool()) {
             const QString id = b.value(QStringLiteral("id")).toString();
             if (!isBackendManaged(id)) continue;
-            backend->addItem(b.value(QStringLiteral("name")).toString(id) + QStringLiteral(" (") + id + QLatin1Char(')'), id);
+            backend->addItem(
+                b.value(QStringLiteral("display_label")).toString(b.value(QStringLiteral("name")).toString(id))
+                    + QStringLiteral(" (") + id + QLatin1Char(')'),
+                id);
         }
     }
     auto loadModels = [this, backend, model]() {

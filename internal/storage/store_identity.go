@@ -68,3 +68,12 @@ func IdentifyPhysicalStore(provider, rawPath string) (PhysicalStoreIdentity, err
 	identity.Key = provider + ":path=" + canonical
 	return identity, nil
 }
+
+// FileIdentity returns the OS device and inode identity for an existing
+// filesystem entry when supported on the current platform.
+func FileIdentity(info os.FileInfo) (device, inode uint64, ok bool) {
+	if info == nil {
+		return 0, 0, false
+	}
+	return filesystemObjectIdentity(info)
+}

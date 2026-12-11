@@ -118,6 +118,9 @@ func (s *Service) DiscoverLocalConnectors(opts connectors.DiscoverOptions) []con
 
 	backends := s.Backends()
 	for i := range found {
+		if s.Ownership != nil && found[i].CandidateID != "" {
+			found[i].Declined = s.Ownership.IsDeclined(found[i].CandidateID)
+		}
 		if found[i].Endpoint == "" {
 			continue
 		}

@@ -43,17 +43,22 @@ type Identity struct {
 }
 
 type ProviderStatus struct {
-	BackendID  string    `json:"backend_id"`
-	Provider   string    `json:"provider"`
-	Name       string    `json:"name"`
-	BaseURL    string    `json:"base_url"`
-	Management string    `json:"management"`
-	State      string    `json:"state"` // external, stopped, starting, running, exited, error
-	PID        int       `json:"pid,omitempty"`
-	StartedAt  time.Time `json:"started_at,omitempty"`
-	LogPath    string    `json:"log_path,omitempty"`
-	AutoStart  bool      `json:"auto_start"`
-	Detail     string    `json:"detail,omitempty"`
+	BackendID       string    `json:"backend_id"`
+	Provider        string    `json:"provider"`
+	Name            string    `json:"name"`
+	BaseURL         string    `json:"base_url"`
+	Management      string    `json:"management"`
+	ExecutionTarget string    `json:"execution_target,omitempty"`
+	ComputeTag      string    `json:"compute_tag,omitempty"`
+	PipelineTags    []string  `json:"pipeline_tags,omitempty"`
+	TagBadge        string    `json:"tag_badge,omitempty"`
+	DisplayLabel    string    `json:"display_label,omitempty"`
+	State           string    `json:"state"` // external, stopped, starting, running, exited, error
+	PID             int       `json:"pid,omitempty"`
+	StartedAt       time.Time `json:"started_at,omitempty"`
+	LogPath         string    `json:"log_path,omitempty"`
+	AutoStart       bool      `json:"auto_start"`
+	Detail          string    `json:"detail,omitempty"`
 }
 
 type Snapshot struct {

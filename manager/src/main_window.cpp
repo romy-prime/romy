@@ -1,5 +1,6 @@
 #include "main_window.h"
 #include "assignments_page.h"
+#include "imports_page.h"
 #include "runtime_page.h"
 
 #include <QCheckBox>
@@ -124,6 +125,13 @@ MainWindow::MainWindow(QWidget *parent)
             if (runtimePage_) {
                 runtimePage_->refresh();
             }
+        } else if (index == 6) {
+            if (modelJobsTimer_) {
+                modelJobsTimer_->stop();
+            }
+            if (importsPage_) {
+                importsPage_->refresh();
+            }
         } else if (modelJobsTimer_) {
             modelJobsTimer_->stop();
         }
@@ -198,6 +206,8 @@ void MainWindow::buildUi()
     pages_->addTab(assignmentsPage_, tr("Assignments"));
     runtimePage_ = new RuntimePage(&apiClient_, pages_);
     pages_->addTab(runtimePage_, tr("Runtime"));
+    importsPage_ = new ImportsPage(&apiClient_, pages_);
+    pages_->addTab(importsPage_, tr("Imports && Ownership"));
 
     auto *boundaryNote = new QLabel(
         tr("Manager operates the existing Romy Core through its API. Core remains "
@@ -315,7 +325,13 @@ QWidget *MainWindow::buildBackendsPage()
 
     auto *discoverActions = new QHBoxLayout;
     scanLocalButton_ = new QPushButton(tr("Observe Local Resources"), discoverBox);
+    declineDiscoveredButton_ = new QPushButton(tr("Decline Selected"), discoverBox);
+    restoreDiscoveredButton_ = new QPushButton(tr("Restore Declined"), discoverBox);
+    declineDiscoveredButton_->setEnabled(false);
+    restoreDiscoveredButton_->setEnabled(false);
     discoverActions->addWidget(scanLocalButton_);
+    discoverActions->addWidget(declineDiscoveredButton_);
+    discoverActions->addWidget(restoreDiscoveredButton_);
     discoverActions->addStretch(1);
 
     discoverLayout->addWidget(discoverHint);
@@ -339,6 +355,23 @@ QWidget *MainWindow::buildBackendsPage()
             &MainWindow::removeSelectedBackend);
     connect(scanLocalButton_, &QPushButton::clicked, this,
             &MainWindow::scanLocalServices);
+    connect(declineDiscoveredButton_, &QPushButton::clicked, this,
+            &MainWindow::declineSelectedDiscovered);
+    connect(restoreDiscoveredButton_, &QPushButton::clicked, this,
+            &MainWindow::restoreSelectedDiscovered);
+    connect(discoveredTable_, &QTableWidget::itemSelectionChanged, this, [this]() {
+        const int row = discoveredTable_->currentRow();
+        if (row < 0 || row >= discoveredServices_.size()) {
+            declineDiscoveredButton_->setEnabled(false);
+            restoreDiscoveredButton_->setEnabled(false);
+            return;
+        }
+        const QJsonObject item = discoveredServices_.at(row).toObject();
+        const bool hasCandidate = !item.value(QStringLiteral("candidate_id")).toString().isEmpty();
+        const bool declined = item.value(QStringLiteral("declined")).toBool();
+        declineDiscoveredButton_->setEnabled(hasCandidate && !declined);
+        restoreDiscoveredButton_->setEnabled(hasCandidate && declined);
+    });
     connect(refreshButton, &QPushButton::clicked, this, [this]() {
         apiClient_.getJson(QStringLiteral("providers"));
         apiClient_.getJson(QStringLiteral("connector-types"));
@@ -881,7 +914,8 @@ void MainWindow::populateModelTargetBackends()
         if (!lifecycleAvailable) {
             continue;
         }
-        const QString name = backend.value(QStringLiteral("name")).toString(id);
+        const QString name = backend.value(QStringLiteral("display_label")).toString(
+            backend.value(QStringLiteral("name")).toString(id));
         modelTargetBackendCombo_->addItem(
             tr("%1 — %2 (%3)").arg(name, provider, id), id);
     }
@@ -1218,7 +1252,9 @@ void MainWindow::refreshBackendTable()
         auto *idItem = cell(id);
         idItem->setData(Qt::UserRole, id);
         backendsTable_->setItem(row, 0, idItem);
-        backendsTable_->setItem(row, 1, cell(backend.value(QStringLiteral("name")).toString()));
+        backendsTable_->setItem(row, 1, cell(
+            backend.value(QStringLiteral("display_label")).toString(
+                backend.value(QStringLiteral("name")).toString())));
         backendsTable_->setItem(row, 2, cell(backend.value(QStringLiteral("provider")).toString()));
         backendsTable_->setItem(row, 3, cell(backend.value(QStringLiteral("base_url")).toString()));
         const bool managed = isBackendManaged(id);
@@ -1241,8 +1277,12 @@ void MainWindow::refreshBackendTable()
 
         backendsTable_->setItem(row, 6, cell(
             backend.value(QStringLiteral("enabled")).toBool() ? tr("Yes") : tr("No")));
-        backendsTable_->setItem(row, 7, cell(
-            managed ? backend.value(QStringLiteral("execution_target")).toString(tr("auto")) : tr("—")));
+        const QString execTarget = backend.value(QStringLiteral("execution_target")).toString(tr("auto"));
+        const QString computeTag = backend.value(QStringLiteral("compute_tag")).toString();
+        const QString targetDisplay = !computeTag.isEmpty() && computeTag.compare(execTarget, Qt::CaseInsensitive) != 0
+            ? tr("%1 (%2)").arg(computeTag, execTarget)
+            : (!computeTag.isEmpty() ? computeTag : execTarget);
+        backendsTable_->setItem(row, 7, cell(managed ? targetDisplay : tr("—")));
         backendsTable_->setItem(row, 8, cell(
             managed ? backend.value(QStringLiteral("storage_path")).toString(tr("Provider default / not reported"))
                     : tr("Not inspected")));
@@ -1278,11 +1318,20 @@ void MainWindow::refreshDiscoveredTable()
             : item.value(QStringLiteral("binary_path")).toString();
         discoveredTable_->setItem(row, 1, cell(target));
         discoveredTable_->setItem(row, 2, cell(item.value(QStringLiteral("ownership")).toString()));
-        const QString regText = item.value(QStringLiteral("already_registered")).toBool()
+        QString regText = item.value(QStringLiteral("already_registered")).toBool()
             ? tr("Registered (%1)").arg(item.value(QStringLiteral("registered_id")).toString())
             : tr("Observation only");
+        if (item.value(QStringLiteral("declined")).toBool()) {
+            regText = tr("Declined");
+        }
         discoveredTable_->setItem(row, 3, cell(regText));
         discoveredTable_->setItem(row, 4, cell(item.value(QStringLiteral("detail")).toString()));
+    }
+    if (declineDiscoveredButton_) {
+        declineDiscoveredButton_->setEnabled(false);
+    }
+    if (restoreDiscoveredButton_) {
+        restoreDiscoveredButton_->setEnabled(false);
     }
 }
 
@@ -1423,6 +1472,9 @@ void MainWindow::openBackendDialog(bool editExisting)
     auto *targetCombo = new QComboBox(&dialog);
     targetCombo->addItem(tr("Automatic"), QStringLiteral("auto"));
     targetCombo->addItem(tr("CPU"), QStringLiteral("cpu"));
+    targetCombo->addItem(tr("CUDA (NVIDIA GPU)"), QStringLiteral("cuda"));
+    targetCombo->addItem(tr("ROCm (AMD GPU / iGPU)"), QStringLiteral("rocm"));
+    targetCombo->addItem(tr("Vulkan (GPU)"), QStringLiteral("vulkan"));
     targetCombo->addItem(tr("Integrated GPU / iGPU"), QStringLiteral("igpu"));
     targetCombo->addItem(tr("Discrete GPU"), QStringLiteral("gpu"));
     targetCombo->addItem(tr("Unverified"), QStringLiteral("unverified"));
@@ -1533,6 +1585,43 @@ void MainWindow::scanLocalServices()
 {
     statusBar()->showMessage(tr("Passively observing local ports and binaries…"));
     apiClient_.getJson(QStringLiteral("connectors/discover"));
+}
+
+void MainWindow::declineSelectedDiscovered()
+{
+    const int row = discoveredTable_ ? discoveredTable_->currentRow() : -1;
+    if (row < 0 || row >= discoveredServices_.size()) {
+        return;
+    }
+    const QJsonObject item = discoveredServices_.at(row).toObject();
+    const QString cid = item.value(QStringLiteral("candidate_id")).toString();
+    if (cid.isEmpty()) {
+        return;
+    }
+    const QString target = !item.value(QStringLiteral("endpoint")).toString().isEmpty()
+        ? item.value(QStringLiteral("endpoint")).toString()
+        : item.value(QStringLiteral("binary_path")).toString();
+    QJsonObject body;
+    body.insert(QStringLiteral("candidate_id"), cid);
+    body.insert(QStringLiteral("kind"), item.value(QStringLiteral("kind")).toString());
+    body.insert(QStringLiteral("label"), target);
+    body.insert(QStringLiteral("reason"), QStringLiteral("User declined passive observation offer in Romy Manager"));
+    apiClient_.postJson(QStringLiteral("manage/imports/decline"), body);
+}
+
+void MainWindow::restoreSelectedDiscovered()
+{
+    const int row = discoveredTable_ ? discoveredTable_->currentRow() : -1;
+    if (row < 0 || row >= discoveredServices_.size()) {
+        return;
+    }
+    const QJsonObject item = discoveredServices_.at(row).toObject();
+    const QString cid = item.value(QStringLiteral("candidate_id")).toString();
+    if (cid.isEmpty()) {
+        return;
+    }
+    apiClient_.deleteJson(QStringLiteral("manage/imports/decline/")
+                          + QString::fromUtf8(QUrl::toPercentEncoding(cid)));
 }
 
 void MainWindow::saveStorageSettings()
@@ -1664,6 +1753,14 @@ void MainWindow::handleApiResponse(const QString &endpoint,
         statusBar()->showMessage(
             tr("Local scan complete: %1 service(s) found").arg(discoveredServices_.size()),
             6000);
+        return;
+    }
+
+    if (endpoint == QStringLiteral("manage/imports/decline")
+        || endpoint.startsWith(QStringLiteral("manage/imports/decline/"))) {
+        if (!discoveredServices_.isEmpty()) {
+            apiClient_.getJson(QStringLiteral("connectors/discover"));
+        }
         return;
     }
 

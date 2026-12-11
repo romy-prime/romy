@@ -30,14 +30,20 @@ type PipelineDefinition struct {
 // PipelineCandidate records Core's suitability assessment for one
 // connector/model pair against a requested pipeline.
 type PipelineCandidate struct {
-	BackendID string `json:"backend_id"`
-	Provider  string `json:"provider"`
-	Ownership string `json:"ownership"`
-	Model     string `json:"model,omitempty"`
-	Suitable  bool   `json:"suitable"`
-	Reason    string `json:"reason"`
-	Evidence  string `json:"evidence,omitempty"`
-	Score     int    `json:"-"`
+	BackendID       string   `json:"backend_id"`
+	BackendName     string   `json:"backend_name,omitempty"`
+	Provider        string   `json:"provider"`
+	Ownership       string   `json:"ownership"`
+	ExecutionTarget string   `json:"execution_target,omitempty"`
+	ComputeTag      string   `json:"compute_tag,omitempty"`
+	PipelineTags    []string `json:"pipeline_tags,omitempty"`
+	TagBadge        string   `json:"tag_badge,omitempty"`
+	DisplayLabel    string   `json:"display_label,omitempty"`
+	Model           string   `json:"model,omitempty"`
+	Suitable        bool     `json:"suitable"`
+	Reason          string   `json:"reason"`
+	Evidence        string   `json:"evidence,omitempty"`
+	Score           int      `json:"-"`
 }
 
 // PipelineEvaluation reports live availability, auto-selected recommendation,
@@ -200,99 +206,108 @@ func (s *Service) evaluatePipelinesWithCatalogue(catalogue modelcatalog.Snapshot
 		unsuitable := make([]PipelineCandidate, 0)
 
 		for _, backend := range backends {
+			tags := s.ComputeBackendDisplayTags(backend)
+			makeCandidate := func(ownership, model string, suitable bool, reason, evidence string, score int) PipelineCandidate {
+				return PipelineCandidate{
+					BackendID:       backend.ID,
+					BackendName:     backend.Name,
+					Provider:        backend.Provider,
+					Ownership:       ownership,
+					ExecutionTarget: backend.ExecutionTarget,
+					ComputeTag:      tags.ComputeTag,
+					PipelineTags:    tags.PipelineTags,
+					TagBadge:        tags.TagBadge,
+					DisplayLabel:    tags.DisplayLabel,
+					Model:           model,
+					Suitable:        suitable,
+					Reason:          reason,
+					Evidence:        evidence,
+					Score:           score,
+				}
+			}
+
 			ownership := "external"
 			if s.IsManagedBackend(backend.ID) {
 				ownership = "managed"
 			}
 			if ownership != "managed" {
-				unsuitable = append(unsuitable, PipelineCandidate{
-					BackendID: backend.ID, Provider: backend.Provider, Ownership: ownership,
-					Suitable: false, Reason: "External service: Romy operates only resources she owns",
-				})
+				unsuitable = append(unsuitable, makeCandidate(
+					ownership, "", false,
+					"External service: Romy operates only resources she owns", "", 0,
+				))
 				continue
 			}
 			if !backend.Enabled {
-				unsuitable = append(unsuitable, PipelineCandidate{
-					BackendID: backend.ID, Provider: backend.Provider, Ownership: ownership,
-					Suitable: false, Reason: "Connector instance is disabled",
-				})
+				unsuitable = append(unsuitable, makeCandidate(
+					ownership, "", false,
+					"Connector instance is disabled", "", 0,
+				))
 				continue
 			}
 
 			if _, ok := definitions.Get(backend.Provider); !ok {
-				unsuitable = append(unsuitable, PipelineCandidate{
-					BackendID: backend.ID, Provider: backend.Provider, Ownership: ownership,
-					Suitable: false, Reason: fmt.Sprintf("No connector type profile installed for %q", backend.Provider),
-				})
+				unsuitable = append(unsuitable, makeCandidate(
+					ownership, "", false,
+					fmt.Sprintf("No connector type profile installed for %q", backend.Provider), "", 0,
+				))
 				continue
 			}
 			if s.ConnectorExecution == nil || !s.ConnectorExecution.HasAdapter(backend.Provider) {
-				unsuitable = append(unsuitable, PipelineCandidate{
-					BackendID: backend.ID, Provider: backend.Provider, Ownership: ownership,
-					Suitable: false, Reason: fmt.Sprintf("No executable connector adapter installed for %q", backend.Provider),
-				})
+				unsuitable = append(unsuitable, makeCandidate(
+					ownership, "", false,
+					fmt.Sprintf("No executable connector adapter installed for %q", backend.Provider), "", 0,
+				))
 				continue
 			}
 
 			op, err := endpoints.Resolve(backend.Provider, pipeline.RequiredOperation)
 			if err != nil {
-				unsuitable = append(unsuitable, PipelineCandidate{
-					BackendID: backend.ID, Provider: backend.Provider, Ownership: ownership,
-					Suitable: false, Reason: err.Error(),
-				})
+				unsuitable = append(unsuitable, makeCandidate(
+					ownership, "", false, err.Error(), "", 0,
+				))
 				continue
 			}
 			if op.RequestSchema == nil || op.ResponseSchema == nil {
-				unsuitable = append(unsuitable, PipelineCandidate{
-					BackendID: backend.ID, Provider: backend.Provider, Ownership: ownership,
-					Suitable: false, Reason: fmt.Sprintf("Operation %q has no versioned Romy execution contract yet", pipeline.RequiredOperation),
-				})
+				unsuitable = append(unsuitable, makeCandidate(
+					ownership, "", false,
+					fmt.Sprintf("Operation %q has no versioned Romy execution contract yet", pipeline.RequiredOperation), "", 0,
+				))
 				continue
 			}
 
 			obs, hasObs := s.ConnectorObservation(backend.ID)
 			if hasObs && obs.Connectivity == connectors.ConnectivityUnreachable {
-				unsuitable = append(unsuitable, PipelineCandidate{
-					BackendID: backend.ID, Provider: backend.Provider, Ownership: ownership,
-					Suitable: false,
-					Reason:   "Connector was last observed unreachable; run a health check once the service is online",
-					Evidence: obs.Evidence,
-				})
+				unsuitable = append(unsuitable, makeCandidate(
+					ownership, "", false,
+					"Connector was last observed unreachable; run a health check once the service is online",
+					obs.Evidence, 0,
+				))
 				continue
 			}
 
 			models := modelsByBackend[backend.ID]
 			if len(models) == 0 {
-				unsuitable = append(unsuitable, PipelineCandidate{
-					BackendID: backend.ID, Provider: backend.Provider, Ownership: ownership,
-					Suitable: false, Reason: "No models currently inventoried on this connector",
-				})
+				unsuitable = append(unsuitable, makeCandidate(
+					ownership, "", false,
+					"No models currently inventoried on this connector", "", 0,
+				))
 				continue
 			}
 
 			for _, modelID := range models {
 				if pipeline.Modality == "text" && looksLikeEmbeddingOnlyModel(modelID) {
-					unsuitable = append(unsuitable, PipelineCandidate{
-						BackendID: backend.ID, Provider: backend.Provider, Ownership: ownership,
-						Model:    modelID,
-						Suitable: false,
-						Reason:   "Model appears to be embedding-only and unsuitable for text generation",
-						Evidence: "model name classification",
-					})
+					unsuitable = append(unsuitable, makeCandidate(
+						ownership, modelID, false,
+						"Model appears to be embedding-only and unsuitable for text generation",
+						"model name classification", 0,
+					))
 					continue
 				}
 
 				score, reason, evidence := scoreCandidate(pipeline, backend, ownership, modelID, obs, hasObs)
-				suitable = append(suitable, PipelineCandidate{
-					BackendID: backend.ID,
-					Provider:  backend.Provider,
-					Ownership: ownership,
-					Model:     modelID,
-					Suitable:  true,
-					Reason:    reason,
-					Evidence:  evidence,
-					Score:     score,
-				})
+				suitable = append(suitable, makeCandidate(
+					ownership, modelID, true, reason, evidence, score,
+				))
 			}
 		}
 

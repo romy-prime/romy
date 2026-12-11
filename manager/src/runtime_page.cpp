@@ -243,7 +243,9 @@ void RuntimePage::populate()
         const int row = table_->rowCount();
         table_->insertRow(row);
 
-        auto *backendCell = readOnlyCell(status.value(QStringLiteral("name")).toString(backendId));
+        const QString displayLabel = status.value(QStringLiteral("display_label")).toString(
+            status.value(QStringLiteral("name")).toString(backendId));
+        auto *backendCell = readOnlyCell(displayLabel);
         backendCell->setData(Qt::UserRole, backendId);
         backendCell->setData(Qt::UserRole + 1, management);
         backendCell->setData(Qt::UserRole + 2, state);

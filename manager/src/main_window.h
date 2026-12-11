@@ -16,6 +16,7 @@ class QTabWidget;
 class QTableWidget;
 class QTimer;
 class AssignmentsPage;
+class ImportsPage;
 class RuntimePage;
 
 class MainWindow final : public QMainWindow
@@ -66,6 +67,8 @@ private:
     void probeSelectedBackend();
     void checkSelectedConnectorHealth();
     void scanLocalServices();
+    void declineSelectedDiscovered();
+    void restoreSelectedDiscovered();
 
     void saveStorageSettings();
     void saveModelStorageSettings();
@@ -96,6 +99,7 @@ private:
 
     QTabWidget *pages_ = nullptr;
     AssignmentsPage *assignmentsPage_ = nullptr;
+    ImportsPage *importsPage_ = nullptr;
     RuntimePage *runtimePage_ = nullptr;
     QTableWidget *backendsTable_ = nullptr;
     QPushButton *editBackendButton_ = nullptr;
@@ -104,6 +108,8 @@ private:
     QPushButton *probeBackendButton_ = nullptr;
     QTableWidget *discoveredTable_ = nullptr;
     QPushButton *scanLocalButton_ = nullptr;
+    QPushButton *declineDiscoveredButton_ = nullptr;
+    QPushButton *restoreDiscoveredButton_ = nullptr;
     QJsonArray backends_;
     QJsonArray connectors_;
     QJsonArray discoveredServices_;

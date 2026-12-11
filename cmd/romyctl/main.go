@@ -195,6 +195,10 @@ func dispatch(c *apiClient, args []string, jsonOutput bool) error {
 		return assignmentsCommand(c, args[1:], jsonOutput)
 	case "jobs":
 		return jobsCommand(c, args[1:], jsonOutput)
+	case "ownership":
+		return ownershipCommand(c, args[1:], jsonOutput)
+	case "import":
+		return importCommand(c, args[1:], jsonOutput)
 	case "catalog":
 		return catalogCommand(c, args[1:], jsonOutput)
 	default:
@@ -285,6 +289,8 @@ func backendsCommand(c *apiClient, args []string, jsonOutput bool) error {
 				Enabled         bool   `json:"enabled"`
 				ExecutionTarget string `json:"execution_target"`
 				TargetVerified  bool   `json:"target_verified"`
+				TagBadge        string `json:"tag_badge,omitempty"`
+				DisplayLabel    string `json:"display_label,omitempty"`
 			} `json:"backends"`
 		}
 		if err := c.get("/api/v1/backends", &response); err != nil {
@@ -294,7 +300,7 @@ func backendsCommand(c *apiClient, args []string, jsonOutput bool) error {
 			return printValue(response.Backends, true)
 		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "ID\tPROVIDER\tADDRESS\tENABLED\tEXECUTION TARGET")
+		fmt.Fprintln(w, "ID\tDISPLAY\tPROVIDER\tADDRESS\tENABLED\tEXECUTION TARGET")
 		for _, b := range response.Backends {
 			enabled := "no"
 			if b.Enabled {
@@ -307,7 +313,11 @@ func backendsCommand(c *apiClient, args []string, jsonOutput bool) error {
 			if !b.TargetVerified {
 				target += " (unverified)"
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", b.ID, b.Provider, b.BaseURL, enabled, target)
+			label := b.DisplayLabel
+			if label == "" {
+				label = b.Name
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", b.ID, label, b.Provider, b.BaseURL, enabled, target)
 		}
 		return w.Flush()
 	}
@@ -323,7 +333,7 @@ func backendsCommand(c *apiClient, args []string, jsonOutput bool) error {
 	}
 	if args[0] == "update" {
 		if len(args) < 2 {
-			return errors.New("usage: romyctl backends update <backend-id> [--name <name>] [--url <http://host:port>] [--provider <provider>] [--target auto|cpu|igpu|gpu|unverified]")
+			return errors.New("usage: romyctl backends update <backend-id> [--name <name>] [--url <http://host:port>] [--provider <provider>] [--target auto|cpu|cuda|rocm|vulkan|igpu|gpu|unverified]")
 		}
 		backendID := args[1]
 		fs := flag.NewFlagSet("backends update", flag.ContinueOnError)
@@ -331,12 +341,12 @@ func backendsCommand(c *apiClient, args []string, jsonOutput bool) error {
 		name := fs.String("name", "", "replacement display name")
 		provider := fs.String("provider", "", "replacement registered provider adapter")
 		endpoint := fs.String("url", "", "replacement provider base URL")
-		target := fs.String("target", "", "execution preference: auto, cpu, igpu, gpu, unverified")
+		target := fs.String("target", "", "execution preference: auto, cpu, cuda, rocm, vulkan, igpu, gpu, unverified")
 		if err := fs.Parse(args[2:]); err != nil {
 			return err
 		}
 		if fs.NArg() != 0 || (*name == "" && *provider == "" && *endpoint == "" && *target == "") {
-			return errors.New("usage: romyctl backends update <backend-id> [--name <name>] [--url <http://host:port>] [--provider <provider>] [--target auto|cpu|igpu|gpu|unverified]")
+			return errors.New("usage: romyctl backends update <backend-id> [--name <name>] [--url <http://host:port>] [--provider <provider>] [--target auto|cpu|cuda|rocm|vulkan|igpu|gpu|unverified]")
 		}
 		var response struct {
 			Backends []struct {
@@ -1033,7 +1043,7 @@ Commands:
   runtime start <backend-id>
   runtime stop <backend-id>
   runtime remove <backend-id>
-  backends update <backend-id> [--target auto|cpu|igpu|gpu|unverified]
+  backends update <backend-id> [--target auto|cpu|cuda|rocm|vulkan|igpu|gpu|unverified]
   backends add --id <id> --name <name> --url <url> [--provider <registered-provider>] [--target unverified]
   capabilities list
   connectors types
@@ -1062,6 +1072,15 @@ Commands:
   jobs list [--status <status>] [--limit <1..500>]
   jobs show <job-id>
   jobs cancel <job-id>
+  ownership list
+  ownership verify
+  ownership attest <backend-id>
+  import list
+  import preview --source <file> [--provider llama.cpp|comfyui] [--subdir <rel>] [--name <file>]
+  import model --source <file> [--provider llama.cpp|comfyui] [--subdir <rel>] [--name <file>] --yes
+  import remove-source --id <import-id> --confirm-source <path> --yes
+  import decline --candidate <id> [--kind <kind>] [--label <label>] [--reason <text>]
+  import restore <candidate-id>
   catalog ollama search <query>
 
 Safety:

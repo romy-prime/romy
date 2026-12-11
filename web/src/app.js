@@ -235,7 +235,7 @@ function renderStudioPipelines() {
     const active = p.id === state.selectedPipelineId;
     const statusText = evalItem.available
       ? evalItem.recommended
-        ? `${evalItem.recommended.backend_id} · ${evalItem.recommended.model}`
+        ? `${evalItem.recommended.display_label || evalItem.recommended.backend_id} · ${evalItem.recommended.model}`
         : "ready"
       : "unavailable";
 
@@ -305,12 +305,13 @@ function renderStudioPipelineDetails() {
     const rec = evalItem.recommended;
     targetSelect.disabled = false;
     targetSelect.appendChild(
-      el("option", { value: "auto" }, `Auto → ${rec.backend_id} · ${rec.model}`)
+      el("option", { value: "auto" }, `Auto → ${rec.display_label || rec.backend_id} · ${rec.model}`)
     );
     for (const c of suitable) {
       const key = `${c.backend_id}::${c.model}`;
+      const label = c.display_label || `${c.backend_id} (${c.provider})`;
       targetSelect.appendChild(
-        el("option", { value: key }, `${c.backend_id} (${c.provider}) · ${c.model}`)
+        el("option", { value: key }, `${label} · ${c.model}`)
       );
     }
     const validKey =

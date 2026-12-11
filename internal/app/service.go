@@ -22,6 +22,7 @@ import (
 	"romy/internal/hardware"
 	"romy/internal/jobs"
 	"romy/internal/modelcatalog"
+	"romy/internal/ownership"
 	"romy/internal/providers"
 	"romy/internal/runtimes"
 	"romy/internal/storage"
@@ -30,6 +31,7 @@ import (
 type Service struct {
 	Config                *config.Store
 	Jobs                  *jobs.Manager
+	Ownership             *ownership.Ledger
 	Providers             *providers.Registry
 	ConnectorExecution    *connectors.ExecutionRegistry
 	ConnectorObservations *connectors.ObservationStore
@@ -73,10 +75,17 @@ func NewServiceWithAdapters(configPath, jobsPath string, providerAdapters []prov
 		return nil, fmt.Errorf("initialize connector execution registry: %w", err)
 	}
 	lockDir := filepath.Join(filepath.Dir(jobsPath), "model-store-locks")
+	ledgerPath := ""
 	if strings.TrimSpace(jobsPath) == "" {
 		lockDir = filepath.Join(os.TempDir(), "romy-model-store-locks")
+	} else {
+		ledgerPath = filepath.Join(filepath.Dir(jobsPath), "ownership-ledger.json")
 	}
-	s := &Service{Config: store, Jobs: jm, Providers: providerRegistry, ConnectorExecution: connectorExecution, ConnectorObservations: connectors.NewObservationStore(), RuntimeManager: runtimes.NewManager(store), ObserveExecution: hardware.ObserveBackendExecution, StoreCoordinator: storage.NewCoordinator(lockDir), pullCancels: make(map[string]context.CancelFunc)}
+	ledger, err := ownership.NewLedger(ledgerPath)
+	if err != nil {
+		return nil, fmt.Errorf("initialize ownership ledger: %w", err)
+	}
+	s := &Service{Config: store, Jobs: jm, Ownership: ledger, Providers: providerRegistry, ConnectorExecution: connectorExecution, ConnectorObservations: connectors.NewObservationStore(), RuntimeManager: runtimes.NewManager(store), ObserveExecution: hardware.ObserveBackendExecution, StoreCoordinator: storage.NewCoordinator(lockDir), pullCancels: make(map[string]context.CancelFunc)}
 	if err := s.bootstrapIfEmpty(); err != nil {
 		return nil, err
 	}
@@ -167,7 +176,22 @@ func (s *Service) RuntimeSnapshot() runtimes.Snapshot {
 	if s.RuntimeManager == nil {
 		return runtimes.Snapshot{}
 	}
-	return s.RuntimeManager.Snapshot()
+	snap := s.RuntimeManager.Snapshot()
+	backendsByID := make(map[string]config.Backend)
+	for _, b := range s.Backends() {
+		backendsByID[b.ID] = b
+	}
+	for i := range snap.Providers {
+		if b, ok := backendsByID[snap.Providers[i].BackendID]; ok {
+			tags := s.ComputeBackendDisplayTags(b)
+			snap.Providers[i].ExecutionTarget = b.ExecutionTarget
+			snap.Providers[i].ComputeTag = tags.ComputeTag
+			snap.Providers[i].PipelineTags = tags.PipelineTags
+			snap.Providers[i].TagBadge = tags.TagBadge
+			snap.Providers[i].DisplayLabel = tags.DisplayLabel
+		}
+	}
+	return snap
 }
 
 func (s *Service) RuntimeSettings() config.RuntimeSettings { return s.RuntimeManager.Settings() }
@@ -177,7 +201,17 @@ func (s *Service) UpdateRuntimeSettings(settings config.RuntimeSettings) error {
 }
 
 func (s *Service) RegisterRuntime(runtime config.ProviderRuntime) error {
-	return s.RuntimeManager.Register(runtime)
+	if err := s.RuntimeManager.Register(runtime); err != nil {
+		return err
+	}
+	if s.Ownership != nil {
+		if strings.EqualFold(strings.TrimSpace(runtime.Management), "managed") {
+			s.recordRuntimeOwnership(runtime.BackendID, ownership.OriginRuntimeRegistered, "runtime-register")
+		} else {
+			_ = s.Ownership.RemoveRuntimeRecord(runtime.BackendID)
+		}
+	}
+	return nil
 }
 
 func (s *Service) StartRuntime(ctx context.Context, backendID string) (runtimes.ProviderStatus, error) {
@@ -189,7 +223,13 @@ func (s *Service) StopRuntime(ctx context.Context, backendID string) error {
 }
 
 func (s *Service) RemoveRuntime(backendID string) error {
-	return s.RuntimeManager.Remove(backendID)
+	if err := s.RuntimeManager.Remove(backendID); err != nil {
+		return err
+	}
+	if s.Ownership != nil {
+		_ = s.Ownership.RemoveRuntimeRecord(backendID)
+	}
+	return nil
 }
 
 func (s *Service) AutoStartRuntimes(ctx context.Context) []error {
@@ -268,6 +308,9 @@ func (s *Service) UpdateBackend(id string, patch config.Backend) error {
 	if err == nil && s.ConnectorObservations != nil {
 		s.ConnectorObservations.Clear(id)
 	}
+	if err == nil && s.Ownership != nil {
+		_ = s.Ownership.RemoveRuntimeRecord(id)
+	}
 	return err
 }
 
@@ -300,6 +343,9 @@ func (s *Service) RemoveBackend(id string) error {
 	})
 	if err == nil && s.ConnectorObservations != nil {
 		s.ConnectorObservations.Clear(id)
+	}
+	if err == nil && s.Ownership != nil {
+		_ = s.Ownership.RemoveRuntimeRecord(id)
 	}
 	return err
 }
@@ -740,7 +786,7 @@ func (s *Service) CancelJob(jobID string) error {
 	if !ok {
 		return fmt.Errorf("job %q not found", jobID)
 	}
-	if job.Type != "model.install" {
+	if job.Type != "model.install" && job.Type != "model.import" {
 		return fmt.Errorf("cancellation is not yet supported for job type %q", job.Type)
 	}
 	if job.Status != "queued" && job.Status != "running" {
@@ -1053,7 +1099,12 @@ func (s *Service) UpdateModelStorage(settings config.ModelStorageSettings) error
 // PrepareModelStorage creates the configured root and enabled writable store
 // directories only after explicit approval. Existing files are left untouched.
 func (s *Service) PrepareModelStorage(approved bool) ([]string, error) {
-	return storage.PrepareModelStorage(s.ModelStorage(), approved)
+	created, err := storage.PrepareModelStorage(s.ModelStorage(), approved)
+	if err != nil {
+		return nil, err
+	}
+	s.recordPreparedStoreOwnership()
+	return created, nil
 }
 
 // SetModelStorageRoot moves managed provider path references under the new root

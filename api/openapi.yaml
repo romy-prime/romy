@@ -326,6 +326,218 @@ paths:
                   discovered:
                     type: array
                     items: { type: object, additionalProperties: true }
+  /ownership:
+    get:
+      operationId: getOwnership
+      summary: Inspect Romy's ownership ledger, managed-runtime proof status, imports, and declines
+      responses:
+        '200':
+          description: Read-only ownership summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, ownership]
+                properties:
+                  ok: { type: boolean, const: true }
+                  ownership: { type: object, additionalProperties: true }
+  /ownership/verify:
+    post:
+      operationId: verifyOwnership
+      summary: Mechanically verify all ownership ledger records against managed roots, SHA-256 digests, and headers
+      responses:
+        '200':
+          description: Verification report across ownership records and managed runtimes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, verification]
+                properties:
+                  ok: { type: boolean, const: true }
+                  verification: { type: object, additionalProperties: true }
+  /ownership/runtimes/{id}/attest:
+    post:
+      operationId: attestRuntimeOwnership
+      summary: Verify and attest an existing Romy-managed runtime in the ownership ledger
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Verified runtime ownership status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, runtime]
+                properties:
+                  ok: { type: boolean, const: true }
+                  runtime: { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /manage/imports:
+    get:
+      operationId: listManageImports
+      summary: List Manage-only local import records and ownership snapshot
+      responses:
+        '200':
+          description: Manage import history
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, imports, ownership]
+                properties:
+                  ok: { type: boolean, const: true }
+                  imports:
+                    type: array
+                    items: { type: object, additionalProperties: true }
+                  ownership: { type: object, additionalProperties: true }
+    post:
+      operationId: startManageImport
+      summary: Start an explicitly approved Manage-only model import (copy + SHA-256 + format verification; leaves original untouched)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source_path, approved]
+              properties:
+                provider: { type: string, enum: [llama.cpp, comfyui] }
+                source_path: { type: string }
+                target_subdir: { type: string }
+                destination_name: { type: string }
+                approved: { type: boolean }
+      responses:
+        '202':
+          description: Import job queued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, import, job]
+                properties:
+                  ok: { type: boolean, const: true }
+                  import: { type: object, additionalProperties: true }
+                  job: { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /manage/imports/preview:
+    post:
+      operationId: previewManageImport
+      summary: Read-only preview of a local model file import into Romy's managed store
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source_path]
+              properties:
+                provider: { type: string, enum: [llama.cpp, comfyui] }
+                source_path: { type: string }
+                target_subdir: { type: string }
+                destination_name: { type: string }
+      responses:
+        '200':
+          description: Non-mutating import offer and destination validation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, read_only, preview]
+                properties:
+                  ok: { type: boolean, const: true }
+                  read_only: { type: boolean, const: true }
+                  preview: { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/Error' }
+  /manage/imports/{id}/remove-source:
+    post:
+      operationId: removeImportedSource
+      summary: Separately remove the original external file only after independent re-verification of the Romy-owned copy
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approved, confirm_source_path]
+              properties:
+                approved: { type: boolean }
+                confirm_source_path: { type: string }
+      responses:
+        '200':
+          description: Updated import record confirming post-verification original removal
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, import]
+                properties:
+                  ok: { type: boolean, const: true }
+                  import: { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /manage/imports/decline:
+    post:
+      operationId: declineDiscoveryCandidate
+      summary: Record an explicit user decline for a passively discovered resource or import offer in Manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [candidate_id]
+              properties:
+                candidate_id: { type: string }
+                kind: { type: string }
+                label: { type: string }
+                reason: { type: string }
+      responses:
+        '200':
+          description: Recorded decline
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, declined]
+                properties:
+                  ok: { type: boolean, const: true }
+                  declined: { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/Error' }
+  /manage/imports/decline/{id}:
+    delete:
+      operationId: restoreDiscoveryCandidate
+      summary: Clear a recorded decline so Manage offers the candidate again
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Decline removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, message]
+                properties:
+                  ok: { type: boolean, const: true }
+                  message: { type: string }
+        '404': { $ref: '#/components/responses/Error' }
   /pipelines:
     get:
       operationId: listPipelines

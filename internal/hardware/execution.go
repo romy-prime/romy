@@ -72,7 +72,7 @@ func assessTarget(preference string, observation ExecutionObservation) TargetAss
 		out.Reason = "CPU placement cannot be positively verified from GPU telemetry alone"
 		return out
 	}
-	if preference != "auto" && preference != "gpu" && preference != "igpu" {
+	if preference != "auto" && preference != "gpu" && preference != "igpu" && preference != "cuda" && preference != "rocm" && preference != "vulkan" {
 		out.Reason = "Unsupported execution target preference"
 		return out
 	}
@@ -89,7 +89,18 @@ func assessTarget(preference string, observation ExecutionObservation) TargetAss
 			unknown = true
 			continue
 		}
-		if preference == "auto" || device.Role == preference {
+		matched := false
+		switch preference {
+		case "auto", "vulkan":
+			matched = device.Role == "gpu" || device.Role == "igpu"
+		case "cuda":
+			matched = device.Role == "gpu" && (device.Source == "nvidia-smi" || strings.Contains(strings.ToLower(device.Vendor+device.Driver+device.Name), "nvidia"))
+		case "rocm":
+			matched = strings.Contains(strings.ToLower(device.Vendor+device.Driver+device.Name), "amd") || strings.Contains(strings.ToLower(device.Vendor+device.Driver+device.Name), "radeon")
+		default:
+			matched = device.Role == preference
+		}
+		if matched {
 			if !seenIDs[device.DeviceID] {
 				out.DeviceIDs = append(out.DeviceIDs, device.DeviceID)
 				seenIDs[device.DeviceID] = true
