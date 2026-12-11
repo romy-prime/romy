@@ -351,6 +351,27 @@ func (s *Service) ExecutePipeline(ctx context.Context, req PipelineExecuteReques
 	}
 
 	evals := s.EvaluatePipelines(ctx)
+	selectedBackendID := strings.TrimSpace(req.BackendID)
+	selectedModel := strings.TrimSpace(req.Model)
+	selectedProvider := ""
+	selectionMode := "auto"
+	selectionReason := ""
+
+	if strings.EqualFold(pipelineID, "auto") {
+		autoPipe, autoBackend, autoModel, autoMode, autoReason, refreshed, autoErr := s.resolveOrchestratedPipeline(ctx, req, evals)
+		if autoErr != nil {
+			return PipelineExecuteResponse{}, autoErr
+		}
+		evals = refreshed
+		pipelineID = autoPipe
+		if selectedBackendID == "" && selectedModel == "" {
+			selectedBackendID = autoBackend
+			selectedModel = autoModel
+			selectionMode = autoMode
+			selectionReason = autoReason
+		}
+	}
+
 	var eval *PipelineEvaluation
 	for i := range evals {
 		if evals[i].Pipeline.ID == pipelineID {
@@ -362,12 +383,6 @@ func (s *Service) ExecutePipeline(ctx context.Context, req PipelineExecuteReques
 		return PipelineExecuteResponse{}, fmt.Errorf("pipeline %q not found", pipelineID)
 	}
 
-	selectedBackendID := strings.TrimSpace(req.BackendID)
-	selectedModel := strings.TrimSpace(req.Model)
-	selectedProvider := ""
-	selectionMode := "auto"
-	selectionReason := ""
-
 	if selectedBackendID == "" && selectedModel == "" {
 		if !eval.Available || eval.Recommended == nil {
 			return PipelineExecuteResponse{}, fmt.Errorf("pipeline %q is unavailable: %s", pipelineID, eval.UnavailableReason)
@@ -377,7 +392,9 @@ func (s *Service) ExecutePipeline(ctx context.Context, req PipelineExecuteReques
 		selectedModel = eval.Recommended.Model
 		selectionReason = eval.Recommended.Reason
 	} else {
-		selectionMode = "manual"
+		if selectionMode != "coach-auto" {
+			selectionMode = "manual"
+		}
 		// Find matching suitable candidate first.
 		var matched *PipelineCandidate
 		for i := range eval.Candidates {
@@ -398,7 +415,9 @@ func (s *Service) ExecutePipeline(ctx context.Context, req PipelineExecuteReques
 			selectedBackendID = matched.BackendID
 			selectedProvider = matched.Provider
 			selectedModel = matched.Model
-			selectionReason = "User selected (" + matched.Reason + ")"
+			if selectionMode != "coach-auto" {
+				selectionReason = "User selected (" + matched.Reason + ")"
+			}
 		} else {
 			// Allow explicit backend+model override when the backend supports the
 			// required operation (e.g., model not yet in catalogue).

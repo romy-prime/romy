@@ -47,9 +47,13 @@ const state = {
   /** @type {any[]} */
   pipelines: [],
   /** @type {string} */
-  selectedPipelineId: "chat.general",
+  selectedPipelineId: "auto",
   /** @type {string} */
   selectedTargetKey: "auto",
+  /** @type {boolean} */
+  sidebarCollapsed: false,
+  /** @type {boolean} */
+  expertMode: false,
   /** @type {import("./types.js").ModelCatalogueSnapshot | null} */
   catalogue: null,
   /** @type {string} */
@@ -184,11 +188,11 @@ async function loadCatalogueAndPipelines() {
 
     state.pipelines = pipeRes.pipelines || [];
     if (
+      state.selectedPipelineId !== "auto" &&
       state.pipelines.length > 0 &&
       !state.pipelines.some((p) => p.pipeline?.id === state.selectedPipelineId)
     ) {
-      const firstAvail = state.pipelines.find((p) => p.available);
-      state.selectedPipelineId = firstAvail?.pipeline?.id || state.pipelines[0].pipeline.id;
+      state.selectedPipelineId = "auto";
     }
   } catch (err) {
     showToast(err instanceof Error ? err.message : "Failed to load catalogue/pipelines", "err");
@@ -295,7 +299,8 @@ async function openSession(id) {
     const res = await api.getSession(id);
     const sess = res.session;
     state.activeSessionId = sess.id;
-    if (sess.pipeline_id && state.pipelines.some((p) => p.pipeline?.id === sess.pipeline_id)) {
+    byId("studio-chat-title").textContent = sess.title || "Romy";
+    if (sess.pipeline_id === "auto" || (sess.pipeline_id && state.pipelines.some((p) => p.pipeline?.id === sess.pipeline_id))) {
       state.selectedPipelineId = sess.pipeline_id;
     }
     const sysEl = /** @type {HTMLTextAreaElement} */ (byId("studio-system"));
@@ -308,6 +313,7 @@ async function openSession(id) {
     state.chatHistory = (sess.messages || [])
       .filter((/** @type {any} */ m) => m.role === "user" || m.role === "assistant")
       .map((/** @type {any} */ m) => ({ role: m.role, content: m.content }));
+    setView("studio");
     renderStudioPipelines();
     renderStudioTranscript();
     renderSessionsList();
@@ -323,6 +329,8 @@ function startNewSession() {
   state.activeSessionId = "";
   state.studioTranscript = [];
   state.chatHistory = [];
+  byId("studio-chat-title").textContent = "Romy";
+  setView("studio");
   renderStudioTranscript();
   renderSessionsList();
 }
@@ -380,6 +388,32 @@ function renderStudioPipelines() {
   replaceChildren(strip);
   replaceChildren(select);
 
+  const anyReady = state.pipelines.some((p) => p.available);
+  strip.appendChild(
+    el(
+      "button",
+      {
+        type: "button",
+        className: `pipeline-chip${state.selectedPipelineId === "auto" ? " active" : ""}`,
+        onClick: () => {
+          state.selectedPipelineId = "auto";
+          state.selectedTargetKey = "auto";
+          renderStudioPipelines();
+        },
+      },
+      el(
+        "div",
+        { className: "status-row" },
+        el("span", { className: "pipeline-chip-title" }, "Auto (Coach)"),
+        pill(anyReady ? "smart" : "setup", anyReady ? "ok" : "warn")
+      ),
+      el("div", { className: "pipeline-chip-sub" }, "Picks chat, code, or image tool automatically")
+    )
+  );
+  select.appendChild(
+    el("option", { value: "auto" }, "Auto — Coach selects the right pipe & tool")
+  );
+
   for (const evalItem of state.pipelines) {
     const p = evalItem.pipeline;
     const active = p.id === state.selectedPipelineId;
@@ -421,7 +455,7 @@ function renderStudioPipelines() {
 }
 
 function renderStudioPipelineDetails() {
-  const evalItem = currentPipelineEval();
+  const badgeText = byId("studio-auto-badge-text");
   const descEl = byId("studio-pipeline-desc");
   const targetSelect = /** @type {HTMLSelectElement} */ (byId("studio-target"));
   const targetHint = byId("studio-target-hint");
@@ -431,6 +465,35 @@ function renderStudioPipelineDetails() {
   const sendBtn = /** @type {HTMLButtonElement} */ (byId("studio-send-btn"));
   const runMeta = byId("studio-run-meta");
 
+  if (state.selectedPipelineId === "auto") {
+    const readyPipes = state.pipelines.filter((p) => p.available);
+    const hasImage = readyPipes.some((p) => p.pipeline?.id === "media.image.generate");
+    badgeText.textContent = hasImage ? "Auto · Coach (Chat + Code + Image)" : "Auto · Coach";
+    descEl.textContent = "Romy's Coach inspects each request and automatically routes it to the right pipeline and idle compute pipe.";
+    systemField.classList.remove("hidden");
+    byId("studio-text-params").classList.remove("hidden");
+    byId("studio-image-params").classList.add("hidden");
+    /** @type {HTMLTextAreaElement} */ (byId("studio-input")).placeholder =
+      "Message Romy — ask anything, write code, or describe an image to create… (Enter to send, Shift+Enter for new line)";
+    replaceChildren(targetSelect, el("option", { value: "auto" }, "Automatic (Coach chooses best idle pipe & model)"));
+    targetSelect.disabled = true;
+    targetHint.textContent = readyPipes.length > 0
+      ? `Coach has ${readyPipes.length} active pipeline(s) ready.`
+      : "No compute pipes are running yet — run Setup Wizard in Romy Manager.";
+    sendBtn.disabled = state.studioBusy || readyPipes.length === 0;
+    runMeta.textContent = readyPipes.length > 0
+      ? "Coach automatically selects the right pipe & tool"
+      : "Run Setup Wizard in Romy Manager to start your compute pipes";
+    replaceChildren(
+      metaEl,
+      pill("coach-auto", "ok"),
+      pill(`${readyPipes.length} ready`, readyPipes.length > 0 ? "info" : "warn")
+    );
+    unsuitableWrap.classList.add("hidden");
+    return;
+  }
+
+  const evalItem = currentPipelineEval();
   if (!evalItem) {
     descEl.textContent = "Loading pipelines from Core...";
     replaceChildren(targetSelect, el("option", { value: "auto" }, "Auto"));
@@ -438,14 +501,15 @@ function renderStudioPipelineDetails() {
   }
 
   const p = evalItem.pipeline;
+  badgeText.textContent = `Manual · ${p.name}`;
   const isImage = p.modality === "image";
   descEl.textContent = p.description || "";
   systemField.classList.toggle("hidden", p.required_operation !== "inference.chat");
   byId("studio-text-params").classList.toggle("hidden", isImage);
   byId("studio-image-params").classList.toggle("hidden", !isImage);
   /** @type {HTMLTextAreaElement} */ (byId("studio-input")).placeholder = isImage
-    ? "Describe the image to generate... (Ctrl+Enter to run)"
-    : "Enter your prompt or message... (Ctrl+Enter to run)";
+    ? "Describe the image to generate… (Enter to send)"
+    : "Message Romy… (Enter to send, Shift+Enter for new line)";
 
   const suitable = (evalItem.candidates || []).filter((/** @type {any} */ c) => c.suitable);
   const unsuitable = (evalItem.candidates || []).filter((/** @type {any} */ c) => !c.suitable);
@@ -590,8 +654,9 @@ async function handleStudioSubmit(event) {
   event.preventDefault();
   if (state.studioBusy) return;
 
-  const evalItem = currentPipelineEval();
-  if (!evalItem || !evalItem.available) {
+  const isAutoMode = state.selectedPipelineId === "auto";
+  const evalItem = isAutoMode ? null : currentPipelineEval();
+  if (!isAutoMode && (!evalItem || !evalItem.available)) {
     showToast(evalItem?.unavailable_reason || "Selected pipeline is unavailable.", "err");
     return;
   }
@@ -607,19 +672,19 @@ async function handleStudioSubmit(event) {
 
   /** @type {Record<string, any>} */
   const payload = {
-    pipeline_id: state.selectedPipelineId,
+    pipeline_id: isAutoMode ? "auto" : state.selectedPipelineId,
     prompt,
   };
-  if (evalItem.pipeline.required_operation === "inference.chat") {
+  if (isAutoMode || evalItem?.pipeline?.required_operation === "inference.chat") {
     payload.messages = state.chatHistory;
     if (systemOverride) payload.system = systemOverride;
   }
-  if (state.selectedTargetKey !== "auto") {
+  if (!isAutoMode && state.selectedTargetKey !== "auto") {
     const [backendId, ...modelParts] = state.selectedTargetKey.split("::");
     payload.backend_id = backendId;
     payload.model = modelParts.join("::");
   }
-  if (evalItem.pipeline.modality === "image") {
+  if (!isAutoMode && evalItem?.pipeline?.modality === "image") {
     const negPrompt = /** @type {HTMLTextAreaElement} */ (byId("studio-neg-prompt")).value.trim();
     const widthRaw = /** @type {HTMLInputElement} */ (byId("studio-img-width")).value.trim();
     const heightRaw = /** @type {HTMLInputElement} */ (byId("studio-img-height")).value.trim();
@@ -646,11 +711,11 @@ async function handleStudioSubmit(event) {
   const stopBtn = /** @type {HTMLButtonElement} */ (byId("studio-stop-btn"));
   const runMeta = byId("studio-run-meta");
   sendBtn.disabled = true;
-  sendBtn.textContent = "Streaming...";
+  sendBtn.textContent = "Working…";
   stopBtn.classList.remove("hidden");
-  runMeta.textContent = `Running ${evalItem.pipeline.name}...`;
+  runMeta.textContent = isAutoMode ? "Coach is choosing the best pipe & tool…" : `Running ${evalItem?.pipeline?.name || "pipeline"}…`;
 
-  const userMeta = `${evalItem.pipeline.name} · ${state.selectedTargetKey === "auto" ? "auto target" : state.selectedTargetKey.replace("::", " / ")}`;
+  const userMeta = isAutoMode ? "You" : `${evalItem?.pipeline?.name || "Manual"}`;
   state.studioTranscript.push({
     role: "user",
     content: prompt,
@@ -719,11 +784,13 @@ async function handleStudioSubmit(event) {
     const usage = finalEvent?.usage
       ? ` · tokens ${finalEvent.usage.prompt_tokens || 0}+${finalEvent.usage.completion_tokens || 0}=${finalEvent.usage.total_tokens || 0}`
       : "";
-    const backendLabel = selected ? `${selected.selection_mode}: ${selected.backend_id} · ${selected.model}` : evalItem.pipeline.name;
+    const backendLabel = selected
+      ? (selected.selection_reason || `${selected.selection_mode}: ${selected.backend_id} · ${selected.model}`)
+      : (evalItem?.pipeline?.name || "Romy");
     assistantEntry.meta = `${backendLabel} · ${elapsedSec}s${usage}`;
     assistantEntry.content = accumulated;
 
-    if (evalItem.pipeline.required_operation === "inference.chat") {
+    if (!selected || selected.operation_id === "inference.chat") {
       state.chatHistory.push({ role: "user", content: prompt });
       state.chatHistory.push({ role: "assistant", content: accumulated });
     }
@@ -736,7 +803,7 @@ async function handleStudioSubmit(event) {
       selected?.model || ""
     );
     runMeta.textContent = selected
-      ? `Streamed from ${selected.backend_id} (${selected.model}) in ${elapsedSec}s`
+      ? `Coach routed to ${selected.model} (${selected.backend_id}) in ${elapsedSec}s`
       : `Completed in ${elapsedSec}s`;
     void loadAvailability();
   } catch (err) {
@@ -751,7 +818,7 @@ async function handleStudioSubmit(event) {
       assistantEntry.meta = `${targetPrefix}stopped · ${elapsedSec}s`;
       if (!accumulated) {
         assistantEntry.content = "(stopped before first token)";
-      } else if (evalItem.pipeline.required_operation === "inference.chat") {
+      } else if (!selected || selected.operation_id === "inference.chat") {
         state.chatHistory.push({ role: "user", content: prompt });
         state.chatHistory.push({ role: "assistant", content: accumulated });
       }
@@ -761,15 +828,15 @@ async function handleStudioSubmit(event) {
         state.studioTranscript.pop();
       }
       const message = err instanceof Error ? err.message : String(err);
-      state.studioTranscript.push({ role: "error", content: message, meta: "Core pipeline error" });
-      runMeta.textContent = "Pipeline execution failed";
+      state.studioTranscript.push({ role: "error", content: message, meta: "Romy" });
+      runMeta.textContent = "Request could not be completed";
     }
   } finally {
     state.studioAbort = null;
     state.studioBusy = false;
     stopBtn.classList.add("hidden");
     sendBtn.disabled = false;
-    sendBtn.textContent = "Run Pipeline";
+    sendBtn.textContent = "Send";
     renderStudioTranscript();
   }
 }
@@ -1284,10 +1351,44 @@ function bindEvents() {
 
   byId("studio-input").addEventListener("keydown", (e) => {
     const ke = /** @type {KeyboardEvent} */ (e);
-    if ((ke.ctrlKey || ke.metaKey) && ke.key === "Enter") {
+    if (ke.key === "Enter" && (!ke.shiftKey || ke.ctrlKey || ke.metaKey)) {
       ke.preventDefault();
       /** @type {HTMLFormElement} */ (byId("studio-form")).requestSubmit();
     }
+  });
+
+  const applySidebarState = (collapsed) => {
+    state.sidebarCollapsed = collapsed;
+    byId("app-shell").classList.toggle("sidebar-collapsed", collapsed);
+    byId("sidebar-expand-btn").classList.toggle("hidden", !collapsed);
+    try { window.localStorage.setItem("romy_face_sidebar_collapsed", collapsed ? "1" : "0"); } catch {}
+  };
+  byId("sidebar-collapse-btn").addEventListener("click", () => applySidebarState(true));
+  byId("sidebar-expand-btn").addEventListener("click", () => applySidebarState(false));
+  try {
+    if (window.localStorage.getItem("romy_face_sidebar_collapsed") === "1") {
+      applySidebarState(true);
+    }
+  } catch {}
+
+  const expertToggle = /** @type {HTMLInputElement} */ (byId("face-expert-toggle"));
+  const applyExpertMode = (enabled) => {
+    state.expertMode = enabled;
+    byId("expert-nav").classList.toggle("hidden", !enabled);
+    if (!enabled && state.view !== "studio") {
+      setView("studio");
+    }
+    try { window.localStorage.setItem("romy_face_expert", enabled ? "1" : "0"); } catch {}
+  };
+  expertToggle.addEventListener("change", () => applyExpertMode(expertToggle.checked));
+  try {
+    const savedExpert = window.localStorage.getItem("romy_face_expert") === "1";
+    expertToggle.checked = savedExpert;
+    applyExpertMode(savedExpert);
+  } catch {}
+
+  byId("studio-auto-badge").addEventListener("click", () => {
+    byId("studio-config-panel").classList.toggle("hidden");
   });
 
   byId("models-filter").addEventListener("input", (e) => {

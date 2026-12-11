@@ -134,6 +134,27 @@ func (s *Service) PreparePipelineStream(
 	}
 
 	evals := s.EvaluatePipelines(ctx)
+	selectedBackendID := strings.TrimSpace(req.BackendID)
+	selectedModel := strings.TrimSpace(req.Model)
+	selectedProvider := ""
+	selectionMode := "auto"
+	selectionReason := ""
+
+	if strings.EqualFold(pipelineID, "auto") {
+		autoPipe, autoBackend, autoModel, autoMode, autoReason, refreshed, autoErr := s.resolveOrchestratedPipeline(ctx, req, evals)
+		if autoErr != nil {
+			return PipelineSelection{}, nil, autoErr
+		}
+		evals = refreshed
+		pipelineID = autoPipe
+		if selectedBackendID == "" && selectedModel == "" {
+			selectedBackendID = autoBackend
+			selectedModel = autoModel
+			selectionMode = autoMode
+			selectionReason = autoReason
+		}
+	}
+
 	var eval *PipelineEvaluation
 	for i := range evals {
 		if evals[i].Pipeline.ID == pipelineID {
@@ -145,12 +166,6 @@ func (s *Service) PreparePipelineStream(
 		return PipelineSelection{}, nil, fmt.Errorf("pipeline %q not found", pipelineID)
 	}
 
-	selectedBackendID := strings.TrimSpace(req.BackendID)
-	selectedModel := strings.TrimSpace(req.Model)
-	selectedProvider := ""
-	selectionMode := "auto"
-	selectionReason := ""
-
 	if selectedBackendID == "" && selectedModel == "" {
 		if !eval.Available || eval.Recommended == nil {
 			return PipelineSelection{}, nil, fmt.Errorf("pipeline %q is unavailable: %s", pipelineID, eval.UnavailableReason)
@@ -160,7 +175,9 @@ func (s *Service) PreparePipelineStream(
 		selectedModel = eval.Recommended.Model
 		selectionReason = eval.Recommended.Reason
 	} else {
-		selectionMode = "manual"
+		if selectionMode != "coach-auto" {
+			selectionMode = "manual"
+		}
 		var matched *PipelineCandidate
 		for i := range eval.Candidates {
 			c := &eval.Candidates[i]
@@ -180,7 +197,9 @@ func (s *Service) PreparePipelineStream(
 			selectedBackendID = matched.BackendID
 			selectedProvider = matched.Provider
 			selectedModel = matched.Model
-			selectionReason = "User selected (" + matched.Reason + ")"
+			if selectionMode != "coach-auto" {
+				selectionReason = "User selected (" + matched.Reason + ")"
+			}
 		} else {
 			if selectedBackendID == "" || selectedModel == "" {
 				return PipelineSelection{}, nil, fmt.Errorf("no suitable candidate matches backend=%q model=%q for pipeline %q", selectedBackendID, selectedModel, pipelineID)

@@ -762,7 +762,11 @@ func (s *Server) allModels(w http.ResponseWriter, r *http.Request) {
 		models, err := s.app.ListModels(ctx, b.ID)
 		cancel()
 		if err != nil {
-			entry.Error = err.Error()
+			if s.app.IsManagedRuntimeStopped(b.ID) {
+				entry.Models = []any{}
+			} else {
+				entry.Error = err.Error()
+			}
 		} else {
 			entry.Models = models
 		}

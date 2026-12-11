@@ -564,6 +564,12 @@ func (s *Service) ModelCatalogue(ctx context.Context) modelcatalog.Snapshot {
 		models, err := s.ListModels(backendCtx, backend.ID)
 		cancel()
 		if err != nil {
+			// Intentionally stopped on-demand runtimes (auto_start: false) are
+			// not inventory failures; skip emitting connection-refused noise.
+			if s.IsManagedRuntimeStopped(backend.ID) {
+				inventories[backend.ID] = nil
+				continue
+			}
 			failures[backend.ID] = err
 			continue
 		}
@@ -664,6 +670,13 @@ func (s *Service) managedRuntimeState(backendID string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// IsManagedRuntimeStopped returns true when backendID is a Romy-managed runtime
+// that is intentionally stopped (not running and not crashed/exited).
+func (s *Service) IsManagedRuntimeStopped(backendID string) bool {
+	state, managed := s.managedRuntimeState(backendID)
+	return managed && state == "stopped"
 }
 
 func (s *Service) orderedStoreConsumers(target config.Backend, binding modelStoreBinding) []config.Backend {

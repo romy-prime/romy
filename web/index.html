@@ -8,19 +8,33 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
-    <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true"></div>
-        <div>
-          <div class="brand-title">Romy-Face</div>
-          <div class="brand-sub">Core API Studio</div>
+  <div class="app-shell" id="app-shell">
+    <aside class="sidebar" id="app-sidebar">
+      <div class="sidebar-top">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true"></div>
+          <div>
+            <div class="brand-title">Romy-Face</div>
+            <div class="brand-sub">Local AI Assistant</div>
+          </div>
         </div>
+        <button class="icon-btn" id="sidebar-collapse-btn" type="button" title="Collapse sidebar" aria-label="Collapse sidebar">◀</button>
       </div>
 
-      <nav class="nav" aria-label="Primary">
+      <button type="button" class="btn btn-primary btn-full" id="studio-new-session-btn">+ New Chat</button>
+
+      <div class="sidebar-sessions">
+        <div class="sessions-head">
+          <span class="sessions-title">Conversations</span>
+          <span class="muted small" id="studio-sessions-count">0</span>
+        </div>
+        <div class="sessions-list" id="studio-sessions-list"></div>
+      </div>
+
+      <nav class="nav hidden" id="expert-nav" aria-label="Diagnostics">
+        <div class="nav-section-label">Diagnostics</div>
         <button class="nav-btn active" data-view="studio" type="button">
-          <span class="nav-dot"></span> Studio
+          <span class="nav-dot"></span> Chat
         </button>
         <button class="nav-btn" data-view="models" type="button">
           <span class="nav-dot"></span> Available Models
@@ -39,52 +53,58 @@
       </nav>
 
       <div class="sidebar-footer">
+        <label class="expert-toggle-row" for="face-expert-toggle">
+          <input type="checkbox" id="face-expert-toggle" />
+          <span>Expert / Diagnostics</span>
+        </label>
         <div class="core-status" id="core-status-card">
           <div class="status-row">
             <span class="pill pill-unknown" id="core-status-pill">connecting</span>
             <span class="muted small" id="core-api-version">API v1</span>
+            <button class="icon-btn icon-btn-sm" id="refresh-all-btn" type="button" title="Refresh Core state" aria-label="Refresh Core state">↻</button>
           </div>
           <div class="muted small" id="core-status-meta">Checking Romy Core...</div>
         </div>
-        <button class="btn btn-secondary btn-full" id="refresh-all-btn" type="button">
-          Refresh Core State
-        </button>
       </div>
     </aside>
 
     <main class="main">
       <div id="toast-bar" class="toast-bar hidden" role="status" aria-live="polite"></div>
 
-      <!-- STUDIO VIEW -->
-      <section class="view active" id="view-studio">
-        <header class="view-header">
-          <div>
-            <h1>Studio</h1>
-            <p class="muted">Select a pipeline and let Romy choose the best available local model—or pick one directly. Configure backends and runtimes in <strong>Romy-Manager</strong>.</p>
+      <!-- STUDIO / CHAT VIEW -->
+      <section class="view active view-chat" id="view-studio">
+        <header class="studio-topbar">
+          <div class="studio-topbar-left">
+            <button class="icon-btn hidden" id="sidebar-expand-btn" type="button" title="Show conversations" aria-label="Show conversations">☰</button>
+            <h1 class="studio-chat-title" id="studio-chat-title">Romy</h1>
+            <button type="button" class="mode-badge" id="studio-auto-badge" title="Click to adjust manual pipeline/model overrides">
+              <span class="mode-badge-dot"></span>
+              <span id="studio-auto-badge-text">Auto · Coach</span>
+            </button>
           </div>
           <div class="header-actions">
-            <button type="button" class="btn btn-secondary" id="studio-new-session-btn">+ New Session</button>
-            <button type="button" class="btn btn-secondary" id="studio-clear-btn">Clear View</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="studio-clear-btn">Clear</button>
           </div>
         </header>
 
-        <div class="pipeline-strip" id="studio-pipeline-strip"></div>
-
-        <div class="studio-layout">
+        <div class="studio-override-drawer hidden" id="studio-config-panel">
+          <div class="pipeline-strip" id="studio-pipeline-strip"></div>
           <div class="studio-config card">
-            <div class="field">
-              <label for="studio-pipeline-select">Active Pipeline</label>
-              <select id="studio-pipeline-select"></select>
-              <div class="muted small" id="studio-pipeline-desc"></div>
-            </div>
-            <div class="field">
-              <label for="studio-target">Connector &amp; Model Target</label>
-              <select id="studio-target"></select>
-              <div class="muted small" id="studio-target-hint">Auto selects the highest-ranked suitable connector and model.</div>
+            <div class="override-grid">
+              <div class="field">
+                <label for="studio-pipeline-select">Mode / Pipeline</label>
+                <select id="studio-pipeline-select"></select>
+                <div class="muted small" id="studio-pipeline-desc"></div>
+              </div>
+              <div class="field">
+                <label for="studio-target">Connector &amp; Model Target</label>
+                <select id="studio-target"></select>
+                <div class="muted small" id="studio-target-hint">Auto lets Coach pick the best idle compute pipe and model.</div>
+              </div>
             </div>
             <div class="field" id="studio-system-field">
               <label for="studio-system">System Prompt <span class="muted">(optional override)</span></label>
-              <textarea id="studio-system" rows="2" placeholder="Leave blank to use pipeline default."></textarea>
+              <textarea id="studio-system" rows="2" placeholder="Leave blank to use default."></textarea>
             </div>
             <div class="param-grid" id="studio-text-params">
               <div class="field">
@@ -132,33 +152,26 @@
             </div>
             <div class="connector-quick-meta" id="studio-pipeline-meta"></div>
             <div id="studio-unsuitable-wrap" class="unsuitable-box hidden"></div>
-            <div class="sessions-panel">
-              <div class="sessions-head">
-                <span class="sessions-title">Saved Sessions</span>
-                <span class="muted small" id="studio-sessions-count">0</span>
-              </div>
-              <div class="sessions-list" id="studio-sessions-list"></div>
-            </div>
           </div>
+        </div>
 
-          <div class="studio-workspace card">
-            <div class="messages" id="studio-messages">
-              <div class="empty-state">
-                <strong>Ready to run a local pipeline.</strong>
-                <p>Select a pipeline above and send a prompt below. Configure Romy-managed connectors and install models in <strong>Romy-Manager</strong>.</p>
+        <div class="studio-workspace-clean">
+          <div class="messages" id="studio-messages">
+            <div class="empty-state">
+              <strong>How can Romy help?</strong>
+              <p>Chat, write or debug code, proofread text, or describe an image to generate — Romy's Coach automatically picks the best tool and compute pipe for each request.</p>
+            </div>
+          </div>
+          <form class="composer" id="studio-form">
+            <textarea id="studio-input" rows="2" placeholder="Message Romy — ask anything, write code, or describe an image to create… (Enter to send, Shift+Enter for new line)" required></textarea>
+            <div class="composer-bar">
+              <span class="muted small" id="studio-run-meta">Coach automatically selects the right pipe &amp; tool</span>
+              <div class="composer-actions">
+                <button type="button" class="btn btn-danger hidden" id="studio-stop-btn">Stop</button>
+                <button type="submit" class="btn btn-primary" id="studio-send-btn">Send</button>
               </div>
             </div>
-            <form class="composer" id="studio-form">
-              <textarea id="studio-input" rows="3" placeholder="Enter your prompt or message... (Ctrl+Enter to run)" required></textarea>
-              <div class="composer-bar">
-                <span class="muted small" id="studio-run-meta">Routed via Core pipeline executor</span>
-                <div class="composer-actions">
-                  <button type="button" class="btn btn-danger hidden" id="studio-stop-btn">Stop</button>
-                  <button type="submit" class="btn btn-primary" id="studio-send-btn">Run Pipeline</button>
-                </div>
-              </div>
-            </form>
-          </div>
+          </form>
         </div>
       </section>
 
