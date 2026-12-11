@@ -231,7 +231,7 @@ func CheckPathWritable(targetPath string) string {
 			}
 			if syscall.Access(probe, 2) != nil {
 				return fmt.Sprintf(
-					"Romy Core cannot write to %q (permission denied). Ensure the romycore service user owns or has group write access, and if running under systemd (romy.service) check ReadWritePaths= and ProtectHome=.",
+					"Romy Core cannot write to %q (permission denied). Ensure the romycore service user owns or has group write access to this directory, or run the Romy Environment Installer to configure ownership.",
 					probe,
 				)
 			}
@@ -239,8 +239,8 @@ func CheckPathWritable(targetPath string) string {
 		}
 		if errors.Is(err, os.ErrPermission) {
 			return fmt.Sprintf(
-				"Romy Core cannot access %q (%v). If running under systemd (romy.service), ProtectHome=true blocks paths under /home unless a drop-in sets ProtectHome=read-only and ReadWritePaths=%s.",
-				probe, err, clean,
+				"Romy Core cannot traverse %q (%v). Ensure parent directories allow traversal and romycore owns or has group access to the chosen storage root.",
+				probe, err,
 			)
 		}
 		if !errors.Is(err, os.ErrNotExist) {

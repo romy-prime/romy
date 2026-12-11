@@ -118,7 +118,9 @@ type Config struct {
 	Assignments   map[string]Assignment `json:"assignments"`
 	Storage       StorageSettings       `json:"storage"`
 	ModelStorage  ModelStorageSettings  `json:"model_storage"`
+	MemoryTier    MemoryTierSettings    `json:"memory_tier"`
 	Runtime       RuntimeSettings       `json:"runtime"`
+	ConfigSources []string              `json:"config_sources,omitempty"`
 	Migrations    []string              `json:"migrations,omitempty"`
 }
 
@@ -177,7 +179,7 @@ func NewStore(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create config directory: %w", err)
 	}
-	s := &Store{path: path, data: Config{SchemaVersion: CurrentSchemaVersion, Backends: []Backend{}, Assignments: map[string]Assignment{}, Storage: DefaultStorageSettings(), ModelStorage: DefaultModelStorageSettings(), Runtime: DefaultRuntimeSettings()}}
+	s := &Store{path: path, data: Config{SchemaVersion: CurrentSchemaVersion, Backends: []Backend{}, Assignments: map[string]Assignment{}, Storage: DefaultStorageSettings(), ModelStorage: DefaultModelStorageSettings(), MemoryTier: DefaultMemoryTierSettings(), Runtime: DefaultRuntimeSettings()}}
 	b, err := os.ReadFile(path)
 	if err == nil {
 		if err := json.Unmarshal(b, &s.data); err != nil {
@@ -239,6 +241,31 @@ func NewStore(path string) (*Store, error) {
 
 func (s *Store) Path() string { return s.path }
 
+// ApplyConfHierarchy loads the standard Linux /etc/romycore.conf baseline and
+// lexically ordered /etc/romycore.d/*.conf snippets, overlaying them onto the
+// live config without losing existing runtime backends or assignments.
+func (s *Store) ApplyConfHierarchy(basePath, dropInDir string) (*ConfHierarchy, string, error) {
+	h, err := LoadConfHierarchy(basePath, dropInDir)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(h.FilesRead) == 0 {
+		return h, "", nil
+	}
+	var listenAddr string
+	if err := s.Update(func(c *Config) error {
+		addr, applyErr := ApplyConfHierarchy(c, h)
+		if applyErr != nil {
+			return applyErr
+		}
+		listenAddr = addr
+		return nil
+	}); err != nil {
+		return nil, "", err
+	}
+	return h, listenAddr, nil
+}
+
 func (s *Store) Snapshot() Config {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -253,6 +280,7 @@ func cloneConfig(in Config) Config {
 		out.Assignments[k] = v
 	}
 	out.Migrations = append([]string{}, in.Migrations...)
+	out.ConfigSources = append([]string{}, in.ConfigSources...)
 	out.ModelStorage.Stores = append([]ProviderModelStore{}, in.ModelStorage.Stores...)
 	out.Runtime.Providers = append([]ProviderRuntime{}, in.Runtime.Providers...)
 	for i := range out.Runtime.Providers {

@@ -1,0 +1,542 @@
+package config
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+const (
+	DefaultSystemConfFile = "/etc/romycore.conf"
+	DefaultSystemConfDir  = "/etc/romycore.d"
+	DefaultSystemRoot     = "/var/lib/romycore"
+)
+
+// MemoryTierSettings configures Romy's volatile RAM working-memory tier
+// (e.g. a size-capped tmpfs mount) used to accelerate context retrieval and
+// processing without SSD write amplification.
+type MemoryTierSettings struct {
+	Enabled    bool   `json:"enabled"`
+	Backend    string `json:"backend"`     // tmpfs (default) or zram
+	MountPoint string `json:"mount_point"` // e.g. /run/romycore/working-memory
+	MaxSizeMB  int    `json:"max_size_mb"` // hardware-aware cap, e.g. 4096
+	Volatile   bool   `json:"volatile"`    // always true for RAM acceleration layer
+}
+
+func DefaultMemoryTierSettings() MemoryTierSettings {
+	return MemoryTierSettings{
+		Enabled:    false,
+		Backend:    "tmpfs",
+		MountPoint: "/run/romycore/working-memory",
+		MaxSizeMB:  4096,
+		Volatile:   true,
+	}
+}
+
+// ConfHierarchy represents the merged Linux /etc/romycore.conf baseline plus
+// lexically ordered /etc/romycore.d/*.conf override snippets.
+type ConfHierarchy struct {
+	BasePath   string                       `json:"base_path"`
+	DropInDir  string                       `json:"drop_in_dir"`
+	FilesRead  []string                     `json:"files_read"`
+	Values     map[string]map[string]string `json:"values"`
+	Provenance map[string]string            `json:"provenance"`
+}
+
+// ConfEntry is one ordered key = value pair for deterministic .conf generation.
+type ConfEntry struct {
+	Key     string
+	Value   string
+	Comment string
+}
+
+// ConfSection is one ordered [section] block for deterministic .conf generation.
+type ConfSection struct {
+	Name    string
+	Comment string
+	Entries []ConfEntry
+}
+
+// ParseConf parses a standard Linux INI/.conf file with [section] headers and
+// key = value lines. Comments begin with # or ;.
+func ParseConf(r io.Reader, source string) (map[string]map[string]string, error) {
+	sections := map[string]map[string]string{}
+	currentSection := ""
+	scanner := bufio.NewScanner(r)
+	lineNo := 0
+	for scanner.Scan() {
+		lineNo++
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") {
+			end := strings.Index(line, "]")
+			if end <= 1 {
+				return nil, fmt.Errorf("%s:%d: malformed section header %q", source, lineNo, line)
+			}
+			trailing := strings.TrimSpace(line[end+1:])
+			if trailing != "" && !strings.HasPrefix(trailing, "#") && !strings.HasPrefix(trailing, ";") {
+				return nil, fmt.Errorf("%s:%d: unexpected trailing text after section header %q", source, lineNo, line)
+			}
+			name := strings.ToLower(strings.TrimSpace(line[1:end]))
+			if !validConfName(name) {
+				return nil, fmt.Errorf("%s:%d: invalid section name %q", source, lineNo, name)
+			}
+			currentSection = name
+			if _, ok := sections[currentSection]; !ok {
+				sections[currentSection] = map[string]string{}
+			}
+			continue
+		}
+		if currentSection == "" {
+			return nil, fmt.Errorf("%s:%d: key/value entry appears before any [section] header", source, lineNo)
+		}
+		eq := strings.IndexRune(line, '=')
+		if eq <= 0 {
+			return nil, fmt.Errorf("%s:%d: expected 'key = value', got %q", source, lineNo, line)
+		}
+		key := strings.ToLower(strings.TrimSpace(line[:eq]))
+		if !validConfName(key) {
+			return nil, fmt.Errorf("%s:%d: invalid key name %q", source, lineNo, key)
+		}
+		val, err := parseConfValue(strings.TrimSpace(line[eq+1:]))
+		if err != nil {
+			return nil, fmt.Errorf("%s:%d: %w", source, lineNo, err)
+		}
+		sections[currentSection][key] = val
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read %s: %w", source, err)
+	}
+	return sections, nil
+}
+
+func validConfName(s string) bool {
+	if s == "" || len(s) > 120 {
+		return false
+	}
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func parseConfValue(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	if raw[0] == '"' || raw[0] == '\'' {
+		quote := raw[0]
+		var out strings.Builder
+		escaped := false
+		for i := 1; i < len(raw); i++ {
+			ch := raw[i]
+			if escaped {
+				out.WriteByte(ch)
+				escaped = false
+				continue
+			}
+			if quote == '"' && ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == quote {
+				rest := strings.TrimSpace(raw[i+1:])
+				if rest != "" && !strings.HasPrefix(rest, "#") && !strings.HasPrefix(rest, ";") {
+					return "", fmt.Errorf("unexpected trailing characters after quoted value: %q", rest)
+				}
+				return out.String(), nil
+			}
+			out.WriteByte(ch)
+		}
+		return "", fmt.Errorf("unterminated quoted value %q", raw)
+	}
+	// Strip inline comment when preceded by whitespace.
+	for i := 0; i < len(raw); i++ {
+		if (raw[i] == '#' || raw[i] == ';') && i > 0 && (raw[i-1] == ' ' || raw[i-1] == '\t') {
+			return strings.TrimSpace(raw[:i]), nil
+		}
+	}
+	return strings.TrimSpace(raw), nil
+}
+
+// LoadConfHierarchy loads basePath (typically /etc/romycore.conf) followed by
+// all *.conf files in dropInDir (typically /etc/romycore.d/) in strict lexical
+// order. Later files deterministically override earlier values for the same
+// section.key while preserving provenance.
+func LoadConfHierarchy(basePath, dropInDir string) (*ConfHierarchy, error) {
+	h := &ConfHierarchy{
+		BasePath:   basePath,
+		DropInDir:  dropInDir,
+		FilesRead:  []string{},
+		Values:     map[string]map[string]string{},
+		Provenance: map[string]string{},
+	}
+
+	mergeFile := func(path string) error {
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		parsed, err := ParseConf(f, path)
+		if err != nil {
+			return err
+		}
+		h.FilesRead = append(h.FilesRead, path)
+		for sec, kvs := range parsed {
+			if _, ok := h.Values[sec]; !ok {
+				h.Values[sec] = map[string]string{}
+			}
+			for k, v := range kvs {
+				h.Values[sec][k] = v
+				h.Provenance[sec+"."+k] = path
+			}
+		}
+		return nil
+	}
+
+	if strings.TrimSpace(basePath) != "" {
+		if _, err := os.Stat(basePath); err == nil {
+			if err := mergeFile(basePath); err != nil {
+				return nil, err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("stat %s: %w", basePath, err)
+		}
+	}
+
+	if strings.TrimSpace(dropInDir) != "" {
+		entries, err := os.ReadDir(dropInDir)
+		if err == nil {
+			var names []string
+			for _, e := range entries {
+				if e.IsDir() {
+					continue
+				}
+				name := e.Name()
+				if strings.HasSuffix(name, ".conf") && !strings.HasPrefix(name, ".") {
+					names = append(names, name)
+				}
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				full := filepath.Join(dropInDir, name)
+				if err := mergeFile(full); err != nil {
+					return nil, err
+				}
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("read drop-in directory %s: %w", dropInDir, err)
+		}
+	}
+
+	if err := ValidateConfHierarchy(h); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+func (h *ConfHierarchy) Get(section, key string) (string, bool) {
+	if h == nil {
+		return "", false
+	}
+	sec, ok := h.Values[strings.ToLower(section)]
+	if !ok {
+		return "", false
+	}
+	v, ok := sec[strings.ToLower(key)]
+	return v, ok
+}
+
+// ValidateConfHierarchy checks semantic constraints across the merged .conf hierarchy.
+func ValidateConfHierarchy(h *ConfHierarchy) error {
+	if h == nil {
+		return nil
+	}
+	if mode, ok := h.Get("core", "runtime_mode"); ok && mode != "" {
+		if mode != "single-user" && mode != "system" {
+			return fmt.Errorf("core.runtime_mode (%s): must be 'single-user' or 'system', got %q", h.Provenance["core.runtime_mode"], mode)
+		}
+	}
+	if policy, ok := h.Get("storage", "staging_cleanup_policy"); ok && policy != "" {
+		switch policy {
+		case "manual", "after_success", "after_delivery":
+		default:
+			return fmt.Errorf("storage.staging_cleanup_policy (%s): invalid value %q", h.Provenance["storage.staging_cleanup_policy"], policy)
+		}
+	}
+	for _, boolKey := range [][2]string{
+		{"storage", "asset_archive_enabled"},
+		{"storage", "stage_archive_on_demand"},
+		{"memory_tier", "enabled"},
+		{"memory_tier", "volatile"},
+	} {
+		if raw, ok := h.Get(boolKey[0], boolKey[1]); ok && raw != "" {
+			if _, err := parseConfBool(raw); err != nil {
+				id := boolKey[0] + "." + boolKey[1]
+				return fmt.Errorf("%s (%s): %w", id, h.Provenance[id], err)
+			}
+		}
+	}
+	if backend, ok := h.Get("memory_tier", "backend"); ok && backend != "" {
+		switch strings.ToLower(backend) {
+		case "tmpfs", "zram":
+		default:
+			return fmt.Errorf("memory_tier.backend (%s): must be 'tmpfs' or 'zram', got %q", h.Provenance["memory_tier.backend"], backend)
+		}
+	}
+	if rawSize, ok := h.Get("memory_tier", "max_size_mb"); ok && rawSize != "" {
+		n, err := strconv.Atoi(rawSize)
+		if err != nil || n < 0 {
+			return fmt.Errorf("memory_tier.max_size_mb (%s): must be a non-negative integer in MiB, got %q", h.Provenance["memory_tier.max_size_mb"], rawSize)
+		}
+	}
+	return nil
+}
+
+func parseConfBool(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "yes", "on", "1":
+		return true, nil
+	case "false", "no", "off", "0":
+		return false, nil
+	default:
+		return false, fmt.Errorf("invalid boolean %q (expected true/false or yes/no)", raw)
+	}
+}
+
+// ApplyConfHierarchy overlays the merged /etc/romycore.conf + /etc/romycore.d/*.conf
+// settings onto cfg while preserving existing runtime backends, assignments, and
+// unmanaged model stores. Returns any configured [core] listen_addr.
+func ApplyConfHierarchy(cfg *Config, h *ConfHierarchy) (string, error) {
+	if cfg == nil || h == nil || len(h.FilesRead) == 0 {
+		return "", nil
+	}
+	if err := ValidateConfHierarchy(h); err != nil {
+		return "", err
+	}
+
+	var listenAddr string
+	if v, ok := h.Get("core", "listen_addr"); ok && strings.TrimSpace(v) != "" {
+		listenAddr = strings.TrimSpace(v)
+	}
+	if v, ok := h.Get("core", "runtime_mode"); ok && strings.TrimSpace(v) != "" {
+		cfg.Runtime.Mode = strings.TrimSpace(v)
+	}
+
+	// Storage topology & paths.
+	rootVal, hasRoot := h.Get("storage", "root")
+	fastRootVal, hasFastRoot := h.Get("storage", "fast_root")
+	archiveVal, hasArchive := h.Get("storage", "asset_archive")
+	archiveEnabledVal, hasArchiveEnabled := h.Get("storage", "asset_archive_enabled")
+
+	effectiveRoot := strings.TrimSpace(rootVal)
+	if hasFastRoot && strings.TrimSpace(fastRootVal) != "" {
+		effectiveRoot = strings.TrimSpace(fastRootVal)
+	}
+
+	if hasRoot && strings.TrimSpace(rootVal) != "" || (hasFastRoot && strings.TrimSpace(fastRootVal) != "") {
+		archivePath := ""
+		if hasArchive && strings.TrimSpace(archiveVal) != "" {
+			enabled := true
+			if hasArchiveEnabled && strings.TrimSpace(archiveEnabledVal) != "" {
+				if parsed, err := parseConfBool(archiveEnabledVal); err == nil {
+					enabled = parsed
+				}
+			}
+			if enabled {
+				archivePath = strings.TrimSpace(archiveVal)
+			}
+		}
+		if _, err := ApplyUnifiedStorageRoot(cfg, effectiveRoot, false, archivePath); err != nil {
+			return "", fmt.Errorf("apply storage root from .conf: %w", err)
+		}
+		// If both primary root and separate fast_root were specified, keep primary
+		// root recorded on Storage.Root while fast workspace/models/contexts stay
+		// on fast_root.
+		if hasRoot && strings.TrimSpace(rootVal) != "" && hasFastRoot && strings.TrimSpace(fastRootVal) != "" {
+			if absRoot, err := ExpandUserPath(rootVal); err == nil {
+				cfg.Storage.Root.Path = absRoot
+			}
+		}
+	}
+
+	// Explicit per-directory overrides from [storage].
+	setDir := func(key string, dst *DirectorySetting) error {
+		if v, ok := h.Get("storage", key); ok && strings.TrimSpace(v) != "" {
+			abs, err := ExpandUserPath(v)
+			if err != nil {
+				return fmt.Errorf("storage.%s: %w", key, err)
+			}
+			dst.Path = abs
+			dst.Enabled = true
+		}
+		return nil
+	}
+	for _, pair := range []struct {
+		key string
+		dst *DirectorySetting
+	}{
+		{"contexts", &cfg.Storage.Contexts},
+		{"comfyui", &cfg.Storage.ComfyUI},
+		{"runtimes", &cfg.Storage.Runtimes},
+		{"fast_workspace", &cfg.Storage.FastWorkspace},
+		{"render_staging", &cfg.Storage.RenderStaging},
+		{"projects", &cfg.Storage.Projects},
+		{"document_intake", &cfg.Storage.DocumentIntake},
+		{"knowledge_base", &cfg.Storage.KnowledgeBase},
+	} {
+		if err := setDir(pair.key, pair.dst); err != nil {
+			return "", err
+		}
+	}
+	if v, ok := h.Get("storage", "models_root"); ok && strings.TrimSpace(v) != "" {
+		abs, err := ExpandUserPath(v)
+		if err != nil {
+			return "", fmt.Errorf("storage.models_root: %w", err)
+		}
+		cfg.ModelStorage.Root.Path = abs
+		cfg.ModelStorage.Root.Enabled = true
+		for i := range cfg.ModelStorage.Stores {
+			if cfg.ModelStorage.Stores[i].Managed {
+				cfg.ModelStorage.Stores[i].Path = ""
+			}
+		}
+		normModels, err := NormalizeModelStorageSettings(cfg.ModelStorage)
+		if err != nil {
+			return "", err
+		}
+		cfg.ModelStorage = normModels
+	}
+	if hasArchive {
+		if strings.TrimSpace(archiveVal) == "" {
+			cfg.Storage.AssetArchive.Path = ""
+			cfg.Storage.AssetArchive.Enabled = false
+		} else {
+			abs, err := ExpandUserPath(archiveVal)
+			if err != nil {
+				return "", fmt.Errorf("storage.asset_archive: %w", err)
+			}
+			cfg.Storage.AssetArchive.Path = abs
+			if hasArchiveEnabled && strings.TrimSpace(archiveEnabledVal) != "" {
+				b, _ := parseConfBool(archiveEnabledVal)
+				cfg.Storage.AssetArchive.Enabled = b
+			} else {
+				cfg.Storage.AssetArchive.Enabled = true
+			}
+		}
+	} else if hasArchiveEnabled && strings.TrimSpace(archiveEnabledVal) != "" {
+		b, _ := parseConfBool(archiveEnabledVal)
+		cfg.Storage.AssetArchive.Enabled = b
+	}
+	if v, ok := h.Get("storage", "stage_archive_on_demand"); ok && strings.TrimSpace(v) != "" {
+		b, _ := parseConfBool(v)
+		cfg.Storage.StageArchiveOnDemand = b
+	}
+	if v, ok := h.Get("storage", "staging_cleanup_policy"); ok && strings.TrimSpace(v) != "" {
+		cfg.Storage.StagingCleanupPolicy = strings.TrimSpace(v)
+	}
+
+	normStorage, err := NormalizeStorageSettings(cfg.Storage)
+	if err != nil {
+		return "", err
+	}
+	cfg.Storage = normStorage
+
+	// Volatile RAM working-memory tier settings.
+	if cfg.MemoryTier.Backend == "" {
+		cfg.MemoryTier = DefaultMemoryTierSettings()
+	}
+	if v, ok := h.Get("memory_tier", "enabled"); ok && strings.TrimSpace(v) != "" {
+		b, _ := parseConfBool(v)
+		cfg.MemoryTier.Enabled = b
+	}
+	if v, ok := h.Get("memory_tier", "backend"); ok && strings.TrimSpace(v) != "" {
+		cfg.MemoryTier.Backend = strings.ToLower(strings.TrimSpace(v))
+	}
+	if v, ok := h.Get("memory_tier", "mount_point"); ok && strings.TrimSpace(v) != "" {
+		abs, err := ExpandUserPath(v)
+		if err != nil {
+			return "", fmt.Errorf("memory_tier.mount_point: %w", err)
+		}
+		cfg.MemoryTier.MountPoint = abs
+	}
+	if v, ok := h.Get("memory_tier", "max_size_mb"); ok && strings.TrimSpace(v) != "" {
+		n, _ := strconv.Atoi(strings.TrimSpace(v))
+		cfg.MemoryTier.MaxSizeMB = n
+	}
+	if v, ok := h.Get("memory_tier", "volatile"); ok && strings.TrimSpace(v) != "" {
+		b, _ := parseConfBool(v)
+		cfg.MemoryTier.Volatile = b
+	}
+
+	cfg.ConfigSources = append([]string{}, h.FilesRead...)
+	return listenAddr, nil
+}
+
+// RenderConfFile formats sections in clean, standard Linux /etc .conf style.
+func RenderConfFile(headerComment string, sections []ConfSection) string {
+	var b strings.Builder
+	if strings.TrimSpace(headerComment) != "" {
+		for _, line := range strings.Split(strings.TrimSpace(headerComment), "\n") {
+			if strings.TrimSpace(line) == "" {
+				b.WriteString("#\n")
+			} else {
+				b.WriteString("# ")
+				b.WriteString(line)
+				b.WriteByte('\n')
+			}
+		}
+		b.WriteByte('\n')
+	}
+	for i, sec := range sections {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		if strings.TrimSpace(sec.Comment) != "" {
+			for _, line := range strings.Split(strings.TrimSpace(sec.Comment), "\n") {
+				b.WriteString("# ")
+				b.WriteString(line)
+				b.WriteByte('\n')
+			}
+		}
+		b.WriteByte('[')
+		b.WriteString(sec.Name)
+		b.WriteString("]\n")
+		for _, entry := range sec.Entries {
+			if strings.TrimSpace(entry.Comment) != "" {
+				b.WriteString("# ")
+				b.WriteString(entry.Comment)
+				b.WriteByte('\n')
+			}
+			b.WriteString(entry.Key)
+			b.WriteString(" = ")
+			b.WriteString(formatConfValue(entry.Value))
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+func formatConfValue(v string) string {
+	if v == "" {
+		return ""
+	}
+	if strings.ContainsAny(v, "#;\"") || strings.HasPrefix(v, " ") || strings.HasSuffix(v, " ") {
+		escaped := strings.ReplaceAll(v, `\`, `\\`)
+		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+		return `"` + escaped + `"`
+	}
+	return v
+}

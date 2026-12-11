@@ -35,6 +35,7 @@ private:
     void applyTheme();
     void buildUi();
     void openRomyFace();
+    void openEnvironmentInstaller();
     void navigateTo(int sectionIndex);
     QWidget *buildAdvancedPage();
     QWidget *buildOverviewPage();
@@ -94,6 +95,7 @@ private:
     void setStorageFields(const QJsonObject &storage);
 
     CoreApiClient apiClient_;
+    bool installerPromptedOnStartup_ = false;
 
     QLineEdit *apiBaseUrlEdit_ = nullptr;
     QPushButton *checkConnectionButton_ = nullptr;

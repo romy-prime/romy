@@ -12,6 +12,8 @@ SupplementaryGroups=render video
 # The service account has no login home. Give Core and its managed child
 # runtimes a writable HOME inside Romy's state directory instead.
 Environment=HOME=/var/lib/romycore
+Environment=ROMY_CONF_FILE=/etc/romycore.conf
+Environment=ROMY_CONF_DIR=/etc/romycore.d
 Environment=ROMY_CONFIG_DIR=/etc/romycore
 Environment=ROMY_STATE_DIR=/var/lib/romycore
 Environment=ROMY_DATA_DIR=/var/lib/romycore
@@ -21,6 +23,8 @@ StateDirectory=romycore
 StateDirectoryMode=0750
 CacheDirectory=romycore
 CacheDirectoryMode=0750
+RuntimeDirectory=romycore
+RuntimeDirectoryMode=0750
 UMask=0007
 
 ExecStart=/usr/bin/romy-core
@@ -30,20 +34,19 @@ TimeoutStartSec=90s
 TimeoutStopSec=30s
 KillMode=mixed
 
+# Portable hardening: OS trees (/usr, /boot, /efi, /etc) stay read-only while
+# standard Unix DAC permissions (romycore:romycore) govern any user-selected
+# storage root or mount without per-machine systemd drop-ins.
 NoNewPrivileges=true
 PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
+ProtectSystem=full
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 LockPersonality=true
 RestrictSUIDSGID=true
 
-# Explicit writable application configuration and optional legacy roots.
-# Add a drop-in under /etc/systemd/system/romy.service.d/ for custom storage
-# mounts (e.g. ProtectHome=read-only and ReadWritePaths=/home/ai_ssd).
-ReadWritePaths=/etc/romycore -/srv/models -/srv/kb -/srv/aistor
+ReadWritePaths=/etc/romycore
 
 StandardOutput=journal
 StandardError=journal

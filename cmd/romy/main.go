@@ -33,7 +33,28 @@ func main() {
 		logger.Error("initialize Romy core", "error", err)
 		os.Exit(1)
 	}
+
+	confFile := strings.TrimSpace(os.Getenv("ROMY_CONF_FILE"))
+	if confFile == "" {
+		confFile = config.DefaultSystemConfFile
+	}
+	confDir := strings.TrimSpace(os.Getenv("ROMY_CONF_DIR"))
+	if confDir == "" {
+		confDir = config.DefaultSystemConfDir
+	}
+	confHierarchy, confListenAddr, err := service.Config.ApplyConfHierarchy(confFile, confDir)
+	if err != nil {
+		logger.Error("load Romy .conf hierarchy", "base", confFile, "drop_in_dir", confDir, "error", err)
+		os.Exit(1)
+	}
+	if len(confHierarchy.FilesRead) > 0 {
+		logger.Info("loaded Romy configuration hierarchy", "files", confHierarchy.FilesRead)
+	}
+
 	addr := strings.TrimSpace(os.Getenv("ROMY_LISTEN_ADDR"))
+	if addr == "" {
+		addr = confListenAddr
+	}
 	if addr == "" {
 		addr = "127.0.0.1:8092"
 	} // temporary side-by-side port while the legacy UI is retained

@@ -3,6 +3,7 @@
 #include "catalog_page.h"
 #include "home_page.h"
 #include "imports_page.h"
+#include "installer_wizard.h"
 #include "pipelines_page.h"
 #include "runtime_page.h"
 
@@ -251,6 +252,10 @@ void MainWindow::buildUi()
     connect(openFaceBtn, &QPushButton::clicked, this, &MainWindow::openRomyFace);
     sideLayout->addWidget(openFaceBtn);
 
+    auto *installerBtn = new QPushButton(tr("Environment Installer…"), sidebar);
+    connect(installerBtn, &QPushButton::clicked, this, &MainWindow::openEnvironmentInstaller);
+    sideLayout->addWidget(installerBtn);
+
     auto *connCard = new QGroupBox(tr("Romy Core"), sidebar);
     auto *connCardLayout = new QVBoxLayout(connCard);
     connCardLayout->setSpacing(4);
@@ -279,9 +284,13 @@ void MainWindow::buildUi()
     apiBaseUrlEdit_->setClearButtonEnabled(true);
     apiBaseUrlEdit_->setPlaceholderText(QStringLiteral("http://127.0.0.1:8092/api/v1"));
     checkConnectionButton_ = new QPushButton(tr("Reconnect"), connectionDrawer_);
+    auto *drawerInstallBtn = new QPushButton(tr("Run Environment Installer…"), connectionDrawer_);
+    drawerInstallBtn->setObjectName(QStringLiteral("primaryBtn"));
+    connect(drawerInstallBtn, &QPushButton::clicked, this, &MainWindow::openEnvironmentInstaller);
     connectionLayout->addWidget(new QLabel(tr("Core API URL"), connectionDrawer_));
     connectionLayout->addWidget(apiBaseUrlEdit_, 1);
     connectionLayout->addWidget(checkConnectionButton_);
+    connectionLayout->addWidget(drawerInstallBtn);
     connectionDrawer_->setVisible(false);
     connect(toggleConnBtn, &QPushButton::clicked, this, [this]() {
         if (connectionDrawer_) {
@@ -347,6 +356,15 @@ void MainWindow::openRomyFace()
         url.setFragment(QString());
     }
     QDesktopServices::openUrl(url);
+}
+
+void MainWindow::openEnvironmentInstaller()
+{
+    InstallerWizardDialog dlg(this);
+    connect(&dlg, &InstallerWizardDialog::installationCompleted, this, [this]() {
+        checkCoreConnection();
+    });
+    dlg.exec();
 }
 
 void MainWindow::navigateTo(int sectionIndex)
@@ -2294,6 +2312,13 @@ void MainWindow::showConnectionFailure(const QString &message)
     runtimeSummaryLabel_->setText(tr("Not available"));
     jobsSummaryLabel_->setText(tr("Not available"));
     statusBar()->showMessage(message);
+
+    // Behave like a proper first-run application installer when Romy Core is
+    // not yet installed/running and romy-provision is available locally.
+    if (!installerPromptedOnStartup_ && !InstallerWizardDialog::findProvisionBinary().isEmpty()) {
+        installerPromptedOnStartup_ = true;
+        QTimer::singleShot(150, this, &MainWindow::openEnvironmentInstaller);
+    }
 }
 
 void MainWindow::setStorageFields(const QJsonObject &storage)
