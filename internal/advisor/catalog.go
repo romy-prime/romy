@@ -561,7 +561,10 @@ func isModelInstalled(ref string, installed map[string]bool) bool {
 		return true
 	}
 	for k := range installed {
-		if strings.Contains(k, base) {
+		if strings.HasSuffix(k, ".part") || strings.HasSuffix(k, ".tmp") {
+			continue
+		}
+		if strings.TrimSuffix(k, ":latest") == base {
 			return true
 		}
 	}

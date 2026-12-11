@@ -430,6 +430,15 @@ func (s *Service) startDirectModelDownloadJob(item advisor.CatalogItem) (jobs.Jo
 	if info, err := os.Stat(destPath); err == nil && info.Size() > 0 {
 		return jobs.Job{}, fmt.Errorf("%s is already downloaded at %s", item.Name, destPath)
 	}
+	if s.Jobs != nil {
+		for _, existing := range s.Jobs.List("", 30) {
+			if existing.Type == "catalog.install" &&
+				(existing.Status == "queued" || existing.Status == "running") &&
+				strings.EqualFold(strings.TrimSpace(existing.Model), strings.TrimSpace(item.InstallRef)) {
+				return existing, nil
+			}
+		}
+	}
 
 	job, err := s.Jobs.Create(jobs.Job{
 		Type:    "catalog.install",

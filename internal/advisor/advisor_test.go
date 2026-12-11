@@ -160,4 +160,11 @@ func TestSynthesizeAndEvaluateDynamicOllamaModel(t *testing.T) {
 	if coder.Category != "code" || coder.WeightBytes < 18*1024*1024*1024 {
 		t.Fatalf("expected 33b coder model category=code and estimated weight >=18 GiB, got %+v", coder)
 	}
+
+	// Incomplete .part checkpoint downloads must never be treated as installed.
+	if isModelInstalled("v1-5-pruned-emaonly-fp16.safetensors", map[string]bool{
+		"v1-5-pruned-emaonly-fp16.safetensors.part": true,
+	}) {
+		t.Fatal("incomplete .part checkpoint must not be marked as installed")
+	}
 }

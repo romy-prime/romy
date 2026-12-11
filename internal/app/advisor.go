@@ -487,9 +487,17 @@ func (s *Service) collectLivePipesWithMeta(ctx context.Context) ([]advisor.LiveP
 	if layout.ComfyUIModels != "" {
 		if entries, err := os.ReadDir(filepath.Join(layout.ComfyUIModels, "checkpoints")); err == nil {
 			for _, e := range entries {
-				if !e.IsDir() {
-					installedSet[strings.ToLower(e.Name())] = true
+				if e.IsDir() {
+					continue
 				}
+				name := strings.ToLower(e.Name())
+				if strings.HasSuffix(name, ".part") || strings.HasSuffix(name, ".tmp") {
+					continue
+				}
+				if info, infoErr := e.Info(); infoErr == nil && info.Size() == 0 {
+					continue
+				}
+				installedSet[name] = true
 			}
 		}
 	}
