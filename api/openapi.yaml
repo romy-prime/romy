@@ -696,6 +696,80 @@ paths:
                   session: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /advisor/setup:
+    get:
+      operationId: advisorSetup
+      summary: Detect host compute pipes (including CPU-only) and recommend appropriately sized Coach starter models
+      responses:
+        '200':
+          description: Hardware-adaptive onboarding plan and Coach recommendations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, setup]
+                properties:
+                  ok: { type: boolean, const: true }
+                  setup: { type: object, additionalProperties: true }
+  /advisor/catalog:
+    get:
+      operationId: advisorCatalog
+      summary: List curated Sources Catalog (models, runtimes, tools) graded by live hardware compatibility (incompatible items visible with selectable=false)
+      parameters:
+        - name: category
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Hardware-gated Sources Catalog
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, catalog]
+                properties:
+                  ok: { type: boolean, const: true }
+                  catalog: { type: object, additionalProperties: true }
+  /advisor/matrix:
+    get:
+      operationId: advisorMatrix
+      summary: Map installed models across Romy-managed pipes to all Romy pipelines alongside live pipe workloads
+      responses:
+        '200':
+          description: Installed-model x pipeline possibility matrix and live pipe workloads
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, matrix]
+                properties:
+                  ok: { type: boolean, const: true }
+                  matrix: { type: object, additionalProperties: true }
+  /advisor/recommend:
+    post:
+      operationId: advisorRecommend
+      summary: Ask Coach for the best currently available managed compute pipe and model for a task given live workloads
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [task]
+              properties:
+                task: { type: string }
+      responses:
+        '200':
+          description: Live workload-aware Coach recommendation and alternatives
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, advice]
+                properties:
+                  ok: { type: boolean, const: true }
+                  advice: { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/Error' }
   /pipelines:
     get:
       operationId: listPipelines

@@ -1,25 +1,32 @@
 #include "main_window.h"
 #include "assignments_page.h"
+#include "catalog_page.h"
+#include "home_page.h"
 #include "imports_page.h"
+#include "pipelines_page.h"
 #include "runtime_page.h"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFont>
 #include <QFormLayout>
+#include <QFrame>
 #include <QGroupBox>
 #include <QGridLayout>
 #include <QHeaderView>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -28,6 +35,7 @@
 #include <QScrollArea>
 #include <QSizePolicy>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QSettings>
 #include <QStatusBar>
 #include <QTabWidget>
@@ -75,9 +83,10 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
     setWindowTitle(tr("Romy Manager"));
-    setMinimumSize(900, 640);
-    resize(1120, 780);
+    setMinimumSize(1020, 680);
+    resize(1260, 820);
 
+    applyTheme();
     buildUi();
     loadSettings();
 
@@ -87,6 +96,28 @@ MainWindow::MainWindow(QWidget *parent)
             this, &MainWindow::handleApiResponse);
     connect(&apiClient_, &CoreApiClient::requestFailed,
             this, &MainWindow::handleApiFailure);
+
+    connect(navList_, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (row < 0) {
+            return;
+        }
+        navigateTo(row);
+    });
+
+    connect(homePage_, &HomePage::openCatalogRequested, this, [this]() {
+        if (navList_) navList_->setCurrentRow(2);
+    });
+    connect(homePage_, &HomePage::openPipelinesRequested, this, [this]() {
+        if (navList_) navList_->setCurrentRow(1);
+    });
+    connect(homePage_, &HomePage::openAdvancedRuntimeRequested, this, [this]() {
+        if (navList_) navList_->setCurrentRow(5);
+        if (pages_) pages_->setCurrentIndex(4);
+    });
+    connect(pipelinesPage_, &PipelinesPage::openCatalogRequested, this, [this]() {
+        if (navList_) navList_->setCurrentRow(2);
+    });
+
     connect(pages_, &QTabWidget::currentChanged, this, [this](int index) {
         if (!connectionStateLabel_
             || connectionStateLabel_->text() != tr("Connected")) {
@@ -110,27 +141,15 @@ MainWindow::MainWindow(QWidget *parent)
             if (modelJobsTimer_) {
                 modelJobsTimer_->stop();
             }
-            refreshStorage();
-        } else if (index == 4) {
-            if (modelJobsTimer_) {
-                modelJobsTimer_->stop();
-            }
             if (assignmentsPage_) {
                 assignmentsPage_->refresh();
             }
-        } else if (index == 5) {
+        } else if (index == 4) {
             if (modelJobsTimer_) {
                 modelJobsTimer_->stop();
             }
             if (runtimePage_) {
                 runtimePage_->refresh();
-            }
-        } else if (index == 6) {
-            if (modelJobsTimer_) {
-                modelJobsTimer_->stop();
-            }
-            if (importsPage_) {
-                importsPage_->refresh();
             }
         } else if (modelJobsTimer_) {
             modelJobsTimer_->stop();
@@ -142,88 +161,235 @@ MainWindow::MainWindow(QWidget *parent)
     connect(modelJobsTimer_, &QTimer::timeout,
             this, &MainWindow::refreshModelJobs);
 
+    navList_->setCurrentRow(0);
     statusBar()->showMessage(tr("Ready"));
     QTimer::singleShot(0, this, &MainWindow::checkCoreConnection);
+}
+
+void MainWindow::applyTheme()
+{
+    setStyleSheet(QStringLiteral(
+        "QMainWindow, QWidget { background-color: #0b1120; color: #e2e8f0; font-size: 13px; }"
+        "QFrame#sidebar { background-color: #0f172a; border-right: 1px solid #1e293b; }"
+        "QLabel#brandTitle { font-size: 17px; font-weight: 700; color: #f8fafc; }"
+        "QLabel#brandSub { font-size: 11px; color: #94a3b8; }"
+        "QLabel#heroTitle { font-size: 16px; font-weight: 700; color: #38bdf8; }"
+        "QListWidget#navList { background: transparent; border: none; outline: none; padding: 4px; }"
+        "QListWidget#navList::item { padding: 10px 12px; margin: 2px 0; border-radius: 8px; color: #cbd5e1; font-weight: 600; }"
+        "QListWidget#navList::item:hover { background-color: #1e293b; color: #f8fafc; }"
+        "QListWidget#navList::item:selected { background-color: rgba(56, 189, 248, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); }"
+        "QGroupBox { background-color: #111827; border: 1px solid #1e293b; border-radius: 10px; margin-top: 12px; padding: 14px 12px 12px 12px; font-weight: 600; color: #f1f5f9; }"
+        "QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 12px; padding: 0 6px; color: #94a3b8; }"
+        "QPushButton { background-color: #1e293b; color: #f1f5f9; border: 1px solid #334155; border-radius: 7px; padding: 7px 14px; font-weight: 600; }"
+        "QPushButton:hover:enabled { border-color: #38bdf8; background-color: #243247; }"
+        "QPushButton:disabled { color: #64748b; background-color: #0f172a; border-color: #1e293b; }"
+        "QPushButton#primaryBtn { background-color: #0284c7; border-color: #38bdf8; color: #f8fafc; }"
+        "QPushButton#primaryBtn:hover:enabled { background-color: #0ea5e9; }"
+        "QLineEdit, QComboBox, QPlainTextEdit, QSpinBox { background-color: #0f172a; color: #f1f5f9; border: 1px solid #334155; border-radius: 6px; padding: 6px 8px; }"
+        "QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus { border-color: #38bdf8; }"
+        "QTableWidget { background-color: #0f172a; alternate-background-color: #131c31; gridline-color: #1e293b; border: 1px solid #1e293b; border-radius: 6px; selection-background-color: rgba(56, 189, 248, 0.22); selection-color: #f8fafc; }"
+        "QHeaderView::section { background-color: #1e293b; color: #94a3b8; padding: 6px 8px; border: none; border-right: 1px solid #0f172a; font-weight: 600; }"
+        "QTabWidget::pane { border: 1px solid #1e293b; border-radius: 8px; background-color: #0b1120; }"
+        "QTabBar::tab { background-color: #0f172a; color: #94a3b8; padding: 8px 14px; margin-right: 4px; border-top-left-radius: 6px; border-top-right-radius: 6px; font-weight: 600; }"
+        "QTabBar::tab:selected { background-color: #1e293b; color: #38bdf8; }"
+        "QStatusBar { background-color: #0f172a; color: #94a3b8; border-top: 1px solid #1e293b; }"
+    ));
 }
 
 void MainWindow::buildUi()
 {
     auto *centralWidget = new QWidget(this);
-    auto *layout = new QVBoxLayout(centralWidget);
+    auto *rootLayout = new QHBoxLayout(centralWidget);
+    rootLayout->setContentsMargins(0, 0, 0, 0);
+    rootLayout->setSpacing(0);
 
-    auto *heading = new QLabel(tr("Romy Manager"), centralWidget);
-    QFont headingFont = heading->font();
-    headingFont.setPointSize(headingFont.pointSize() + 5);
-    headingFont.setWeight(QFont::DemiBold);
-    heading->setFont(headingFont);
+    // Left Sidebar
+    auto *sidebar = new QFrame(centralWidget);
+    sidebar->setObjectName(QStringLiteral("sidebar"));
+    sidebar->setFixedWidth(235);
+    auto *sideLayout = new QVBoxLayout(sidebar);
+    sideLayout->setContentsMargins(12, 16, 12, 12);
+    sideLayout->setSpacing(10);
 
-    auto *description = new QLabel(
-        tr("Configure, operate and maintain the services behind Romy."),
-        centralWidget);
-    description->setWordWrap(true);
+    auto *brandRow = new QHBoxLayout;
+    auto *iconLabel = new QLabel(sidebar);
+    iconLabel->setPixmap(QIcon(QStringLiteral(":/icons/romy-manager.svg")).pixmap(36, 36));
+    auto *brandText = new QVBoxLayout;
+    brandText->setSpacing(1);
+    auto *brandTitle = new QLabel(tr("Romy Manager"), sidebar);
+    brandTitle->setObjectName(QStringLiteral("brandTitle"));
+    auto *brandSub = new QLabel(tr("Local AI Ecosystem"), sidebar);
+    brandSub->setObjectName(QStringLiteral("brandSub"));
+    brandText->addWidget(brandTitle);
+    brandText->addWidget(brandSub);
+    brandRow->addWidget(iconLabel);
+    brandRow->addLayout(brandText, 1);
+    sideLayout->addLayout(brandRow);
 
-    auto *connectionGroup = new QGroupBox(tr("Romy Core connection"), centralWidget);
-    auto *connectionLayout = new QHBoxLayout(connectionGroup);
+    navList_ = new QListWidget(sidebar);
+    navList_->setObjectName(QStringLiteral("navList"));
+    navList_->addItem(tr("Home & Coach"));
+    navList_->addItem(tr("Pipelines & Possibilities"));
+    navList_->addItem(tr("Sources & Catalog"));
+    navList_->addItem(tr("Imports & Ownership"));
+    navList_->addItem(tr("Storage"));
+    navList_->addItem(tr("Advanced"));
+    sideLayout->addWidget(navList_, 1);
 
-    apiBaseUrlEdit_ = new QLineEdit(connectionGroup);
+    auto *openFaceBtn = new QPushButton(tr("Open Romy-Face ↗"), sidebar);
+    openFaceBtn->setObjectName(QStringLiteral("primaryBtn"));
+    connect(openFaceBtn, &QPushButton::clicked, this, &MainWindow::openRomyFace);
+    sideLayout->addWidget(openFaceBtn);
+
+    auto *connCard = new QGroupBox(tr("Romy Core"), sidebar);
+    auto *connCardLayout = new QVBoxLayout(connCard);
+    connCardLayout->setSpacing(4);
+    connectionStateLabel_ = new QLabel(tr("Checking…"), connCard);
+    serviceLabel_ = new QLabel(tr("—"), connCard);
+    apiVersionLabel_ = new QLabel(tr("—"), connCard);
+    checkedAtLabel_ = new QLabel(tr("—"), connCard);
+    checkedAtLabel_->setWordWrap(true);
+    auto *toggleConnBtn = new QPushButton(tr("Connection Settings…"), connCard);
+    connCardLayout->addWidget(connectionStateLabel_);
+    connCardLayout->addWidget(serviceLabel_);
+    connCardLayout->addWidget(apiVersionLabel_);
+    connCardLayout->addWidget(checkedAtLabel_);
+    connCardLayout->addWidget(toggleConnBtn);
+    sideLayout->addWidget(connCard);
+
+    // Main Content Area
+    auto *contentWrap = new QWidget(centralWidget);
+    auto *contentLayout = new QVBoxLayout(contentWrap);
+    contentLayout->setContentsMargins(16, 14, 16, 12);
+    contentLayout->setSpacing(10);
+
+    connectionDrawer_ = new QGroupBox(tr("Romy Core Connection"), contentWrap);
+    auto *connectionLayout = new QHBoxLayout(connectionDrawer_);
+    apiBaseUrlEdit_ = new QLineEdit(connectionDrawer_);
     apiBaseUrlEdit_->setClearButtonEnabled(true);
-    apiBaseUrlEdit_->setPlaceholderText(
-        QStringLiteral("http://127.0.0.1:8092/api/v1"));
-    connectionLayout->addWidget(new QLabel(tr("API base URL"), connectionGroup));
+    apiBaseUrlEdit_->setPlaceholderText(QStringLiteral("http://127.0.0.1:8092/api/v1"));
+    checkConnectionButton_ = new QPushButton(tr("Reconnect"), connectionDrawer_);
+    connectionLayout->addWidget(new QLabel(tr("Core API URL"), connectionDrawer_));
     connectionLayout->addWidget(apiBaseUrlEdit_, 1);
-
-    checkConnectionButton_ = new QPushButton(tr("Check connection"), connectionGroup);
-    checkConnectionButton_->setDefault(true);
     connectionLayout->addWidget(checkConnectionButton_);
+    connectionDrawer_->setVisible(false);
+    connect(toggleConnBtn, &QPushButton::clicked, this, [this]() {
+        if (connectionDrawer_) {
+            connectionDrawer_->setVisible(!connectionDrawer_->isVisible());
+        }
+    });
+    contentLayout->addWidget(connectionDrawer_);
 
-    auto *healthGroup = new QGroupBox(tr("Core status"), centralWidget);
-    auto *healthLayout = new QHBoxLayout(healthGroup);
+    mainStack_ = new QStackedWidget(contentWrap);
+    homePage_ = new HomePage(&apiClient_, mainStack_);
+    pipelinesPage_ = new PipelinesPage(&apiClient_, mainStack_);
+    catalogPage_ = new CatalogPage(&apiClient_, mainStack_);
+    importsPage_ = new ImportsPage(&apiClient_, mainStack_);
 
-    connectionStateLabel_ = new QLabel(tr("Not checked"), healthGroup);
-    serviceLabel_ = new QLabel(tr("—"), healthGroup);
-    apiVersionLabel_ = new QLabel(tr("—"), healthGroup);
-    checkedAtLabel_ = new QLabel(tr("—"), healthGroup);
+    mainStack_->addWidget(homePage_);           // 0: Home & Coach
+    mainStack_->addWidget(pipelinesPage_);      // 1: Pipelines & Possibilities
+    mainStack_->addWidget(catalogPage_);        // 2: Sources & Catalog
+    mainStack_->addWidget(importsPage_);        // 3: Imports & Ownership
+    mainStack_->addWidget(buildStoragePage());  // 4: Storage
+    mainStack_->addWidget(buildAdvancedPage()); // 5: Advanced (Overview, Backends, Models, Assignments, Runtime)
 
-    healthLayout->addWidget(new QLabel(tr("Connection"), healthGroup));
-    healthLayout->addWidget(connectionStateLabel_);
-    healthLayout->addSpacing(12);
-    healthLayout->addWidget(new QLabel(tr("Service"), healthGroup));
-    healthLayout->addWidget(serviceLabel_);
-    healthLayout->addSpacing(12);
-    healthLayout->addWidget(new QLabel(tr("API version"), healthGroup));
-    healthLayout->addWidget(apiVersionLabel_);
-    healthLayout->addSpacing(12);
-    healthLayout->addWidget(new QLabel(tr("Last checked"), healthGroup));
-    healthLayout->addWidget(checkedAtLabel_);
-    healthLayout->addStretch(1);
+    contentLayout->addWidget(mainStack_, 1);
 
-    pages_ = new QTabWidget(centralWidget);
-    pages_->addTab(buildOverviewPage(), tr("Overview"));
-    pages_->addTab(buildBackendsPage(), tr("Backends"));
-    pages_->addTab(buildModelsPage(), tr("Models"));
-    pages_->addTab(buildStoragePage(), tr("Storage"));
+    rootLayout->addWidget(sidebar);
+    rootLayout->addWidget(contentWrap, 1);
+
+    setCentralWidget(centralWidget);
+}
+
+QWidget *MainWindow::buildAdvancedPage()
+{
+    auto *page = new QWidget(mainStack_);
+    auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(0, 0, 0, 0);
+
+    auto *note = new QLabel(
+        tr("Advanced administration: direct backend registration, passive local observation, "
+           "raw model inventory/jobs, capability assignments, and runtime process supervision."),
+        page);
+    note->setWordWrap(true);
+    layout->addWidget(note);
+
+    pages_ = new QTabWidget(page);
+    pages_->addTab(buildOverviewPage(), tr("System Overview"));
+    pages_->addTab(buildBackendsPage(), tr("Backends && Discovery"));
+    pages_->addTab(buildModelsPage(), tr("Models && Jobs"));
     assignmentsPage_ = new AssignmentsPage(&apiClient_, pages_);
     pages_->addTab(assignmentsPage_, tr("Assignments"));
     runtimePage_ = new RuntimePage(&apiClient_, pages_);
-    pages_->addTab(runtimePage_, tr("Runtime"));
-    importsPage_ = new ImportsPage(&apiClient_, pages_);
-    pages_->addTab(importsPage_, tr("Imports && Ownership"));
-
-    auto *boundaryNote = new QLabel(
-        tr("Manager operates the existing Romy Core through its API. Core remains "
-           "responsible for configuration, provider operations, model storage and "
-           "runtime management; Manager does not run a second backend."),
-        centralWidget);
-    boundaryNote->setWordWrap(true);
-
-    layout->addWidget(heading);
-    layout->addWidget(description);
-    layout->addWidget(connectionGroup);
-    layout->addWidget(healthGroup);
+    pages_->addTab(runtimePage_, tr("Runtimes"));
     layout->addWidget(pages_, 1);
-    layout->addWidget(boundaryNote);
+    return page;
+}
 
-    setCentralWidget(centralWidget);
+void MainWindow::openRomyFace()
+{
+    QUrl url(apiBaseUrlEdit_->text().trimmed());
+    if (!url.isValid() || url.host().isEmpty()) {
+        url = QUrl(QStringLiteral("http://127.0.0.1:8092/"));
+    } else {
+        url.setPath(QStringLiteral("/"));
+        url.setQuery(QString());
+        url.setFragment(QString());
+    }
+    QDesktopServices::openUrl(url);
+}
+
+void MainWindow::navigateTo(int sectionIndex)
+{
+    if (!mainStack_ || sectionIndex < 0 || sectionIndex >= mainStack_->count()) {
+        return;
+    }
+    mainStack_->setCurrentIndex(sectionIndex);
+    if (modelJobsTimer_) {
+        modelJobsTimer_->stop();
+    }
+    if (!connectionStateLabel_ || connectionStateLabel_->text() != tr("Connected")) {
+        return;
+    }
+    switch (sectionIndex) {
+    case 0:
+        if (homePage_) homePage_->refresh();
+        break;
+    case 1:
+        if (pipelinesPage_) pipelinesPage_->refresh();
+        break;
+    case 2:
+        if (catalogPage_) catalogPage_->refresh();
+        break;
+    case 3:
+        if (importsPage_) importsPage_->refresh();
+        break;
+    case 4:
+        refreshStorage();
+        break;
+    case 5:
+        if (pages_) {
+            const int sub = pages_->currentIndex();
+            if (sub == 0) refreshOverview();
+            else if (sub == 1) {
+                apiClient_.getJson(QStringLiteral("providers"));
+                apiClient_.getJson(QStringLiteral("connector-types"));
+                apiClient_.getJson(QStringLiteral("backends"));
+                apiClient_.getJson(QStringLiteral("connectors"));
+                apiClient_.getJson(QStringLiteral("runtime"));
+            } else if (sub == 2) {
+                refreshModels();
+                if (modelJobsTimer_) modelJobsTimer_->start();
+            } else if (sub == 3 && assignmentsPage_) {
+                assignmentsPage_->refresh();
+            } else if (sub == 4 && runtimePage_) {
+                runtimePage_->refresh();
+            }
+        }
+        break;
+    default:
+        break;
+    }
 }
 
 QWidget *MainWindow::buildOverviewPage()
@@ -1727,6 +1893,9 @@ void MainWindow::handleApiResponse(const QString &endpoint,
         }
         showHealth(response);
         refreshOverview();
+        if (mainStack_) {
+            navigateTo(mainStack_->currentIndex());
+        }
         return;
     }
 
@@ -2094,6 +2263,9 @@ void MainWindow::showHealth(const QJsonObject &response)
     checkedAtLabel_->setText(checkedAt.isValid()
         ? checkedAt.toLocalTime().toString(Qt::ISODate)
         : timestamp);
+    if (connectionDrawer_) {
+        connectionDrawer_->setVisible(false);
+    }
     statusBar()->showMessage(tr("Connected to Romy Core"), 5000);
 }
 
@@ -2101,6 +2273,9 @@ void MainWindow::showConnectionFailure(const QString &message)
 {
     checkConnectionButton_->setEnabled(true);
     connectionStateLabel_->setText(tr("Unavailable"));
+    if (connectionDrawer_) {
+        connectionDrawer_->setVisible(true);
+    }
     serviceLabel_->setText(tr("—"));
     apiVersionLabel_->setText(tr("—"));
     checkedAtLabel_->setText(tr("—"));

@@ -1,0 +1,292 @@
+package advisor
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// LivePipe captures the live state and current workload of one Romy-managed
+// backend so Coach can choose the best pipe + model right now.
+type LivePipe struct {
+	BackendID          string   `json:"backend_id"`
+	Name               string   `json:"name"`
+	DisplayLabel       string   `json:"display_label"`
+	Provider           string   `json:"provider"`
+	ComputeTag         string   `json:"compute_tag"`
+	State              string   `json:"state"` // running, stopped, error, external
+	Managed            bool     `json:"managed"`
+	Enabled            bool     `json:"enabled"`
+	ActiveModelCount   int      `json:"active_model_count"`
+	ActiveModels       []string `json:"active_models,omitempty"`
+	ActiveVRAMBytes    int64    `json:"active_vram_bytes"`
+	InstalledModels    []string `json:"installed_models,omitempty"`
+	SupportedPipelines []string `json:"supported_pipelines,omitempty"`
+}
+
+// ModelPipelinePairing maps one installed model on one Romy-managed pipe to a
+// specific Romy pipeline, recording whether it can operate there and why.
+type ModelPipelinePairing struct {
+	BackendID    string `json:"backend_id"`
+	DisplayLabel string `json:"display_label"`
+	Provider     string `json:"provider"`
+	ComputeTag   string `json:"compute_tag"`
+	Model        string `json:"model"`
+	PipelineID   string `json:"pipeline_id"`
+	PipelineName string `json:"pipeline_name"`
+	Suitable     bool   `json:"suitable"`
+	Reason       string `json:"reason"`
+}
+
+// CoachAdvice is a real-time, workload-aware recommendation from Coach naming
+// the best pipe and model for a task at this moment plus all alternatives.
+type CoachAdvice struct {
+	Task                 string              `json:"task"`
+	DetectedPipelineID   string              `json:"detected_pipeline_id"`
+	CoachConfigured      bool                `json:"coach_configured"`
+	CoachModel           string              `json:"coach_model,omitempty"`
+	CoachBackendID       string              `json:"coach_backend_id,omitempty"`
+	HasRecommendation    bool                `json:"has_recommendation"`
+	RecommendedBackendID string              `json:"recommended_backend_id,omitempty"`
+	RecommendedLabel     string              `json:"recommended_label,omitempty"`
+	RecommendedModel     string              `json:"recommended_model,omitempty"`
+	RecommendedReason    string              `json:"recommended_reason"`
+	WorkloadSummary      string              `json:"workload_summary"`
+	Alternatives         []CoachCandidateRow `json:"alternatives"`
+}
+
+// CoachCandidateRow describes one candidate pipe+model considered by Coach.
+type CoachCandidateRow struct {
+	BackendID        string `json:"backend_id"`
+	DisplayLabel     string `json:"display_label"`
+	ComputeTag       string `json:"compute_tag"`
+	Model            string `json:"model,omitempty"`
+	Selectable       bool   `json:"selectable"`
+	ActiveModelCount int    `json:"active_model_count"`
+	Reason           string `json:"reason"`
+	Score            int    `json:"-"`
+}
+
+// InferPipelineFromTask maps a user's plain-English task or pipeline ID to the
+// closest Romy pipeline ID.
+func InferPipelineFromTask(task string) string {
+	low := strings.ToLower(strings.TrimSpace(task))
+	switch low {
+	case "chat.general", "code.assist", "text.complete", "text.proofread",
+		"media.image.generate", "embeddings.generate", "speech.transcribe", "speech.synthesize":
+		return low
+	}
+	switch {
+	case strings.Contains(low, "image") || strings.Contains(low, "picture") || strings.Contains(low, "draw") || strings.Contains(low, "render") || strings.Contains(low, "comfy") || strings.Contains(low, "sdxl") || strings.Contains(low, "flux"):
+		return "media.image.generate"
+	case strings.Contains(low, "code") || strings.Contains(low, "debug") || strings.Contains(low, "refactor") || strings.Contains(low, "program") || strings.Contains(low, "script") || strings.Contains(low, "golang") || strings.Contains(low, "python"):
+		return "code.assist"
+	case strings.Contains(low, "proofread") || strings.Contains(low, "grammar") || strings.Contains(low, "edit"):
+		return "text.proofread"
+	case strings.Contains(low, "embed") || strings.Contains(low, "index") || strings.Contains(low, "knowledge"):
+		return "embeddings.generate"
+	case strings.Contains(low, "transcribe") || strings.Contains(low, "speech to text") || strings.Contains(low, "whisper"):
+		return "speech.transcribe"
+	case strings.Contains(low, "speak") || strings.Contains(low, "voice") || strings.Contains(low, "tts") || strings.Contains(low, "text to speech"):
+		return "speech.synthesize"
+	default:
+		return "chat.general"
+	}
+}
+
+// RecommendForTask evaluates every live Romy-managed pipe and its current
+// workload to pick the best pipe + model for the requested task right now.
+func RecommendForTask(task string, pipes []LivePipe, coachBackendID, coachModel string) CoachAdvice {
+	pipelineID := InferPipelineFromTask(task)
+	advice := CoachAdvice{
+		Task:               strings.TrimSpace(task),
+		DetectedPipelineID: pipelineID,
+		CoachConfigured:    coachBackendID != "" && coachModel != "",
+		CoachBackendID:     coachBackendID,
+		CoachModel:         coachModel,
+		Alternatives:       make([]CoachCandidateRow, 0),
+	}
+
+	busyPipes := 0
+	runningPipes := 0
+	for _, p := range pipes {
+		if p.Managed && p.State == "running" {
+			runningPipes++
+			if p.ActiveModelCount > 0 {
+				busyPipes++
+			}
+		}
+	}
+	advice.WorkloadSummary = fmt.Sprintf("%d running managed pipe(s), %d currently holding active model(s)", runningPipes, busyPipes)
+
+	suitable := make([]CoachCandidateRow, 0)
+	unsuitable := make([]CoachCandidateRow, 0)
+
+	for _, p := range pipes {
+		if !p.Managed {
+			unsuitable = append(unsuitable, CoachCandidateRow{
+				BackendID: p.BackendID, DisplayLabel: p.DisplayLabel, ComputeTag: p.ComputeTag,
+				Selectable: false, Reason: "External service (observation-only; Romy operates only managed pipes)",
+			})
+			continue
+		}
+		if !p.Enabled {
+			unsuitable = append(unsuitable, CoachCandidateRow{
+				BackendID: p.BackendID, DisplayLabel: p.DisplayLabel, ComputeTag: p.ComputeTag,
+				Selectable: false, Reason: "Pipe is disabled",
+			})
+			continue
+		}
+		if !supportsPipeline(p.SupportedPipelines, pipelineID) {
+			unsuitable = append(unsuitable, CoachCandidateRow{
+				BackendID: p.BackendID, DisplayLabel: p.DisplayLabel, ComputeTag: p.ComputeTag,
+				Selectable: false, Reason: fmt.Sprintf("Provider %s does not support pipeline %s", p.Provider, pipelineID),
+			})
+			continue
+		}
+		if len(p.InstalledModels) == 0 {
+			unsuitable = append(unsuitable, CoachCandidateRow{
+				BackendID: p.BackendID, DisplayLabel: p.DisplayLabel, ComputeTag: p.ComputeTag,
+				Selectable: false, Reason: "No models currently loaded or installed on this pipe",
+			})
+			continue
+		}
+
+		for _, modelID := range p.InstalledModels {
+			if isEmbeddingModel(modelID) && pipelineID != "embeddings.generate" {
+				unsuitable = append(unsuitable, CoachCandidateRow{
+					BackendID: p.BackendID, DisplayLabel: p.DisplayLabel, ComputeTag: p.ComputeTag,
+					Model: modelID, Selectable: false,
+					Reason: "Embedding-only model cannot run text or image generation",
+				})
+				continue
+			}
+
+			score := 20
+			reasons := make([]string, 0, 4)
+
+			// Compute tier preference
+			tierLow := strings.ToLower(p.ComputeTag)
+			switch {
+			case strings.Contains(tierLow, "cuda"):
+				score += 30
+				reasons = append(reasons, "CUDA GPU pipe")
+			case strings.Contains(tierLow, "gpu") && !strings.Contains(tierLow, "igpu"):
+				score += 24
+				reasons = append(reasons, "Discrete GPU pipe")
+			case strings.Contains(tierLow, "vulkan") || strings.Contains(tierLow, "rocm") || strings.Contains(tierLow, "igpu"):
+				score += 18
+				reasons = append(reasons, "iGPU/Vulkan pipe")
+			default:
+				score += 10
+				reasons = append(reasons, "CPU pipe")
+			}
+
+			// Live workload awareness!
+			if p.State == "running" {
+				score += 15
+			} else {
+				score -= 10
+				reasons = append(reasons, "stopped (needs start)")
+			}
+			isWarm := containsFold(p.ActiveModels, modelID)
+			if isWarm {
+				// Already loaded in memory on this pipe — instant response!
+				score += 14
+				reasons = append(reasons, "already warm in memory")
+			} else if p.ActiveModelCount > 0 {
+				// Pipe is busy with a different model — prefer an idle pipe if available!
+				score -= 20
+				reasons = append(reasons, fmt.Sprintf("busy (%d other model loaded)", p.ActiveModelCount))
+			} else {
+				score += 12
+				reasons = append(reasons, "idle pipe")
+			}
+
+			// Model specialization fit
+			if pipelineID == "code.assist" && isCodeModel(modelID) {
+				score += 35
+				reasons = append(reasons, "code-specialized model")
+			} else if pipelineID == "chat.general" && isCodeModel(modelID) {
+				score -= 18
+			} else if pipelineID == "chat.general" {
+				score += 15
+				reasons = append(reasons, "general chat fit")
+			}
+
+			suitable = append(suitable, CoachCandidateRow{
+				BackendID:        p.BackendID,
+				DisplayLabel:     p.DisplayLabel,
+				ComputeTag:       p.ComputeTag,
+				Model:            modelID,
+				Selectable:       true,
+				ActiveModelCount: p.ActiveModelCount,
+				Reason:           strings.Join(reasons, ", "),
+				Score:            score,
+			})
+		}
+	}
+
+	sort.Slice(suitable, func(i, j int) bool {
+		if suitable[i].Score != suitable[j].Score {
+			return suitable[i].Score > suitable[j].Score
+		}
+		if suitable[i].BackendID != suitable[j].BackendID {
+			return suitable[i].BackendID < suitable[j].BackendID
+		}
+		return suitable[i].Model < suitable[j].Model
+	})
+
+	if len(suitable) > 0 {
+		best := suitable[0]
+		advice.HasRecommendation = true
+		advice.RecommendedBackendID = best.BackendID
+		advice.RecommendedLabel = best.DisplayLabel
+		advice.RecommendedModel = best.Model
+		advice.RecommendedReason = best.Reason
+	} else {
+		advice.RecommendedReason = fmt.Sprintf("No currently running managed pipe + installed model can run %s; check Sources Catalog to install a compatible option", pipelineID)
+	}
+
+	advice.Alternatives = append(advice.Alternatives, suitable...)
+	advice.Alternatives = append(advice.Alternatives, unsuitable...)
+	return advice
+}
+
+func supportsPipeline(supported []string, pipelineID string) bool {
+	for _, id := range supported {
+		if id == pipelineID {
+			return true
+		}
+	}
+	return false
+}
+
+func containsFold(items []string, needle string) bool {
+	for _, s := range items {
+		if strings.EqualFold(strings.TrimSpace(s), strings.TrimSpace(needle)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isEmbeddingModel(modelID string) bool {
+	low := strings.ToLower(modelID)
+	for _, m := range []string{"embed", "bge-", "e5-", "gte-", "rerank"} {
+		if strings.Contains(low, m) {
+			return true
+		}
+	}
+	return false
+}
+
+func isCodeModel(modelID string) bool {
+	low := strings.ToLower(modelID)
+	for _, m := range []string{"coder", "codellama", "starcoder", "codegemma", "devstral", "codestral", "deepseek-r1"} {
+		if strings.Contains(low, m) {
+			return true
+		}
+	}
+	return false
+}

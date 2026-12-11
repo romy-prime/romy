@@ -1,0 +1,54 @@
+#pragma once
+
+#include "core_api_client.h"
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QWidget>
+
+class QComboBox;
+class QLabel;
+class QLineEdit;
+class QPushButton;
+class QTableWidget;
+
+class CatalogPage final : public QWidget
+{
+    Q_OBJECT
+
+public:
+    explicit CatalogPage(CoreApiClient *api, QWidget *parent = nullptr);
+    void refresh();
+
+private:
+    void handleResponse(const QString &endpoint, const QJsonObject &response);
+    void handleFailure(const QString &endpoint, const QString &message);
+
+    void populateCatalog();
+    void populateTargetPipes();
+    void updateActionButtons();
+    void installSelectedItem();
+    void searchOllamaLibrary();
+    void installLibrarySelection();
+
+    QJsonObject selectedCatalogEntry() const;
+
+    CoreApiClient *api_ = nullptr;
+    QLabel *hardwareBanner_ = nullptr;
+    QLabel *statusLabel_ = nullptr;
+    QComboBox *categoryCombo_ = nullptr;
+    QLineEdit *filterEdit_ = nullptr;
+    QComboBox *targetPipeCombo_ = nullptr;
+    QTableWidget *catalogTable_ = nullptr;
+    QPushButton *installCatalogButton_ = nullptr;
+
+    QLineEdit *librarySearchEdit_ = nullptr;
+    QTableWidget *libraryTable_ = nullptr;
+    QPushButton *installLibraryButton_ = nullptr;
+
+    QJsonObject hardwareProfile_;
+    QJsonArray catalogItems_;
+    QJsonArray visibleItems_;
+    QJsonArray livePipes_;
+    QJsonArray libraryResults_;
+};

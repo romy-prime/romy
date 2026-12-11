@@ -10,13 +10,18 @@ class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
+class QListWidget;
 class QPlainTextEdit;
 class QPushButton;
+class QStackedWidget;
 class QTabWidget;
 class QTableWidget;
 class QTimer;
 class AssignmentsPage;
+class CatalogPage;
+class HomePage;
 class ImportsPage;
+class PipelinesPage;
 class RuntimePage;
 
 class MainWindow final : public QMainWindow
@@ -27,7 +32,11 @@ public:
     explicit MainWindow(QWidget *parent = nullptr);
 
 private:
+    void applyTheme();
     void buildUi();
+    void openRomyFace();
+    void navigateTo(int sectionIndex);
+    QWidget *buildAdvancedPage();
     QWidget *buildOverviewPage();
     QWidget *buildBackendsPage();
     QWidget *buildModelsPage();
@@ -97,7 +106,13 @@ private:
     QLabel *runtimeSummaryLabel_ = nullptr;
     QLabel *jobsSummaryLabel_ = nullptr;
 
+    QListWidget *navList_ = nullptr;
+    QStackedWidget *mainStack_ = nullptr;
+    QWidget *connectionDrawer_ = nullptr;
     QTabWidget *pages_ = nullptr;
+    HomePage *homePage_ = nullptr;
+    PipelinesPage *pipelinesPage_ = nullptr;
+    CatalogPage *catalogPage_ = nullptr;
     AssignmentsPage *assignmentsPage_ = nullptr;
     ImportsPage *importsPage_ = nullptr;
     RuntimePage *runtimePage_ = nullptr;

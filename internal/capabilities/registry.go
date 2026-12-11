@@ -11,6 +11,7 @@ type Capability struct {
 }
 
 var registry = []Capability{
+	{ID: "coach.advise", Name: "Coach (Workload & Pipe Advisor)", Description: "Compact dispatcher model that evaluates live compute pipes, current workloads, and task fit", Modalities: []string{"text"}, RecommendedProviders: []string{"ollama", "llama.cpp"}},
 	{ID: "conversation.respond", Name: "Conversation", Description: "Interactive text conversation", Modalities: []string{"text"}, RecommendedProviders: []string{"ollama"}},
 	{ID: "research.extract", Name: "Research extraction", Description: "Extract and condense source material into research notes", Modalities: []string{"text"}, RecommendedProviders: []string{"ollama"}},
 	{ID: "research.synthesize", Name: "Research synthesis", Description: "Synthesize research notes into a final answer", Modalities: []string{"text"}, RecommendedProviders: []string{"ollama"}},

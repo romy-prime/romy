@@ -1,0 +1,382 @@
+package advisor
+
+import (
+	"fmt"
+	"strings"
+)
+
+// CatalogItem describes one model, runtime, or tool in Romy's Sources Catalog.
+type CatalogItem struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Kind           string   `json:"kind"`     // model, runtime, tool
+	Category       string   `json:"category"` // coach, chat, code, image, embeddings, speech, runtime
+	Provider       string   `json:"provider"` // ollama, llama.cpp, comfyui, faster-whisper, kokoro-fastapi
+	InstallRef     string   `json:"install_ref"`
+	Pipelines      []string `json:"pipelines"`
+	MinMemoryBytes uint64   `json:"min_memory_bytes"`
+	WeightBytes    uint64   `json:"weight_bytes"`
+	MinVRAMBytes   uint64   `json:"min_vram_bytes,omitempty"`
+	RequiresGPU    bool     `json:"requires_gpu"`
+	RequiresCUDA   bool     `json:"requires_cuda"`
+	MaxContext     int      `json:"max_context,omitempty"`
+	CoachEligible  bool     `json:"coach_eligible,omitempty"`
+	Description    string   `json:"description"`
+}
+
+// CatalogFitResult evaluates one Sources Catalog item against this host's real
+// hardware and active compute pipes. Incompatible items remain visible so the
+// user understands what exists, but Selectable is strictly false with a clear reason.
+type CatalogFitResult struct {
+	Item               CatalogItem `json:"item"`
+	Compatibility      string      `json:"compatibility"` // recommended, compatible, constrained, incompatible
+	Selectable         bool        `json:"selectable"`
+	AlreadyInstalled   bool        `json:"already_installed"`
+	BestPipeID         string      `json:"best_pipe_id,omitempty"`
+	BestPipeLabel      string      `json:"best_pipe_label,omitempty"`
+	RecommendedContext int         `json:"recommended_context,omitempty"`
+	Reason             string      `json:"reason"`
+}
+
+var builtinCatalog = []CatalogItem{
+	// Starter Coach & Compact General Models (fit CPU-only and all GPU tiers)
+	{
+		ID: "model:qwen2.5:0.5b", Name: "Qwen 2.5 0.5B (Ultra-Light Coach)", Kind: "model", Category: "coach",
+		Provider: "ollama", InstallRef: "qwen2.5:0.5b", Pipelines: []string{"chat.general", "text.complete", "text.proofread"},
+		MinMemoryBytes: 900 * miB, WeightBytes: 480 * miB, MaxContext: 32768, CoachEligible: true,
+		Description: "Fastest tiny Coach model (~480 MiB). Runs cleanly even on 4–8 GiB CPU-only systems.",
+	},
+	{
+		ID: "model:llama3.2:1b", Name: "Llama 3.2 1B (Compact Coach)", Kind: "model", Category: "coach",
+		Provider: "ollama", InstallRef: "llama3.2:1b", Pipelines: []string{"chat.general", "text.complete", "text.proofread"},
+		MinMemoryBytes: 1800 * miB, WeightBytes: 1300 * miB, MaxContext: 16384, CoachEligible: true,
+		Description: "Lightweight 1B Coach & quick chat model (~1.3 GiB). Strong fit for CPU-only 8 GiB+ or small GPUs.",
+	},
+	{
+		ID: "model:qwen2.5:1.5b", Name: "Qwen 2.5 1.5B (Balanced Coach)", Kind: "model", Category: "coach",
+		Provider: "ollama", InstallRef: "qwen2.5:1.5b", Pipelines: []string{"chat.general", "text.complete", "text.proofread"},
+		MinMemoryBytes: 2200 * miB, WeightBytes: 1200 * miB, MaxContext: 32768, CoachEligible: true,
+		Description: "Balanced Coach & everyday assistant (~1.2 GiB) with 32k context capability.",
+	},
+	{
+		ID: "model:qwen2.5:3b", Name: "Qwen 2.5 3B (Smart Coach & Chat)", Kind: "model", Category: "coach",
+		Provider: "ollama", InstallRef: "qwen2.5:3b", Pipelines: []string{"chat.general", "text.complete", "text.proofread"},
+		MinMemoryBytes: 3600 * miB, WeightBytes: 2200 * miB, MaxContext: 32768, CoachEligible: true,
+		Description: "Strong 3B Coach & general chat model (~2.2 GiB). Ideal on 8 GiB GPUs or 16+ GiB RAM systems.",
+	},
+	{
+		ID: "model:llama3.1:8b", Name: "Llama 3.1 8B Instruct", Kind: "model", Category: "chat",
+		Provider: "ollama", InstallRef: "llama3.1:8b", Pipelines: []string{"chat.general", "text.complete", "text.proofread"},
+		MinMemoryBytes: 6200 * miB, WeightBytes: 4900 * miB, MaxContext: 32768,
+		Description: "High-quality 8B general chat and writing model (~4.9 GiB Q4).",
+	},
+	{
+		ID: "model:qwen2.5:14b", Name: "Qwen 2.5 14B Instruct", Kind: "model", Category: "chat",
+		Provider: "ollama", InstallRef: "qwen2.5:14b", Pipelines: []string{"chat.general", "text.complete", "text.proofread"},
+		MinMemoryBytes: 11 * giB, WeightBytes: 9 * giB, MaxContext: 32768,
+		Description: "Strong 14B reasoning & writing model (~9 GiB Q4). Needs 12+ GiB VRAM or 24+ GiB shared/system RAM.",
+	},
+	{
+		ID: "model:qwen2.5:32b", Name: "Qwen 2.5 32B Instruct", Kind: "model", Category: "chat",
+		Provider: "ollama", InstallRef: "qwen2.5:32b", Pipelines: []string{"chat.general", "text.complete", "text.proofread"},
+		MinMemoryBytes: 22 * giB, WeightBytes: 19 * giB, MaxContext: 32768,
+		Description: "Heavy 32B workstation model (~19 GiB Q4). Requires 24+ GiB VRAM or 48+ GiB RAM.",
+	},
+	{
+		ID: "model:llama3.3:70b", Name: "Llama 3.3 70B Instruct", Kind: "model", Category: "chat",
+		Provider: "ollama", InstallRef: "llama3.3:70b", Pipelines: []string{"chat.general", "text.complete", "text.proofread"},
+		MinMemoryBytes: 46 * giB, WeightBytes: 42 * giB, MaxContext: 32768,
+		Description: "Frontier 70B local model (~42 GiB Q4). Requires high-VRAM multi-GPU or 96+ GiB RAM workstation.",
+	},
+
+	// Coding Models
+	{
+		ID: "model:qwen2.5-coder:1.5b", Name: "Qwen 2.5 Coder 1.5B", Kind: "model", Category: "code",
+		Provider: "ollama", InstallRef: "qwen2.5-coder:1.5b", Pipelines: []string{"code.assist", "text.complete"},
+		MinMemoryBytes: 2200 * miB, WeightBytes: 1200 * miB, MaxContext: 32768,
+		Description: "Fast compact code assistant (~1.2 GiB). Works well on CPU-only laptops and modest GPUs.",
+	},
+	{
+		ID: "model:qwen2.5-coder:7b", Name: "Qwen 2.5 Coder 7B", Kind: "model", Category: "code",
+		Provider: "ollama", InstallRef: "qwen2.5-coder:7b", Pipelines: []string{"code.assist", "text.complete"},
+		MinMemoryBytes: 6000 * miB, WeightBytes: 4700 * miB, MaxContext: 32768,
+		Description: "Dedicated 7B coding model (~4.7 GiB Q4). Great fit for 8 GiB GPUs (CUDA/Vulkan) or 16+ GiB RAM.",
+	},
+	{
+		ID: "model:qwen2.5-coder:32b", Name: "Qwen 2.5 Coder 32B", Kind: "model", Category: "code",
+		Provider: "ollama", InstallRef: "qwen2.5-coder:32b", Pipelines: []string{"code.assist", "text.complete"},
+		MinMemoryBytes: 22 * giB, WeightBytes: 19 * giB, MaxContext: 32768,
+		Description: "Workstation 32B code model (~19 GiB Q4). Requires 24+ GiB VRAM or 48+ GiB RAM.",
+	},
+
+	// Embeddings (for Knowledge Library)
+	{
+		ID: "model:nomic-embed-text", Name: "Nomic Embed Text", Kind: "model", Category: "embeddings",
+		Provider: "ollama", InstallRef: "nomic-embed-text", Pipelines: []string{"embeddings.generate"},
+		MinMemoryBytes: 600 * miB, WeightBytes: 280 * miB, MaxContext: 8192,
+		Description: "Compact semantic embedding model (~280 MiB) for Knowledge Library indexing. Runs on any CPU or GPU.",
+	},
+
+	// Image Generation Models & Tools (ComfyUI)
+	{
+		ID: "model:sd15-checkpoint", Name: "Stable Diffusion 1.5 (512×512)", Kind: "model", Category: "image",
+		Provider: "comfyui", InstallRef: "v1-5-pruned-emaonly.safetensors", Pipelines: []string{"media.image.generate"},
+		MinMemoryBytes: 4 * giB, WeightBytes: 2200 * miB, MinVRAMBytes: 4 * giB, RequiresGPU: true,
+		Description: "Fast 512×512 image generation checkpoint (~2.2 GiB). Fits on 4–8 GiB GPUs via ComfyUI.",
+	},
+	{
+		ID: "model:sdxl-base-1.0", Name: "SDXL 1.0 Base (1024×1024)", Kind: "model", Category: "image",
+		Provider: "comfyui", InstallRef: "sd_xl_base_1.0.safetensors", Pipelines: []string{"media.image.generate"},
+		MinMemoryBytes: 7 * giB, WeightBytes: 6600 * miB, MinVRAMBytes: 7 * giB, RequiresGPU: true,
+		Description: "High-resolution 1024×1024 image generation checkpoint (~6.6 GiB). Requires an 8+ GiB GPU via ComfyUI.",
+	},
+	{
+		ID: "model:flux1-dev", Name: "FLUX.1-dev (FP8 / BF16)", Kind: "model", Category: "image",
+		Provider: "comfyui", InstallRef: "flux1-dev.safetensors", Pipelines: []string{"media.image.generate"},
+		MinMemoryBytes: 14 * giB, WeightBytes: 12 * giB, MinVRAMBytes: 12 * giB, RequiresGPU: true, RequiresCUDA: true,
+		Description: "High-fidelity FLUX.1-dev image model (~12+ GiB). Requires a 12+ GiB NVIDIA CUDA GPU.",
+	},
+
+	// Apps / Runtimes / Tools
+	{
+		ID: "runtime:ollama", Name: "Ollama Inference Runtime", Kind: "runtime", Category: "runtime",
+		Provider: "ollama", InstallRef: "sci-ml/romy-ollama", Pipelines: []string{"chat.general", "code.assist", "text.complete", "text.proofread"},
+		MinMemoryBytes: 1 * giB, WeightBytes: 256 * miB,
+		Description: "Managed local LLM server with model pull, shared-store locking, and CUDA/Vulkan/CPU support.",
+	},
+	{
+		ID: "runtime:llama.cpp", Name: "llama.cpp Server (GGUF Engine)", Kind: "runtime", Category: "runtime",
+		Provider: "llama.cpp", InstallRef: "sci-ml/romy-llama-cpp", Pipelines: []string{"chat.general", "code.assist", "text.complete", "text.proofread"},
+		MinMemoryBytes: 1 * giB, WeightBytes: 256 * miB,
+		Description: "Native GGUF inference server supporting CUDA, Vulkan, ROCm, and AVX-512 CPU backends.",
+	},
+	{
+		ID: "runtime:comfyui", Name: "ComfyUI Image Workflow Engine", Kind: "tool", Category: "image",
+		Provider: "comfyui", InstallRef: "comfyui", Pipelines: []string{"media.image.generate"},
+		MinMemoryBytes: 4 * giB, WeightBytes: 512 * miB, MinVRAMBytes: 4 * giB, RequiresGPU: true,
+		Description: "Node-based local image generation backend for SD1.5, SDXL, and Flux workflows. Requires a GPU with >=4 GiB VRAM.",
+	},
+	{
+		ID: "tool:faster-whisper", Name: "faster-whisper (Speech-to-Text)", Kind: "tool", Category: "speech",
+		Provider: "faster-whisper", InstallRef: "faster-whisper", Pipelines: []string{"speech.transcribe"},
+		MinMemoryBytes: 2 * giB, WeightBytes: 512 * miB,
+		Description: "Local speech transcription engine (planned connector adapter; visible for hardware planning).",
+	},
+	{
+		ID: "tool:kokoro-fastapi", Name: "Kokoro-FastAPI (Text-to-Speech)", Kind: "tool", Category: "speech",
+		Provider: "kokoro-fastapi", InstallRef: "kokoro-fastapi", Pipelines: []string{"speech.synthesize"},
+		MinMemoryBytes: 2 * giB, WeightBytes: 400 * miB,
+		Description: "Fast local neural voice synthesis server (planned connector adapter; visible for hardware planning).",
+	},
+}
+
+// BuiltinCatalog returns a defensive copy of Romy's curated Sources Catalog.
+func BuiltinCatalog() []CatalogItem {
+	out := make([]CatalogItem, len(builtinCatalog))
+	for i, item := range builtinCatalog {
+		item.Pipelines = append([]string(nil), item.Pipelines...)
+		out[i] = item
+	}
+	return out
+}
+
+// EvaluateCatalog grades every item in the Sources Catalog against the host's
+// real hardware profile and installed connector adapters. Incompatible items
+// stay visible with Selectable=false and a clear plain-English explanation.
+func EvaluateCatalog(
+	profile HardwareProfile,
+	installedModels map[string]bool,
+	availableAdapters map[string]bool,
+) []CatalogFitResult {
+	items := BuiltinCatalog()
+	results := make([]CatalogFitResult, 0, len(items))
+
+	for _, item := range items {
+		res := evaluateSingleCatalogItem(item, profile, installedModels, availableAdapters)
+		results = append(results, res)
+	}
+	return results
+}
+
+// RecommendCoachModels returns all Coach-eligible starter models graded for
+// this exact host, marking the best-fit option as "recommended".
+func RecommendCoachModels(profile HardwareProfile, installedModels map[string]bool, availableAdapters map[string]bool) []CatalogFitResult {
+	all := EvaluateCatalog(profile, installedModels, availableAdapters)
+	coaches := make([]CatalogFitResult, 0, 4)
+	bestIdx := -1
+	var bestWeight uint64
+	for _, r := range all {
+		if !r.Item.CoachEligible {
+			continue
+		}
+		coaches = append(coaches, r)
+		idx := len(coaches) - 1
+		if r.Selectable {
+			// Pick the smartest Coach that fits comfortably with generous headroom:
+			// on CPU-only <=8 GiB prefer 0.5B–1.5B; on >=16 GiB RAM or >=6 GiB GPU prefer 1.5B–3B.
+			maxCoachWeight := uint64(2500 * miB)
+			if profile.CPUOnly && profile.SystemRAMBytes <= 10*giB {
+				maxCoachWeight = 1400 * miB
+			} else if profile.CPUOnly && profile.SystemRAMBytes <= 6*giB {
+				maxCoachWeight = 700 * miB
+			}
+			if r.Item.WeightBytes <= maxCoachWeight && r.Item.WeightBytes >= bestWeight {
+				bestWeight = r.Item.WeightBytes
+				bestIdx = idx
+			}
+		}
+	}
+	if bestIdx >= 0 {
+		coaches[bestIdx].Compatibility = "recommended"
+		coaches[bestIdx].Reason = "Recommended Coach for your hardware: " + coaches[bestIdx].Reason
+	}
+	return coaches
+}
+
+func evaluateSingleCatalogItem(
+	item CatalogItem,
+	profile HardwareProfile,
+	installedModels map[string]bool,
+	availableAdapters map[string]bool,
+) CatalogFitResult {
+	res := CatalogFitResult{
+		Item:             item,
+		AlreadyInstalled: isModelInstalled(item.InstallRef, installedModels),
+	}
+
+	// Check connector adapter availability for planned tools (e.g. speech adapters not yet wired).
+	if item.Kind == "tool" && availableAdapters != nil {
+		if !availableAdapters[item.Provider] && (item.Provider == "faster-whisper" || item.Provider == "kokoro-fastapi") {
+			res.Compatibility = "incompatible"
+			res.Selectable = false
+			res.Reason = fmt.Sprintf("Connector adapter for %s is not installed in this Romy build yet", item.Provider)
+			return res
+		}
+	}
+
+	// Find the best hardware pipe that meets this item's requirements.
+	var bestPipe *DetectedComputePipe
+	var bestScore int
+	var gpuMemoryMax uint64
+	var cudaMemoryMax uint64
+	var anyMemoryMax uint64
+
+	for i := range profile.DetectedPipes {
+		p := &profile.DetectedPipes[i]
+		if p.UsableMemBytes > anyMemoryMax {
+			anyMemoryMax = p.UsableMemBytes
+		}
+		if p.ComputeClass != "cpu" && p.UsableMemBytes > gpuMemoryMax {
+			gpuMemoryMax = p.UsableMemBytes
+		}
+		if p.ComputeClass == "cuda" && p.UsableMemBytes > cudaMemoryMax {
+			cudaMemoryMax = p.UsableMemBytes
+		}
+
+		if item.RequiresCUDA && p.ComputeClass != "cuda" {
+			continue
+		}
+		if item.RequiresGPU && p.ComputeClass == "cpu" {
+			continue
+		}
+		if item.MinVRAMBytes > 0 && p.ComputeClass != "cpu" {
+			// For dedicated GPUs check total VRAM (with small allowance for OS overhead);
+			// for integrated GPUs check usable shared memory.
+			availVRAM := p.VRAMTotalBytes
+			if availVRAM == 0 {
+				availVRAM = p.UsableMemBytes
+			}
+			if availVRAM < item.MinVRAMBytes {
+				continue
+			}
+		}
+		if p.UsableMemBytes < item.MinMemoryBytes {
+			continue
+		}
+
+		score := pipeTierScore(p.ComputeClass)
+		if bestPipe == nil || score > bestScore || (score == bestScore && p.UsableMemBytes > bestPipe.UsableMemBytes) {
+			bestPipe = p
+			bestScore = score
+		}
+	}
+
+	if bestPipe == nil {
+		res.Compatibility = "incompatible"
+		res.Selectable = false
+		switch {
+		case item.RequiresCUDA && cudaMemoryMax == 0:
+			res.Reason = fmt.Sprintf("Requires an NVIDIA CUDA GPU (%s+ VRAM); no CUDA GPU was detected on this machine", formatGiB(item.MinVRAMBytes))
+		case item.RequiresCUDA && cudaMemoryMax < item.MinVRAMBytes:
+			res.Reason = fmt.Sprintf("Requires %s+ CUDA VRAM; your CUDA GPU has ~%s usable VRAM", formatGiB(item.MinVRAMBytes), formatGiB(cudaMemoryMax))
+		case item.RequiresGPU && profile.CPUOnly:
+			res.Reason = fmt.Sprintf("Requires a GPU with %s+ VRAM; this machine is configured for CPU-only operation", formatGiB(item.MinVRAMBytes))
+		case item.RequiresGPU && gpuMemoryMax < item.MinMemoryBytes:
+			res.Reason = fmt.Sprintf("Requires %s+ GPU memory; your detected GPU pipe has ~%s usable memory", formatGiB(item.MinMemoryBytes), formatGiB(gpuMemoryMax))
+		default:
+			res.Reason = fmt.Sprintf("Requires ~%s memory; your largest compute pipe has ~%s usable memory", formatGiB(item.MinMemoryBytes), formatGiB(anyMemoryMax))
+		}
+		return res
+	}
+
+	res.Selectable = true
+	res.BestPipeID = bestPipe.ID
+	res.BestPipeLabel = bestPipe.Label
+	if item.MaxContext > 0 {
+		res.RecommendedContext = SafeContextWindow(item.WeightBytes, bestPipe.UsableMemBytes, item.MaxContext)
+	}
+
+	headroomRatio := float64(bestPipe.UsableMemBytes) / float64(maxUint64(item.MinMemoryBytes, 1))
+	if headroomRatio >= 1.35 && (bestPipe.ComputeClass != "cpu" || item.WeightBytes <= 2500*miB) {
+		res.Compatibility = "compatible"
+	} else {
+		res.Compatibility = "constrained"
+	}
+
+	if res.RecommendedContext > 0 {
+		res.Reason = fmt.Sprintf("Fits on %s (~%s usable) with up to %dk safe context", bestPipe.Label, formatGiB(bestPipe.UsableMemBytes), res.RecommendedContext/1024)
+	} else {
+		res.Reason = fmt.Sprintf("Compatible with %s (~%s usable)", bestPipe.Label, formatGiB(bestPipe.UsableMemBytes))
+	}
+	return res
+}
+
+func pipeTierScore(computeClass string) int {
+	switch computeClass {
+	case "cuda":
+		return 50
+	case "gpu":
+		return 40
+	case "rocm":
+		return 35
+	case "vulkan":
+		return 30
+	case "igpu":
+		return 25
+	default:
+		return 10
+	}
+}
+
+func isModelInstalled(ref string, installed map[string]bool) bool {
+	if len(installed) == 0 || strings.TrimSpace(ref) == "" {
+		return false
+	}
+	low := strings.ToLower(strings.TrimSpace(ref))
+	if installed[low] || installed[low+":latest"] {
+		return true
+	}
+	for k := range installed {
+		if strings.Contains(k, low) {
+			return true
+		}
+	}
+	return false
+}
+
+func maxUint64(a, b uint64) uint64 {
+	if a > b {
+		return a
+	}
+	return b
+}

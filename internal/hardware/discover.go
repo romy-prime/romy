@@ -26,16 +26,19 @@ type Memory struct {
 }
 
 type Device struct {
-	ID          string   `json:"id"`
-	VendorID    string   `json:"vendor_id,omitempty"`
-	DeviceID    string   `json:"device_id,omitempty"`
-	Vendor      string   `json:"vendor,omitempty"`
-	Driver      string   `json:"driver,omitempty"`
-	BootVGA     *bool    `json:"boot_vga,omitempty"`
-	Role        string   `json:"role"` // intentionally unclassified unless evidence is strong
-	RoleSource  string   `json:"role_source,omitempty"`
-	RuntimeName string   `json:"runtime_name,omitempty"`
-	RenderNodes []string `json:"render_nodes,omitempty"`
+	ID             string   `json:"id"`
+	VendorID       string   `json:"vendor_id,omitempty"`
+	DeviceID       string   `json:"device_id,omitempty"`
+	Vendor         string   `json:"vendor,omitempty"`
+	Driver         string   `json:"driver,omitempty"`
+	BootVGA        *bool    `json:"boot_vga,omitempty"`
+	Role           string   `json:"role"` // intentionally unclassified unless evidence is strong
+	RoleSource     string   `json:"role_source,omitempty"`
+	RuntimeName    string   `json:"runtime_name,omitempty"`
+	RenderNodes    []string `json:"render_nodes,omitempty"`
+	VRAMTotalBytes uint64   `json:"vram_total_bytes,omitempty"`
+	VRAMFreeBytes  uint64   `json:"vram_free_bytes,omitempty"`
+	VRAMSource     string   `json:"vram_source,omitempty"`
 }
 
 type RuntimeCheck struct {
@@ -71,6 +74,7 @@ func Discover(ctx context.Context) Report {
 	}
 	vulkanCheck, vulkanDevices := inspectVulkan(ctx)
 	classifyVulkanDevices(r.GPUs, vulkanDevices)
+	enrichGPUVRAM(ctx, r.GPUs)
 	r.Runtimes = append(r.Runtimes,
 		checkCommand(ctx, "NVIDIA management/driver interface", "nvidia-smi", "-L"),
 		checkCommand(ctx, "AMD ROCm compute runtime", "rocminfo"),

@@ -277,3 +277,22 @@ completed successfully on commit `94af541a646af585bc38e09d7ca3727134b66e80`.
   - Auto-titles untitled sessions from the first user prompt and cascades deletes cleanly.
 - Added safe DOM-only Markdown rendering with syntax-highlighted fenced code blocks and one-click **Copy** buttons (`web/src/markdown.js`) plus a **Saved Sessions** list (New / Load / Rename / Delete) in **Romy-Face** Studio (`web/index.html`, `web/src/api.js`, `web/src/app.js`, `web/styles.css`).
 - **Automated validation PASS:** `go test -count=1 -race ./...` (all 21 packages), `go vet ./...`, `go build ./cmd/romy`, `node --check web/src/*.js`, `api/openapi.yaml` YAML parse (59 paths), and Qt 6 `manager/` build + `ctest`.
+
+## Core Hardware-Fit, Coach Advisor & Gated Sources Catalog (Phase 2) — 2026-12-11 (workbench)
+
+- Enriched Linux hardware discovery (`internal/hardware/discover.go`, `internal/hardware/vram.go`) with read-only GPU VRAM total/free detection via NVIDIA `nvidia-smi` and AMD DRM sysfs (`mem_info_vram_total`/`mem_info_vram_used`).
+- Registered the `coach.advise` capability (`internal/capabilities/registry.go`) for the compact Coach workload/pipe advisor role.
+- Added the hardware-adaptive advisor & gated Sources Catalog engine (`internal/advisor/profile.go`, `catalog.go`, `coach.go`):
+  - Profiles any host's actual compute pipes (`CUDA`, `ROCm`, `Vulkan`, `iGPU`, and first-class `CPU-only`) and computes safe context-window sizes (`2k`–`32k`) from weights + KV-cache headroom.
+  - Grades starter **Coach** models and the curated **Sources Catalog** (Coach, Chat, Code, Image/ComfyUI, Embeddings, Speech, Runtimes/Tools) against real host hardware: compatible items are `selectable: true` with best pipe & safe context window; incompatible items remain visible with `selectable: false` and explicit plain-English hardware/runtime reasons.
+  - Computes live workload-aware Coach recommendations (`POST /api/v1/advisor/recommend`) and the installed-model × pipeline × compute-pipe possibility matrix (`GET /api/v1/advisor/matrix`) strictly over Romy-managed pipes (zero outbound requests to external registrations).
+- Exposed `GET /api/v1/advisor/setup`, `GET /api/v1/advisor/catalog`, `GET /api/v1/advisor/matrix`, and `POST /api/v1/advisor/recommend` in `internal/httpapi/advisor.go` and `api/openapi.yaml`.
+
+## User-friendly Qt 6 `romy-manager` rewrite (Phase 3) — 2026-12-11 (workbench)
+
+- Rewrote `manager/src/main_window.*` with a cohesive dark-slate theme matching Romy-Face, left sidebar navigation (`Home & Coach`, `Pipelines & Possibilities`, `Sources & Catalog`, `Imports & Ownership`, `Storage`, and `Advanced`), a quick **Open Romy-Face** browser button, and a compact collapsible Core Connection drawer.
+- Added `HomePage` (`manager/src/home_page.*`): hardware-adaptive onboarding card (including CPU-only support), guided 1-click compute pipe creation, starter Coach model selection (incompatible options visible but greyed out/unselectable with reasons), live compute pipe workload table, and interactive **Ask Coach** task advisor.
+- Added `PipelinesPage` (`manager/src/pipelines_page.*`): live pipeline readiness table + filterable Installed Model × Pipeline possibility matrix showing both compatible and incompatible pairings with reasons.
+- Added `CatalogPage` (`manager/src/catalog_page.*`): hardware-gated Sources Catalog (Coach, Chat, Code, Image, Embeddings, Speech, Runtimes/Tools) where incompatible items remain visible but strictly unselectable with plain-English hardware/runtime reasons, plus direct approved downloads and Ollama Library search.
+- Preserved all existing power-user administration (`System Overview`, `Backends & Discovery`, `Models & Jobs`, `Assignments`, `Runtimes`) under the **Advanced** section.
+- **Automated validation PASS:** Qt 6 `manager/` Ninja build (19/19) + `ctest` (1/1), `go test -count=1 -race ./...` (all 22 packages), `go vet ./...`, OpenAPI YAML parse (63 paths), `git diff --check`.
