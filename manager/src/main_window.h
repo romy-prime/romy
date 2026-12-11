@@ -21,6 +21,7 @@ class AssignmentsPage;
 class CatalogPage;
 class HomePage;
 class ImportsPage;
+class MemoryPage;
 class PipelinesPage;
 class RuntimePage;
 
@@ -118,6 +119,7 @@ private:
     HomePage *homePage_ = nullptr;
     PipelinesPage *pipelinesPage_ = nullptr;
     CatalogPage *catalogPage_ = nullptr;
+    MemoryPage *memoryPage_ = nullptr;
     AssignmentsPage *assignmentsPage_ = nullptr;
     ImportsPage *importsPage_ = nullptr;
     RuntimePage *runtimePage_ = nullptr;

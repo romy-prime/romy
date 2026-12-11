@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,26 +27,42 @@ import (
 // of any hardware-compatible item from Romy's Sources Catalog (Ollama model,
 // ComfyUI image engine, ComfyUI checkpoint, or local runtime pipe wiring).
 type CatalogInstallRequest struct {
-	ItemID    string `json:"item_id"`
-	BackendID string `json:"backend_id,omitempty"` // optional; Core auto-picks best pipe when omitted
-	Approved  bool   `json:"approved"`
+	ItemID         string `json:"item_id"`
+	BackendID      string `json:"backend_id,omitempty"` // optional; Core auto-picks best pipe when omitted
+	SummaryHint    string `json:"summary_hint,omitempty"`
+	EstimatedBytes uint64 `json:"estimated_bytes,omitempty"`
+	Approved       bool   `json:"approved"`
+}
+
+// CatalogUninstallRequest removes a Romy-managed model (Ollama or ComfyUI
+// checkpoint) after explicit user approval (e.g. from Coach Store Review).
+type CatalogUninstallRequest struct {
+	Provider   string `json:"provider"`
+	InstallRef string `json:"install_ref"`
+	BackendID  string `json:"backend_id,omitempty"`
+	Approved   bool   `json:"approved"`
 }
 
 // InstallCatalogItem executes one-click managed installation through Core.
-// It enforces hardware compatibility first and returns a tracked Job.
+// It enforces hardware compatibility first — including for dynamic Ollama
+// Library pulls — and returns a tracked cancellable Job.
 func (s *Service) InstallCatalogItem(ctx context.Context, req CatalogInstallRequest) (jobs.Job, error) {
 	if !req.Approved {
 		return jobs.Job{}, errors.New("approved=true is required before installing catalog items")
 	}
 	item, ok := advisor.LookupCatalogItem(req.ItemID)
-	dynamicLibraryModel := false
 	if !ok {
 		trimmed := strings.TrimSpace(req.ItemID)
 		if strings.HasPrefix(strings.ToLower(trimmed), "model:") {
 			ref := strings.TrimSpace(trimmed[len("model:"):])
 			if ref != "" {
-				item = advisor.SynthesizeOllamaCatalogItem(ref, 0)
-				dynamicLibraryModel = true
+				weight := req.EstimatedBytes
+				if regBytes := lookupOllamaRegistrySize(ctx, ref); regBytes > 0 {
+					weight = regBytes
+				} else if weight == 0 {
+					weight, _ = advisor.EstimateOllamaModelWeight(ref, req.SummaryHint)
+				}
+				item = advisor.SynthesizeOllamaCatalogItem(ref, weight)
 				ok = true
 			}
 		}
@@ -54,13 +71,13 @@ func (s *Service) InstallCatalogItem(ctx context.Context, req CatalogInstallRequ
 		return jobs.Job{}, fmt.Errorf("catalog item %q not found", req.ItemID)
 	}
 
-	// Evaluate live hardware compatibility before installing.
+	// Evaluate live hardware compatibility BEFORE starting any download.
 	hwReport := s.Hardware(ctx)
 	profile := advisor.BuildHardwareProfile(hwReport)
 	livePipes, installedSet := s.collectLivePipes(ctx)
 	adapters := s.availableAdapterMap()
 	fitVal := advisor.EvaluateCatalogItem(item, profile, installedSet, adapters)
-	if !dynamicLibraryModel && !fitVal.Selectable {
+	if !fitVal.Selectable {
 		reason := "incompatible with this system's hardware"
 		if fitVal.Reason != "" {
 			reason = fitVal.Reason
@@ -180,9 +197,26 @@ func (s *Service) startComfyUIInstallJob(profile advisor.HardwareProfile) (jobs.
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
-		defer cancel()
+		s.pullsMu.Lock()
+		s.pullCancels[job.ID] = cancel
+		s.pullsMu.Unlock()
+		defer func() {
+			cancel()
+			s.pullsMu.Lock()
+			delete(s.pullCancels, job.ID)
+			s.pullsMu.Unlock()
+		}()
 
 		fail := func(msg string, err error) {
+			if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+				_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+					j.Status = "cancelled"
+					j.Error = ""
+					j.Message = "ComfyUI installation cancelled by user"
+					j.FinishedAt = time.Now().UTC()
+				})
+				return
+			}
 			detail := msg
 			if err != nil {
 				detail = fmt.Sprintf("%s: %v", msg, err)
@@ -453,9 +487,26 @@ func (s *Service) startDirectModelDownloadJob(item advisor.CatalogItem) (jobs.Jo
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Hour)
-		defer cancel()
+		s.pullsMu.Lock()
+		s.pullCancels[job.ID] = cancel
+		s.pullsMu.Unlock()
+		defer func() {
+			cancel()
+			s.pullsMu.Lock()
+			delete(s.pullCancels, job.ID)
+			s.pullsMu.Unlock()
+		}()
 
 		fail := func(msg string, err error) {
+			if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+				_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+					j.Status = "cancelled"
+					j.Error = ""
+					j.Message = "Model download cancelled by user"
+					j.FinishedAt = time.Now().UTC()
+				})
+				return
+			}
 			_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
 				j.Status = "failed"
 				j.Error = fmt.Sprintf("%s: %v", msg, err)
@@ -650,6 +701,114 @@ func tailString(s string, max int) string {
 		return s
 	}
 	return s[len(s)-max:]
+}
+
+// UninstallCatalogItem removes an installed Romy-managed model (Ollama model or
+// ComfyUI checkpoint) after explicit user approval (e.g. from Coach Store Review).
+func (s *Service) UninstallCatalogItem(ctx context.Context, req CatalogUninstallRequest) error {
+	if !req.Approved {
+		return errors.New("approved=true is required before uninstalling a model")
+	}
+	prov := strings.ToLower(strings.TrimSpace(req.Provider))
+	ref := strings.TrimSpace(req.InstallRef)
+	if ref == "" {
+		return errors.New("install_ref is required")
+	}
+
+	switch prov {
+	case "ollama":
+		targetID := strings.TrimSpace(req.BackendID)
+		if targetID == "" {
+			livePipes, _ := s.collectLivePipes(ctx)
+			targetID = s.pickOrStartOllamaPipe(ctx, livePipes)
+		}
+		if targetID == "" {
+			return errors.New("no Romy-managed Ollama compute pipe is available to remove this model")
+		}
+		return s.DeleteModelContext(ctx, targetID, ref, true)
+
+	case "comfyui":
+		cfg := s.Config.Snapshot()
+		layout := currentStorageLayout(cfg)
+		baseDir := filepath.Join(layout.ComfyUIModels, "checkpoints")
+		if layout.ComfyUIModels == "" {
+			baseDir = filepath.Join(effectiveStorageRoot(cfg), "models", "providers", "comfyui", "models", "checkpoints")
+		}
+		name := filepath.Base(ref)
+		if name == "" || name == "." || name == "/" {
+			return fmt.Errorf("invalid ComfyUI checkpoint filename %q", ref)
+		}
+		targetPath := filepath.Join(baseDir, name)
+		if _, err := os.Stat(targetPath); err != nil {
+			return fmt.Errorf("checkpoint %q not found in %s", name, baseDir)
+		}
+		if err := os.Remove(targetPath); err != nil {
+			return fmt.Errorf("remove checkpoint %s: %w", name, err)
+		}
+		_ = os.Remove(targetPath + ".part")
+		return nil
+
+	default:
+		return fmt.Errorf("uninstall is not supported for provider %q", prov)
+	}
+}
+
+// lookupOllamaRegistrySize queries the official Ollama registry manifest to get
+// the exact total layer size in bytes BEFORE starting a pull. Returns 0 cleanly
+// if offline, unreachable, or non-standard so callers fall back to estimation.
+func lookupOllamaRegistrySize(ctx context.Context, modelRef string) uint64 {
+	ref := strings.ToLower(strings.TrimSpace(modelRef))
+	ref = strings.TrimPrefix(ref, "model:")
+	if ref == "" || strings.Contains(ref, "://") {
+		return 0
+	}
+	repo := ref
+	tag := "latest"
+	if idx := strings.LastIndex(ref, ":"); idx > 0 && idx+1 < len(ref) {
+		repo = ref[:idx]
+		tag = ref[idx+1:]
+	}
+	if !strings.Contains(repo, "/") {
+		repo = "library/" + repo
+	}
+	manifestURL := fmt.Sprintf("https://registry.ollama.ai/v2/%s/manifests/%s", repo, tag)
+	mCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(mCtx, http.MethodGet, manifestURL, nil)
+	if err != nil {
+		return 0
+	}
+	req.Header.Set("Accept", "application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json")
+	req.Header.Set("User-Agent", "Romy/0.1 (hardware-fit-check)")
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0
+	}
+	var manifest struct {
+		Config struct {
+			Size int64 `json:"size"`
+		} `json:"config"`
+		Layers []struct {
+			Size int64 `json:"size"`
+		} `json:"layers"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&manifest); err != nil {
+		return 0
+	}
+	var total uint64
+	if manifest.Config.Size > 0 {
+		total += uint64(manifest.Config.Size)
+	}
+	for _, l := range manifest.Layers {
+		if l.Size > 0 {
+			total += uint64(l.Size)
+		}
+	}
+	return total
 }
 
 // pickFreeLocalPort returns the first unoccupied 127.0.0.1 TCP port in [startPort, endPort]

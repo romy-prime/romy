@@ -10,6 +10,7 @@ import (
 
 	"romy/internal/config"
 	"romy/internal/connectors"
+	"romy/internal/memory"
 	"romy/internal/modelcatalog"
 )
 
@@ -79,6 +80,8 @@ type PipelineExecuteRequest struct {
 	Scheduler      string                   `json:"scheduler,omitempty"`
 	BatchSize      int                      `json:"batch_size,omitempty"`
 	Workflow       json.RawMessage          `json:"workflow,omitempty"`
+	SessionID      string                   `json:"session_id,omitempty"`
+	DisableMemory  bool                     `json:"disable_memory,omitempty"`
 }
 
 // PipelineExecuteResponse returns normalized output together with the exact
@@ -91,6 +94,7 @@ type PipelineExecuteResponse struct {
 	Model           string                      `json:"model"`
 	SelectionMode   string                      `json:"selection_mode"`
 	SelectionReason string                      `json:"selection_reason"`
+	RecalledContext []memory.RecallHit          `json:"recalled_context,omitempty"`
 	Output          string                      `json:"output"`
 	Message         *connectors.ChatMessage     `json:"message,omitempty"`
 	Images          []connectors.GeneratedImage `json:"images,omitempty"`
@@ -452,6 +456,7 @@ func (s *Service) ExecutePipeline(ctx context.Context, req PipelineExecuteReques
 		if systemPrompt == "" {
 			systemPrompt = eval.Pipeline.DefaultSystem
 		}
+		enrichedSystem, recalled := s.enrichChatSystemPrompt(ctx, req, pipelineID, systemPrompt)
 		hasSystem := false
 		for _, m := range req.Messages {
 			if m.Role == "system" {
@@ -459,8 +464,8 @@ func (s *Service) ExecutePipeline(ctx context.Context, req PipelineExecuteReques
 				break
 			}
 		}
-		if systemPrompt != "" && !hasSystem {
-			messages = append(messages, connectors.ChatMessage{Role: "system", Content: systemPrompt})
+		if enrichedSystem != "" && !hasSystem {
+			messages = append(messages, connectors.ChatMessage{Role: "system", Content: enrichedSystem})
 		}
 		messages = append(messages, req.Messages...)
 		if strings.TrimSpace(req.Prompt) != "" {
@@ -477,6 +482,12 @@ func (s *Service) ExecutePipeline(ctx context.Context, req PipelineExecuteReques
 		if err != nil {
 			return PipelineExecuteResponse{}, err
 		}
+		if eng := s.memoryEngine(); eng != nil && !req.DisableMemory {
+			if latest := extractLatestUserText(req); latest != "" {
+				eng.RecordTurn(req.SessionID, "user", latest, pipelineID)
+			}
+			eng.RecordTurn(req.SessionID, "assistant", res.Message.Content, selectedModel)
+		}
 		msg := res.Message
 		return PipelineExecuteResponse{
 			PipelineID:      pipelineID,
@@ -485,7 +496,8 @@ func (s *Service) ExecutePipeline(ctx context.Context, req PipelineExecuteReques
 			Provider:        selectedProvider,
 			Model:           selectedModel,
 			SelectionMode:   selectionMode,
-			SelectionReason: selectionReason,
+			SelectionReason: selectionReason + formatRecallSummary(recalled),
+			RecalledContext: recalled,
 			Output:          res.Message.Content,
 			Message:         &msg,
 			Done:            res.Done,
@@ -540,6 +552,9 @@ func (s *Service) ExecutePipeline(ctx context.Context, req PipelineExecuteReques
 		})
 		if err != nil {
 			return PipelineExecuteResponse{}, err
+		}
+		if !req.DisableMemory {
+			s.captureGeneratedMedia(req.SessionID, req.Prompt, req.NegativePrompt, selectedModel, res.Seed, res.Images)
 		}
 		return PipelineExecuteResponse{
 			PipelineID:      pipelineID,

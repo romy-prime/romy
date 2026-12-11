@@ -50,6 +50,9 @@ func main() {
 	if len(confHierarchy.FilesRead) > 0 {
 		logger.Info("loaded Romy configuration hierarchy", "files", confHierarchy.FilesRead)
 	}
+	if err := service.ReloadMemoryEngine(); err != nil {
+		logger.Warn("reload 5-layer memory engine after .conf hierarchy", "error", err)
+	}
 
 	addr := strings.TrimSpace(os.Getenv("ROMY_LISTEN_ADDR"))
 	if addr == "" {
@@ -72,6 +75,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	service.StartMemoryBackground(ctx)
 	for _, runtimeErr := range service.AutoStartRuntimes(ctx) {
 		logger.Warn("provider auto-start failed", "error", runtimeErr)
 	}

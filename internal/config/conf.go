@@ -18,25 +18,92 @@ const (
 	DefaultSystemRoot     = "/var/lib/romycore"
 )
 
-// MemoryTierSettings configures Romy's volatile RAM working-memory tier
-// (e.g. a size-capped tmpfs mount) used to accelerate context retrieval and
-// processing without SSD write amplification.
+// MemoryTierSettings configures Romy's 5-layer Memory, Context & Knowledge Engine:
+// the volatile RAM working-memory tier (tmpfs), warm/deep retention policy,
+// active enrichment & background curation behavior, modality-preserving media
+// defaults, and optional external Knowledge Library endpoint.
 type MemoryTierSettings struct {
-	Enabled    bool   `json:"enabled"`
-	Backend    string `json:"backend"`     // tmpfs (default) or zram
-	MountPoint string `json:"mount_point"` // e.g. /run/romycore/working-memory
-	MaxSizeMB  int    `json:"max_size_mb"` // hardware-aware cap, e.g. 4096
-	Volatile   bool   `json:"volatile"`    // always true for RAM acceleration layer
+	Enabled                   bool   `json:"enabled"`
+	Backend                   string `json:"backend"`     // tmpfs (default) or zram
+	MountPoint                string `json:"mount_point"` // e.g. /run/romycore/working-memory
+	MaxSizeMB                 int    `json:"max_size_mb"` // hardware-aware cap, e.g. 4096
+	Volatile                  bool   `json:"volatile"`    // always true for RAM acceleration layer
+	WarmRetentionDays         int    `json:"warm_retention_days,omitempty"`
+	IdleConsolidateSeconds    int    `json:"idle_consolidate_seconds,omitempty"`
+	EnrichmentEnabled         *bool  `json:"enrichment_enabled,omitempty"`
+	BackgroundCurationEnabled *bool  `json:"background_curation_enabled,omitempty"`
+	MediaWebPMaxEdge          int    `json:"media_webp_max_edge,omitempty"`
+	MediaWebPQuality          int    `json:"media_webp_quality,omitempty"`
+	KnowledgeLibraryURL       string `json:"knowledge_library_url,omitempty"`
 }
+
+func boolPtr(v bool) *bool { return &v }
 
 func DefaultMemoryTierSettings() MemoryTierSettings {
 	return MemoryTierSettings{
-		Enabled:    false,
-		Backend:    "tmpfs",
-		MountPoint: "/run/romycore/working-memory",
-		MaxSizeMB:  4096,
-		Volatile:   true,
+		Enabled:                   false,
+		Backend:                   "tmpfs",
+		MountPoint:                "/run/romycore/working-memory",
+		MaxSizeMB:                 4096,
+		Volatile:                  true,
+		WarmRetentionDays:         90,
+		IdleConsolidateSeconds:    120,
+		EnrichmentEnabled:         boolPtr(true),
+		BackgroundCurationEnabled: boolPtr(true),
+		MediaWebPMaxEdge:          1280,
+		MediaWebPQuality:          82,
 	}
+}
+
+// EffectiveWarmRetentionDays returns the warm SSD aging threshold in days.
+func (m MemoryTierSettings) EffectiveWarmRetentionDays() int {
+	if m.WarmRetentionDays <= 0 {
+		return 90
+	}
+	return m.WarmRetentionDays
+}
+
+// EffectiveIdleConsolidateSeconds returns the idle threshold before romy-learn
+// batches active session context for curation.
+func (m MemoryTierSettings) EffectiveIdleConsolidateSeconds() int {
+	if m.IdleConsolidateSeconds <= 0 {
+		return 120
+	}
+	return m.IdleConsolidateSeconds
+}
+
+// IsEnrichmentEnabled reports whether active conversational context enrichment
+// (romy-think) is enabled (defaults to true).
+func (m MemoryTierSettings) IsEnrichmentEnabled() bool {
+	if m.EnrichmentEnabled == nil {
+		return true
+	}
+	return *m.EnrichmentEnabled
+}
+
+// IsBackgroundCurationEnabled reports whether asynchronous curation & lifecycle
+// processing (romy-learn / Context Manager) is enabled (defaults to true).
+func (m MemoryTierSettings) IsBackgroundCurationEnabled() bool {
+	if m.BackgroundCurationEnabled == nil {
+		return true
+	}
+	return *m.BackgroundCurationEnabled
+}
+
+// EffectiveMediaWebPMaxEdge returns the maximum pixel edge for stored WebP previews.
+func (m MemoryTierSettings) EffectiveMediaWebPMaxEdge() int {
+	if m.MediaWebPMaxEdge <= 0 {
+		return 1280
+	}
+	return m.MediaWebPMaxEdge
+}
+
+// EffectiveMediaWebPQuality returns the WebP encoding quality (1-100).
+func (m MemoryTierSettings) EffectiveMediaWebPQuality() int {
+	if m.MediaWebPQuality <= 0 || m.MediaWebPQuality > 100 {
+		return 82
+	}
+	return m.MediaWebPQuality
 }
 
 // ConfHierarchy represents the merged Linux /etc/romycore.conf baseline plus
@@ -281,6 +348,12 @@ func ValidateConfHierarchy(h *ConfHierarchy) error {
 		{"storage", "stage_archive_on_demand"},
 		{"memory_tier", "enabled"},
 		{"memory_tier", "volatile"},
+		{"memory_tier", "enrichment_enabled"},
+		{"memory_tier", "background_curation_enabled"},
+		{"memory", "enabled"},
+		{"memory", "volatile"},
+		{"memory", "enrichment_enabled"},
+		{"memory", "background_curation_enabled"},
 	} {
 		if raw, ok := h.Get(boolKey[0], boolKey[1]); ok && raw != "" {
 			if _, err := parseConfBool(raw); err != nil {
@@ -289,17 +362,33 @@ func ValidateConfHierarchy(h *ConfHierarchy) error {
 			}
 		}
 	}
-	if backend, ok := h.Get("memory_tier", "backend"); ok && backend != "" {
-		switch strings.ToLower(backend) {
-		case "tmpfs", "zram":
-		default:
-			return fmt.Errorf("memory_tier.backend (%s): must be 'tmpfs' or 'zram', got %q", h.Provenance["memory_tier.backend"], backend)
+	for _, sec := range []string{"memory_tier", "memory"} {
+		if backend, ok := h.Get(sec, "backend"); ok && backend != "" {
+			switch strings.ToLower(backend) {
+			case "tmpfs", "zram":
+			default:
+				return fmt.Errorf("%s.backend (%s): must be 'tmpfs' or 'zram', got %q", sec, h.Provenance[sec+".backend"], backend)
+			}
 		}
-	}
-	if rawSize, ok := h.Get("memory_tier", "max_size_mb"); ok && rawSize != "" {
-		n, err := strconv.Atoi(rawSize)
-		if err != nil || n < 0 {
-			return fmt.Errorf("memory_tier.max_size_mb (%s): must be a non-negative integer in MiB, got %q", h.Provenance["memory_tier.max_size_mb"], rawSize)
+		for _, intKey := range []struct {
+			key   string
+			label string
+			min   int
+			max   int
+		}{
+			{"max_size_mb", "non-negative integer in MiB", 0, 1048576},
+			{"warm_retention_days", "positive integer days", 1, 3650},
+			{"idle_consolidate_seconds", "positive integer seconds", 5, 86400},
+			{"media_webp_max_edge", "integer pixels (128-8192)", 128, 8192},
+			{"media_webp_quality", "integer quality (1-100)", 1, 100},
+		} {
+			if rawVal, ok := h.Get(sec, intKey.key); ok && rawVal != "" {
+				n, err := strconv.Atoi(rawVal)
+				if err != nil || n < intKey.min || n > intKey.max {
+					id := sec + "." + intKey.key
+					return fmt.Errorf("%s (%s): must be a %s, got %q", id, h.Provenance[id], intKey.label, rawVal)
+				}
+			}
 		}
 	}
 	return nil
@@ -514,31 +603,61 @@ func ApplyConfHierarchy(cfg *Config, h *ConfHierarchy) (string, error) {
 		}
 	}
 
-	// Volatile RAM working-memory tier settings.
+	// Volatile RAM working-memory tier & memory engine settings.
+	// Supports both [memory_tier] and [memory] sections for operator convenience.
 	if cfg.MemoryTier.Backend == "" {
 		cfg.MemoryTier = DefaultMemoryTierSettings()
 	}
-	if v, ok := h.Get("memory_tier", "enabled"); ok && strings.TrimSpace(v) != "" {
-		b, _ := parseConfBool(v)
-		cfg.MemoryTier.Enabled = b
-	}
-	if v, ok := h.Get("memory_tier", "backend"); ok && strings.TrimSpace(v) != "" {
-		cfg.MemoryTier.Backend = strings.ToLower(strings.TrimSpace(v))
-	}
-	if v, ok := h.Get("memory_tier", "mount_point"); ok && strings.TrimSpace(v) != "" {
-		abs, err := ExpandUserPath(v)
-		if err != nil {
-			return "", fmt.Errorf("memory_tier.mount_point: %w", err)
+	for _, sec := range []string{"memory_tier", "memory"} {
+		if v, ok := h.Get(sec, "enabled"); ok && strings.TrimSpace(v) != "" {
+			b, _ := parseConfBool(v)
+			cfg.MemoryTier.Enabled = b
 		}
-		cfg.MemoryTier.MountPoint = abs
+		if v, ok := h.Get(sec, "backend"); ok && strings.TrimSpace(v) != "" {
+			cfg.MemoryTier.Backend = strings.ToLower(strings.TrimSpace(v))
+		}
+		if v, ok := h.Get(sec, "mount_point"); ok && strings.TrimSpace(v) != "" {
+			abs, err := ExpandUserPath(v)
+			if err != nil {
+				return "", fmt.Errorf("%s.mount_point: %w", sec, err)
+			}
+			cfg.MemoryTier.MountPoint = abs
+		}
+		if v, ok := h.Get(sec, "max_size_mb"); ok && strings.TrimSpace(v) != "" {
+			n, _ := strconv.Atoi(strings.TrimSpace(v))
+			cfg.MemoryTier.MaxSizeMB = n
+		}
+		if v, ok := h.Get(sec, "volatile"); ok && strings.TrimSpace(v) != "" {
+			b, _ := parseConfBool(v)
+			cfg.MemoryTier.Volatile = b
+		}
+		if v, ok := h.Get(sec, "warm_retention_days"); ok && strings.TrimSpace(v) != "" {
+			n, _ := strconv.Atoi(strings.TrimSpace(v))
+			cfg.MemoryTier.WarmRetentionDays = n
+		}
+		if v, ok := h.Get(sec, "idle_consolidate_seconds"); ok && strings.TrimSpace(v) != "" {
+			n, _ := strconv.Atoi(strings.TrimSpace(v))
+			cfg.MemoryTier.IdleConsolidateSeconds = n
+		}
+		if v, ok := h.Get(sec, "enrichment_enabled"); ok && strings.TrimSpace(v) != "" {
+			b, _ := parseConfBool(v)
+			cfg.MemoryTier.EnrichmentEnabled = boolPtr(b)
+		}
+		if v, ok := h.Get(sec, "background_curation_enabled"); ok && strings.TrimSpace(v) != "" {
+			b, _ := parseConfBool(v)
+			cfg.MemoryTier.BackgroundCurationEnabled = boolPtr(b)
+		}
+		if v, ok := h.Get(sec, "media_webp_max_edge"); ok && strings.TrimSpace(v) != "" {
+			n, _ := strconv.Atoi(strings.TrimSpace(v))
+			cfg.MemoryTier.MediaWebPMaxEdge = n
+		}
+		if v, ok := h.Get(sec, "media_webp_quality"); ok && strings.TrimSpace(v) != "" {
+			n, _ := strconv.Atoi(strings.TrimSpace(v))
+			cfg.MemoryTier.MediaWebPQuality = n
+		}
 	}
-	if v, ok := h.Get("memory_tier", "max_size_mb"); ok && strings.TrimSpace(v) != "" {
-		n, _ := strconv.Atoi(strings.TrimSpace(v))
-		cfg.MemoryTier.MaxSizeMB = n
-	}
-	if v, ok := h.Get("memory_tier", "volatile"); ok && strings.TrimSpace(v) != "" {
-		b, _ := parseConfBool(v)
-		cfg.MemoryTier.Volatile = b
+	if v, ok := h.Get("knowledge", "external_library_url"); ok {
+		cfg.MemoryTier.KnowledgeLibraryURL = strings.TrimSpace(v)
 	}
 
 	cfg.ConfigSources = append([]string{}, h.FilesRead...)

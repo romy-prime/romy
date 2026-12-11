@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -206,7 +207,7 @@ func (s *Service) appendDynamicCatalogModels(
 				continue
 			}
 			st := strings.ToLower(strings.TrimSpace(j.Status))
-			if st != "queued" && st != "running" && st != "failed" {
+			if st != "queued" && st != "running" && st != "cancelling" && st != "failed" {
 				continue
 			}
 			modelRef := strings.TrimSpace(j.Model)
@@ -232,6 +233,7 @@ func (s *Service) appendDynamicCatalogModels(
 // updates live while downloads/installs run.
 func (s *Service) annotateCatalogInstallStates(items []advisor.CatalogFitResult) {
 	var recentJobs []struct {
+		id       string
 		typ      string
 		name     string
 		model    string
@@ -246,6 +248,7 @@ func (s *Service) annotateCatalogInstallStates(items []advisor.CatalogFitResult)
 				continue
 			}
 			recentJobs = append(recentJobs, struct {
+				id       string
 				typ      string
 				name     string
 				model    string
@@ -254,6 +257,7 @@ func (s *Service) annotateCatalogInstallStates(items []advisor.CatalogFitResult)
 				message  string
 				errText  string
 			}{
+				id:       j.ID,
 				typ:      j.Type,
 				name:     strings.ToLower(strings.TrimSpace(j.Name)),
 				model:    strings.ToLower(strings.TrimSpace(j.Model)),
@@ -293,8 +297,14 @@ func (s *Service) annotateCatalogInstallStates(items []advisor.CatalogFitResult)
 			switch j.status {
 			case "queued", "running":
 				it.InstallState = "installing"
+				it.InstallJobID = j.id
 				it.InstallProgress = j.progress
 				it.InstallMessage = j.message
+			case "cancelling":
+				it.InstallState = "cancelling"
+				it.InstallJobID = j.id
+				it.InstallProgress = j.progress
+				it.InstallMessage = "Cancelling download…"
 			case "failed":
 				it.InstallState = "failed"
 				if j.errText != "" {
@@ -306,6 +316,56 @@ func (s *Service) annotateCatalogInstallStates(items []advisor.CatalogFitResult)
 			break
 		}
 	}
+}
+
+// AdvisorReview builds Coach's complete audit of the installed model store:
+// workflow breakdown per model, overlap detection, reclaimable space, and an
+// optional concise Coach LLM summary when a managed Coach pipe is available.
+func (s *Service) AdvisorReview(ctx context.Context) advisor.ModelStoreReview {
+	cat := s.AdvisorCatalog(ctx, "")
+	cfg := s.Config.Snapshot()
+	assignMap := make(map[string]string, len(cfg.Assignments))
+	for capID, a := range cfg.Assignments {
+		if strings.TrimSpace(a.Model) != "" {
+			assignMap[capID] = a.Model
+		}
+	}
+	rev := advisor.BuildModelStoreReview(cat.HardwareProfile, cat.Items, assignMap)
+
+	// Optionally ask Coach for a concise, friendly 3-sentence workflow summary.
+	if rev.InstalledCount > 0 {
+		runner := serviceModelRunner{svc: s}
+		var b strings.Builder
+		fmt.Fprintf(&b, "Host hardware: %s\nInstalled models (%d):\n", rev.HardwareTier, rev.InstalledCount)
+		for _, it := range rev.Items {
+			fmt.Fprintf(&b, "- %s (%s, %.1f GiB, pipes: %s, verdict: %s): %s\n",
+				it.Name, it.RoleLabel, float64(it.SizeBytes)/(1024*1024*1024),
+				strings.Join(it.CompatiblePipes, "/"), it.Verdict, it.VerdictReason)
+		}
+		if len(rev.Overlaps) > 0 {
+			b.WriteString("\nDetected overlaps:\n")
+			for _, ov := range rev.Overlaps {
+				fmt.Fprintf(&b, "- %s: keep %s, trim %s (saves %.1f GiB)\n",
+					ov.GroupLabel, ov.KeepSuggestion, strings.Join(ov.TrimSuggestions, ", "),
+					float64(ov.ReclaimableBytes)/(1024*1024*1024))
+			}
+		}
+		cCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		sys := `You are Romy's Coach reviewing the user's installed local AI model store.
+Write a crisp, helpful 3-4 sentence plain-English summary highlighting:
+1) How well their current models cover their workflows (chat, coding, images, Coach routing),
+2) Any overlapping or oversized models they can safely trim to save SSD space, and
+3) One practical tip to keep their setup fast. No markdown headings or filler.`
+		if res, err := runner.RunRolePrompt(cCtx, "coach.advise", sys, b.String(), 220); err == nil {
+			if txt := strings.TrimSpace(res.Content); txt != "" {
+				rev.CoachSummary = txt
+				rev.UsedCoachLLM = true
+				rev.CoachModelUsed = res.Model
+			}
+		}
+	}
+	return rev
 }
 
 // AdvisorMatrix returns live compute-pipe workloads and the full installed-model

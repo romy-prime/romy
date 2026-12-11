@@ -72,6 +72,11 @@ void CoreApiClient::putJson(const QString &endpoint, const QJsonObject &body)
     sendJsonRequest(QByteArrayLiteral("PUT"), endpoint, body);
 }
 
+void CoreApiClient::patchJson(const QString &endpoint, const QJsonObject &body)
+{
+    sendJsonRequest(QByteArrayLiteral("PATCH"), endpoint, body);
+}
+
 void CoreApiClient::deleteJson(const QString &endpoint)
 {
     sendJsonRequest(QByteArrayLiteral("DELETE"), endpoint);

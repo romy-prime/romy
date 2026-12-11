@@ -8,18 +8,20 @@ import (
 	"strings"
 
 	"romy/internal/connectors"
+	"romy/internal/memory"
 )
 
 // PipelineSelection describes the resolved Romy-managed connector and model
 // chosen to execute a pipeline.
 type PipelineSelection struct {
-	PipelineID      string `json:"pipeline_id"`
-	OperationID     string `json:"operation_id"`
-	BackendID       string `json:"backend_id"`
-	Provider        string `json:"provider"`
-	Model           string `json:"model"`
-	SelectionMode   string `json:"selection_mode"`
-	SelectionReason string `json:"selection_reason"`
+	PipelineID      string             `json:"pipeline_id"`
+	OperationID     string             `json:"operation_id"`
+	BackendID       string             `json:"backend_id"`
+	Provider        string             `json:"provider"`
+	Model           string             `json:"model"`
+	SelectionMode   string             `json:"selection_mode"`
+	SelectionReason string             `json:"selection_reason"`
+	RecalledContext []memory.RecallHit `json:"recalled_context,omitempty"`
 }
 
 // ExecuteConnectorStream validates ownership and dispatches a streaming
@@ -242,6 +244,11 @@ func (s *Service) PreparePipelineStream(
 		if systemPrompt == "" {
 			systemPrompt = eval.Pipeline.DefaultSystem
 		}
+		enrichedSystem, recalled := s.enrichChatSystemPrompt(ctx, req, pipelineID, systemPrompt)
+		selection.RecalledContext = recalled
+		if len(recalled) > 0 {
+			selection.SelectionReason += formatRecallSummary(recalled)
+		}
 		hasSystem := false
 		for _, m := range req.Messages {
 			if m.Role == "system" {
@@ -249,8 +256,8 @@ func (s *Service) PreparePipelineStream(
 				break
 			}
 		}
-		if systemPrompt != "" && !hasSystem {
-			messages = append(messages, connectors.ChatMessage{Role: "system", Content: systemPrompt})
+		if enrichedSystem != "" && !hasSystem {
+			messages = append(messages, connectors.ChatMessage{Role: "system", Content: enrichedSystem})
 		}
 		messages = append(messages, req.Messages...)
 		if strings.TrimSpace(req.Prompt) != "" {
@@ -267,8 +274,26 @@ func (s *Service) PreparePipelineStream(
 		if err := chatReq.Validate(); err != nil {
 			return PipelineSelection{}, nil, err
 		}
+		latestUser := extractLatestUserText(req)
 		return selection, func(streamCtx context.Context, emit connectors.StreamCallback) error {
-			return s.GenerateChatStream(streamCtx, selectedBackendID, chatReq, emit)
+			var assistantBuf strings.Builder
+			err := s.GenerateChatStream(streamCtx, selectedBackendID, chatReq, func(ev connectors.StreamEvent) error {
+				if ev.Delta != "" {
+					assistantBuf.WriteString(ev.Delta)
+				}
+				return emit(ev)
+			})
+			if err == nil && !req.DisableMemory {
+				if eng := s.memoryEngine(); eng != nil {
+					if latestUser != "" {
+						eng.RecordTurn(req.SessionID, "user", latestUser, pipelineID)
+					}
+					if respText := strings.TrimSpace(assistantBuf.String()); respText != "" {
+						eng.RecordTurn(req.SessionID, "assistant", respText, selectedModel)
+					}
+				}
+			}
+			return err
 		}, nil
 
 	case connectors.GenerateOperationID:
@@ -310,7 +335,12 @@ func (s *Service) PreparePipelineStream(
 			return PipelineSelection{}, nil, err
 		}
 		return selection, func(streamCtx context.Context, emit connectors.StreamCallback) error {
-			return s.GenerateImageStream(streamCtx, selectedBackendID, imgReq, emit)
+			return s.GenerateImageStream(streamCtx, selectedBackendID, imgReq, func(ev connectors.StreamEvent) error {
+				if ev.Done && len(ev.Images) > 0 && !req.DisableMemory {
+					s.captureGeneratedMedia(req.SessionID, req.Prompt, req.NegativePrompt, selectedModel, ev.Seed, ev.Images)
+				}
+				return emit(ev)
+			})
 		}, nil
 
 	default:

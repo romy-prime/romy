@@ -20,6 +20,7 @@ public:
     void getJson(const QString &endpoint, const QUrlQuery &query);
     void postJson(const QString &endpoint, const QJsonObject &body);
     void putJson(const QString &endpoint, const QJsonObject &body);
+    void patchJson(const QString &endpoint, const QJsonObject &body);
     void deleteJson(const QString &endpoint);
 
     static QUrl endpointUrl(const QUrl &baseUrl, const QString &endpoint);

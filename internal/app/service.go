@@ -16,12 +16,14 @@ import (
 	"sync"
 	"time"
 
+	"romy/internal/advisor"
 	"romy/internal/capabilities"
 	"romy/internal/config"
 	"romy/internal/connectors"
 	"romy/internal/connectors/native"
 	"romy/internal/hardware"
 	"romy/internal/jobs"
+	"romy/internal/memory"
 	"romy/internal/modelcatalog"
 	"romy/internal/ownership"
 	"romy/internal/providers"
@@ -35,12 +37,16 @@ type Service struct {
 	Jobs                  *jobs.Manager
 	Ownership             *ownership.Ledger
 	Sessions              *sessions.Store
+	Memory                *memory.Engine
 	Providers             *providers.Registry
 	ConnectorExecution    *connectors.ExecutionRegistry
 	ConnectorObservations *connectors.ObservationStore
 	RuntimeManager        *runtimes.Manager
 	ObserveExecution      func(context.Context, string) hardware.ExecutionObservation
 	StoreCoordinator      *storage.Coordinator
+
+	stateDir string
+	memoryMu sync.RWMutex
 
 	pullsMu     sync.Mutex
 	pullCancels map[string]context.CancelFunc
@@ -84,11 +90,13 @@ func NewServiceWithAdapters(configPath, jobsPath string, providerAdapters []prov
 	lockDir := filepath.Join(filepath.Dir(jobsPath), "model-store-locks")
 	ledgerPath := ""
 	sessionsPath := ":memory:"
+	stateDir := ""
 	if strings.TrimSpace(jobsPath) == "" {
 		lockDir = filepath.Join(os.TempDir(), "romy-model-store-locks")
 	} else {
-		ledgerPath = filepath.Join(filepath.Dir(jobsPath), "ownership-ledger.json")
-		sessionsPath = filepath.Join(filepath.Dir(jobsPath), "sessions.db")
+		stateDir = filepath.Dir(jobsPath)
+		ledgerPath = filepath.Join(stateDir, "ownership-ledger.json")
+		sessionsPath = filepath.Join(stateDir, "sessions.db")
 	}
 	ledger, err := ownership.NewLedger(ledgerPath)
 	if err != nil {
@@ -98,7 +106,11 @@ func NewServiceWithAdapters(configPath, jobsPath string, providerAdapters []prov
 	if err != nil {
 		return nil, fmt.Errorf("initialize SQLite session store: %w", err)
 	}
-	s := &Service{Config: store, Jobs: jm, Ownership: ledger, Sessions: sessionStore, Providers: providerRegistry, ConnectorExecution: connectorExecution, ConnectorObservations: connectors.NewObservationStore(), RuntimeManager: runtimes.NewManager(store), ObserveExecution: hardware.ObserveBackendExecution, StoreCoordinator: storage.NewCoordinator(lockDir), pullCancels: make(map[string]context.CancelFunc)}
+	s := &Service{Config: store, Jobs: jm, Ownership: ledger, Sessions: sessionStore, Providers: providerRegistry, ConnectorExecution: connectorExecution, ConnectorObservations: connectors.NewObservationStore(), RuntimeManager: runtimes.NewManager(store), ObserveExecution: hardware.ObserveBackendExecution, StoreCoordinator: storage.NewCoordinator(lockDir), stateDir: stateDir, pullCancels: make(map[string]context.CancelFunc)}
+	if err := s.ReloadMemoryEngine(); err != nil {
+		_ = sessionStore.Close()
+		return nil, fmt.Errorf("initialize 5-layer memory engine: %w", err)
+	}
 	if err := s.bootstrapIfEmpty(); err != nil {
 		return nil, err
 	}
@@ -261,6 +273,11 @@ func (s *Service) Close(ctx context.Context) error {
 	}
 	if s.Sessions != nil {
 		if err := s.Sessions.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if eng := s.memoryEngine(); eng != nil {
+		if err := eng.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -891,7 +908,7 @@ func (s *Service) CancelJob(jobID string) error {
 	if !ok {
 		return fmt.Errorf("job %q not found", jobID)
 	}
-	if job.Type != "model.install" && job.Type != "model.import" {
+	if job.Type != "model.install" && job.Type != "model.import" && job.Type != "catalog.install" {
 		return fmt.Errorf("cancellation is not yet supported for job type %q", job.Type)
 	}
 	if job.Status != "queued" && job.Status != "running" {
@@ -1091,10 +1108,17 @@ func (s *Service) Capabilities() []capabilities.Capability      { return capabil
 // documents model pulls through the local API, not a stable public catalogue API;
 // this HTML adapter is deliberately isolated and may need adjustment if the site changes.
 type CatalogResult struct {
-	Name    string `json:"name"`
-	URL     string `json:"url"`
-	Summary string `json:"summary,omitempty"`
-	Source  string `json:"source"`
+	Name            string `json:"name"`
+	URL             string `json:"url"`
+	Summary         string `json:"summary,omitempty"`
+	Source          string `json:"source"`
+	Supported       bool   `json:"supported"`
+	TierColor       string `json:"tier_color,omitempty"`     // green, orange, red
+	Compatibility   string `json:"compatibility,omitempty"`  // e.g. All 3 pipes, 1 of 3 pipes, Won't run here
+	EstimatedBytes  uint64 `json:"estimated_bytes,omitempty"`
+	ParamLabel      string `json:"param_label,omitempty"`
+	AlreadyInstalled bool  `json:"already_installed,omitempty"`
+	Reason          string `json:"reason,omitempty"`
 }
 
 var catalogAnchorRE = regexp.MustCompile(`(?is)<a[^>]+href=["'](/library/[^"'?#]+)["'][^>]*>(.*?)</a>`)
@@ -1123,6 +1147,14 @@ func (s *Service) SearchCatalog(ctx context.Context, query string) ([]CatalogRes
 	if err != nil {
 		return nil, err
 	}
+
+	// Grade every search result against this machine's real hardware BEFORE the
+	// user ever clicks Download so oversized models are flagged upfront.
+	hwReport := s.Hardware(ctx)
+	profile := advisor.BuildHardwareProfile(hwReport)
+	_, installedSet := s.collectLivePipes(ctx)
+	adapters := s.availableAdapterMap()
+
 	matches := catalogAnchorRE.FindAllSubmatch(body, -1)
 	seen := map[string]bool{}
 	out := make([]CatalogResult, 0, len(matches))
@@ -1142,7 +1174,36 @@ func (s *Service) SearchCatalog(ctx context.Context, query string) ([]CatalogRes
 		if len(summary) > 360 {
 			summary = summary[:360] + "…"
 		}
-		out = append(out, CatalogResult{Name: name, URL: "https://ollama.com" + path, Summary: summary, Source: "Ollama Library website"})
+		estBytes, paramLbl := advisor.EstimateOllamaModelWeight(name, summary)
+		dyn := advisor.SynthesizeOllamaCatalogItem(name, estBytes)
+		fit := advisor.EvaluateCatalogItem(dyn, profile, installedSet, adapters)
+		compatLabel := "Won't run here"
+		if fit.TierColor == "green" {
+			if fit.TotalPipesCount > 1 {
+				compatLabel = fmt.Sprintf("All %d pipes", fit.TotalPipesCount)
+			} else {
+				compatLabel = "Ready"
+			}
+		} else if fit.TierColor == "orange" {
+			if fit.TotalPipesCount > 1 {
+				compatLabel = fmt.Sprintf("%d of %d pipes", fit.CompatiblePipesCount, fit.TotalPipesCount)
+			} else {
+				compatLabel = "Tight fit"
+			}
+		}
+		out = append(out, CatalogResult{
+			Name:             name,
+			URL:              "https://ollama.com" + path,
+			Summary:          summary,
+			Source:           "Ollama Library website",
+			Supported:        fit.Selectable,
+			TierColor:        fit.TierColor,
+			Compatibility:    compatLabel,
+			EstimatedBytes:   estBytes,
+			ParamLabel:       paramLbl,
+			AlreadyInstalled: fit.AlreadyInstalled,
+			Reason:           fit.Reason,
+		})
 	}
 	return out, nil
 }

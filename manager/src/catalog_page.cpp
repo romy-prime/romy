@@ -4,6 +4,8 @@
 #include <QBrush>
 #include <QColor>
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -11,6 +13,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QTimer>
@@ -116,20 +119,28 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     auto *catActions = new QHBoxLayout;
     installCatalogButton_ = new QPushButton(tr("Install Selected Compatible Item…"), catGroup);
     installCatalogButton_->setEnabled(false);
+    cancelDownloadButton_ = new QPushButton(tr("Cancel Download"), catGroup);
+    cancelDownloadButton_->setEnabled(false);
+    cancelDownloadButton_->setVisible(false);
+    coachReviewButton_ = new QPushButton(tr("Review Installed Models with Coach…"), catGroup);
+    coachReviewButton_->setObjectName(QStringLiteral("primaryBtn"));
+    coachReviewButton_->setToolTip(tr("Have Coach inspect your installed models for overlaps, trim opportunities, and workflow breakdowns."));
     catActions->addWidget(installCatalogButton_);
+    catActions->addWidget(cancelDownloadButton_);
     catActions->addStretch(1);
+    catActions->addWidget(coachReviewButton_);
 
     catLayout->addWidget(catalogTable_, 1);
     catLayout->addLayout(catActions);
     layout->addWidget(catGroup, 2);
 
     // Live Ollama Library Search
-    auto *libGroup = new QGroupBox(tr("Search Ollama Library (Additional Models)"), this);
+    auto *libGroup = new QGroupBox(tr("Search Ollama Library (Hardware-Gated Additional Models)"), this);
     auto *libLayout = new QVBoxLayout(libGroup);
     auto *searchRow = new QHBoxLayout;
     librarySearchEdit_ = new QLineEdit(libGroup);
     librarySearchEdit_->setClearButtonEnabled(true);
-    librarySearchEdit_->setPlaceholderText(tr("Search Ollama Library (e.g. qwen2.5, mistral, llama3.2, gemma2)…"));
+    librarySearchEdit_->setPlaceholderText(tr("Search Ollama Library (e.g. qwen2.5, dolphin3, mistral, llama3.2, gemma2)…"));
     auto *searchBtn = new QPushButton(tr("Search"), libGroup);
     installLibraryButton_ = new QPushButton(tr("Download Selected Result…"), libGroup);
     installLibraryButton_->setEnabled(false);
@@ -139,11 +150,13 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     libLayout->addLayout(searchRow);
 
     libraryTable_ = new QTableWidget(libGroup);
-    initCatalogTable(libraryTable_, {tr("Model"), tr("Summary"), tr("Source")});
+    initCatalogTable(libraryTable_, {tr("Model"), tr("Est. Size"), tr("Compatibility"), tr("Hardware Fit"), tr("Summary")});
     libraryTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    libraryTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    libraryTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     libraryTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    libraryTable_->setMaximumHeight(150);
+    libraryTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    libraryTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
+    libraryTable_->setMaximumHeight(170);
     libLayout->addWidget(libraryTable_);
     layout->addWidget(libGroup, 1);
 
@@ -157,11 +170,11 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     connect(filterEdit_, &QLineEdit::textChanged, this, [this](const QString &) { populateCatalog(); });
     connect(catalogTable_, &QTableWidget::itemSelectionChanged, this, &CatalogPage::updateActionButtons);
     connect(installCatalogButton_, &QPushButton::clicked, this, &CatalogPage::installSelectedItem);
+    connect(cancelDownloadButton_, &QPushButton::clicked, this, &CatalogPage::cancelSelectedDownload);
+    connect(coachReviewButton_, &QPushButton::clicked, this, &CatalogPage::requestCoachReview);
     connect(searchBtn, &QPushButton::clicked, this, &CatalogPage::searchOllamaLibrary);
     connect(librarySearchEdit_, &QLineEdit::returnPressed, this, &CatalogPage::searchOllamaLibrary);
-    connect(libraryTable_, &QTableWidget::itemSelectionChanged, this, [this]() {
-        installLibraryButton_->setEnabled(libraryTable_->currentRow() >= 0);
-    });
+    connect(libraryTable_, &QTableWidget::itemSelectionChanged, this, &CatalogPage::updateLibraryButtons);
     connect(installLibraryButton_, &QPushButton::clicked, this, &CatalogPage::installLibrarySelection);
 
     if (api_) {
@@ -221,10 +234,14 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         populateCatalog();
         bool anyInstalling = false;
         for (const QJsonValue &v : catalogItems_) {
-            if (v.toObject().value(QStringLiteral("install_state")).toString() == QStringLiteral("installing")) {
+            const QString st = v.toObject().value(QStringLiteral("install_state")).toString();
+            if (st == QStringLiteral("installing") || st == QStringLiteral("cancelling")) {
                 anyInstalling = true;
                 break;
             }
+        }
+        if (cancelDownloadButton_) {
+            cancelDownloadButton_->setVisible(anyInstalling);
         }
         if (installPollTimer_) {
             if (anyInstalling && !installPollTimer_->isActive()) {
@@ -249,13 +266,77 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
     if (endpoint == QStringLiteral("catalog/ollama/search")) {
         libraryResults_ = response.value(QStringLiteral("results")).toArray();
         libraryTable_->setRowCount(libraryResults_.size());
+        int supportedCount = 0;
         for (int row = 0; row < libraryResults_.size(); ++row) {
             const QJsonObject r = libraryResults_.at(row).toObject();
-            libraryTable_->setItem(row, 0, roItem(r.value(QStringLiteral("name")).toString()));
-            libraryTable_->setItem(row, 1, roItem(r.value(QStringLiteral("summary")).toString()));
-            libraryTable_->setItem(row, 2, roItem(r.value(QStringLiteral("source")).toString()));
+            const bool supported = r.value(QStringLiteral("supported")).toBool(true);
+            const QString tierColor = r.value(QStringLiteral("tier_color")).toString();
+            const double estBytes = r.value(QStringLiteral("estimated_bytes")).toDouble();
+            const QString paramLbl = r.value(QStringLiteral("param_label")).toString();
+            QString sizeText = fmtSize(estBytes);
+            if (!paramLbl.isEmpty()) {
+                sizeText = QStringLiteral("%1 (%2)").arg(sizeText, paramLbl);
+            }
+            QString compatText = QStringLiteral("● ") + r.value(QStringLiteral("compatibility")).toString(
+                supported ? tr("Compatible") : tr("Won't run here"));
+            if (r.value(QStringLiteral("already_installed")).toBool()) {
+                compatText += tr(" (Installed)");
+            }
+            if (supported) {
+                ++supportedCount;
+            }
+
+            QList<QTableWidgetItem *> cols = {
+                roItem(r.value(QStringLiteral("name")).toString()),
+                roItem(sizeText),
+                roItem(compatText),
+                roItem(r.value(QStringLiteral("reason")).toString()),
+                roItem(r.value(QStringLiteral("summary")).toString()),
+            };
+            for (int c = 0; c < cols.size(); ++c) {
+                if (!supported || tierColor == QStringLiteral("red")) {
+                    cols[c]->setForeground(QBrush(QColor(c == 2 ? QStringLiteral("#f87171") : QStringLiteral("#64748b"))));
+                } else if (tierColor == QStringLiteral("green")) {
+                    if (c == 2) cols[c]->setForeground(QBrush(QColor(QStringLiteral("#34d399"))));
+                } else if (tierColor == QStringLiteral("orange")) {
+                    if (c == 2) cols[c]->setForeground(QBrush(QColor(QStringLiteral("#fb923c"))));
+                }
+                libraryTable_->setItem(row, c, cols[c]);
+            }
         }
-        statusLabel_->setText(tr("Found %1 Ollama Library result(s).").arg(libraryResults_.size()));
+        updateLibraryButtons();
+        statusLabel_->setText(
+            tr("Found %1 Ollama Library result(s): %2 compatible with your hardware, %3 incompatible (blocked before download).")
+                .arg(libraryResults_.size())
+                .arg(supportedCount)
+                .arg(libraryResults_.size() - supportedCount));
+        return;
+    }
+
+    if (endpoint.startsWith(QStringLiteral("jobs/")) && endpoint.endsWith(QStringLiteral("/cancel"))) {
+        statusLabel_->setText(tr("Cancellation requested — stopping active download…"));
+        if (installPollTimer_ && !installPollTimer_->isActive()) {
+            installPollTimer_->start();
+        }
+        refresh();
+        return;
+    }
+
+    if (endpoint == QStringLiteral("advisor/review")) {
+        coachReviewButton_->setEnabled(true);
+        coachReviewButton_->setText(tr("Review Installed Models with Coach…"));
+        statusLabel_->setText(tr("Coach review ready."));
+        showCoachReviewDialog(response.value(QStringLiteral("review")).toObject());
+        return;
+    }
+
+    if (endpoint == QStringLiteral("advisor/catalog/uninstall")) {
+        statusLabel_->setText(response.value(QStringLiteral("message")).toString(tr("Model removed from store.")));
+        refresh();
+        if (reopenReviewAfterUninstall_) {
+            reopenReviewAfterUninstall_ = false;
+            requestCoachReview();
+        }
         return;
     }
 
@@ -282,11 +363,21 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
 
 void CatalogPage::handleFailure(const QString &endpoint, const QString &message)
 {
+    if (endpoint == QStringLiteral("advisor/review")) {
+        coachReviewButton_->setEnabled(true);
+        coachReviewButton_->setText(tr("Review Installed Models with Coach…"));
+    }
     if (endpoint == QStringLiteral("advisor/catalog")
         || endpoint == QStringLiteral("advisor/catalog/install")
+        || endpoint == QStringLiteral("advisor/catalog/uninstall")
+        || endpoint == QStringLiteral("advisor/review")
         || endpoint == QStringLiteral("catalog/ollama/search")
+        || endpoint.endsWith(QStringLiteral("/cancel"))
         || endpoint.endsWith(QStringLiteral("/models/install"))) {
         statusLabel_->setText(tr("Error (%1): %2").arg(endpoint, message));
+        if (endpoint == QStringLiteral("advisor/catalog/install") || endpoint == QStringLiteral("advisor/catalog/uninstall")) {
+            QMessageBox::warning(this, tr("Software Center"), message);
+        }
     }
 }
 
@@ -396,6 +487,9 @@ void CatalogPage::populateCatalog()
             if (!installMsg.isEmpty()) {
                 reasonText = installMsg;
             }
+        } else if (installState == QStringLiteral("cancelling")) {
+            statusText = tr("Cancelling…");
+            reasonText = tr("Stopping download and cleaning up…");
         } else if (installState == QStringLiteral("failed")) {
             statusText = tr("Failed (Retry)");
             if (!installMsg.isEmpty()) {
@@ -418,8 +512,12 @@ void CatalogPage::populateCatalog()
         };
 
         for (int c = 0; c < cols.size(); ++c) {
+            const bool activeDownload = (installState == QStringLiteral("installing") || installState == QStringLiteral("cancelling"));
             if (tierColor == QStringLiteral("red") || !selectable) {
-                cols[c]->setFlags(cols[c]->flags() & ~Qt::ItemIsSelectable);
+                // Keep actively downloading rows selectable so the user can always click Cancel Download!
+                if (!activeDownload) {
+                    cols[c]->setFlags(cols[c]->flags() & ~Qt::ItemIsSelectable);
+                }
                 cols[c]->setForeground(QBrush(QColor(c == 4 ? QStringLiteral("#f87171") : QStringLiteral("#64748b"))));
             } else if (tierColor == QStringLiteral("green")) {
                 if (c == 4) cols[c]->setForeground(QBrush(QColor(QStringLiteral("#34d399"))));
@@ -429,7 +527,7 @@ void CatalogPage::populateCatalog()
             if (c == 7) {
                 if (installed || installState == QStringLiteral("installed")) {
                     cols[c]->setForeground(QBrush(QColor(QStringLiteral("#38bdf8"))));
-                } else if (installState == QStringLiteral("installing")) {
+                } else if (installState == QStringLiteral("installing") || installState == QStringLiteral("cancelling")) {
                     cols[c]->setForeground(QBrush(QColor(QStringLiteral("#fbbf24"))));
                 } else if (installState == QStringLiteral("failed")) {
                     cols[c]->setForeground(QBrush(QColor(QStringLiteral("#f87171"))));
@@ -462,6 +560,15 @@ QJsonObject CatalogPage::selectedCatalogEntry() const
     return (idx >= 0 && idx < visibleItems_.size()) ? visibleItems_.at(idx).toObject() : QJsonObject{};
 }
 
+QJsonObject CatalogPage::selectedLibraryEntry() const
+{
+    if (!libraryTable_ || libraryTable_->currentRow() < 0) {
+        return {};
+    }
+    const int idx = libraryTable_->currentRow();
+    return (idx >= 0 && idx < libraryResults_.size()) ? libraryResults_.at(idx).toObject() : QJsonObject{};
+}
+
 void CatalogPage::updateActionButtons()
 {
     const QJsonObject entry = selectedCatalogEntry();
@@ -469,9 +576,31 @@ void CatalogPage::updateActionButtons()
     const bool selectable = !entry.isEmpty() && entry.value(QStringLiteral("selectable")).toBool();
     const bool installed = entry.value(QStringLiteral("already_installed")).toBool();
     const QString installState = entry.value(QStringLiteral("install_state")).toString();
+    const QString installJobId = entry.value(QStringLiteral("install_job_id")).toString();
     const double installPct = entry.value(QStringLiteral("install_progress")).toDouble();
     const bool autoInstallable = item.value(QStringLiteral("auto_installable")).toBool();
 
+    if (cancelDownloadButton_) {
+        const bool canCancel = (installState == QStringLiteral("installing")) && !installJobId.isEmpty();
+        cancelDownloadButton_->setEnabled(canCancel);
+        cancelDownloadButton_->setText(
+            canCancel
+                ? tr("Cancel %1 Download").arg(item.value(QStringLiteral("name")).toString())
+                : tr("Cancel Download"));
+    }
+
+    if (installState == QStringLiteral("installing")) {
+        installCatalogButton_->setEnabled(false);
+        installCatalogButton_->setText(installPct > 0.5
+            ? tr("Installing… %1%").arg(qRound(installPct))
+            : tr("Installing…"));
+        return;
+    }
+    if (installState == QStringLiteral("cancelling")) {
+        installCatalogButton_->setEnabled(false);
+        installCatalogButton_->setText(tr("Cancelling…"));
+        return;
+    }
     if (!selectable) {
         installCatalogButton_->setEnabled(false);
         installCatalogButton_->setText(tr("Install Selected Item…"));
@@ -480,13 +609,6 @@ void CatalogPage::updateActionButtons()
     if (installed || installState == QStringLiteral("installed")) {
         installCatalogButton_->setEnabled(false);
         installCatalogButton_->setText(tr("Already Installed"));
-        return;
-    }
-    if (installState == QStringLiteral("installing")) {
-        installCatalogButton_->setEnabled(false);
-        installCatalogButton_->setText(installPct > 0.5
-            ? tr("Installing… %1%").arg(qRound(installPct))
-            : tr("Installing…"));
         return;
     }
     if (!autoInstallable) {
@@ -500,6 +622,247 @@ void CatalogPage::updateActionButtons()
     } else {
         installCatalogButton_->setText(tr("Install %1…").arg(item.value(QStringLiteral("name")).toString()));
     }
+}
+
+void CatalogPage::updateLibraryButtons()
+{
+    const QJsonObject r = selectedLibraryEntry();
+    if (r.isEmpty()) {
+        installLibraryButton_->setEnabled(false);
+        installLibraryButton_->setText(tr("Download Selected Result…"));
+        return;
+    }
+    const bool supported = r.value(QStringLiteral("supported")).toBool(true);
+    const bool installed = r.value(QStringLiteral("already_installed")).toBool();
+    const QString name = r.value(QStringLiteral("name")).toString();
+    if (installed) {
+        installLibraryButton_->setEnabled(false);
+        installLibraryButton_->setText(tr("Already Installed"));
+    } else if (!supported) {
+        installLibraryButton_->setEnabled(false);
+        installLibraryButton_->setText(tr("Won't Run on This Hardware"));
+        statusLabel_->setText(tr("Blocked before download: %1 — %2").arg(name, r.value(QStringLiteral("reason")).toString()));
+    } else {
+        installLibraryButton_->setEnabled(true);
+        installLibraryButton_->setText(tr("Download %1…").arg(name));
+    }
+}
+
+void CatalogPage::cancelSelectedDownload()
+{
+    if (!api_) {
+        return;
+    }
+    const QJsonObject entry = selectedCatalogEntry();
+    const QString jobId = entry.value(QStringLiteral("install_job_id")).toString();
+    const QString name = entry.value(QStringLiteral("item")).toObject().value(QStringLiteral("name")).toString();
+    if (jobId.isEmpty()) {
+        return;
+    }
+    const auto ans = QMessageBox::question(
+        this,
+        tr("Cancel Active Download"),
+        tr("Stop downloading %1 right now?\n\nPartial download files will be cleaned up safely.").arg(name),
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::Yes);
+    if (ans != QMessageBox::Yes) {
+        return;
+    }
+    cancelDownloadButton_->setEnabled(false);
+    statusLabel_->setText(tr("Cancelling download for %1…").arg(name));
+    api_->postJson(QStringLiteral("jobs/") + jobId + QStringLiteral("/cancel"), {});
+}
+
+void CatalogPage::requestCoachReview()
+{
+    if (!api_) {
+        return;
+    }
+    coachReviewButton_->setEnabled(false);
+    coachReviewButton_->setText(tr("Coach is reviewing…"));
+    statusLabel_->setText(tr("Coach is inspecting your installed models, overlaps, and workflow fit…"));
+    api_->postJson(QStringLiteral("advisor/review"), {});
+}
+
+void CatalogPage::showCoachReviewDialog(const QJsonObject &review)
+{
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Coach Model Store Review & Trim Advisor"));
+    dlg.resize(960, 660);
+
+    auto *layout = new QVBoxLayout(&dlg);
+    layout->setSpacing(10);
+
+    const double totalBytes = review.value(QStringLiteral("total_store_bytes")).toDouble();
+    const double savingsBytes = review.value(QStringLiteral("potential_savings_bytes")).toDouble();
+    const int count = review.value(QStringLiteral("installed_count")).toInt();
+    const bool usedLLM = review.value(QStringLiteral("used_coach_llm")).toBool();
+    const QString coachModel = review.value(QStringLiteral("coach_model_used")).toString();
+
+    auto *header = new QLabel(
+        tr("Model Store: %1 installed item(s) · %2 on disk · Potential trim savings: %3%4")
+            .arg(count)
+            .arg(fmtSize(totalBytes))
+            .arg(fmtSize(savingsBytes))
+            .arg(usedLLM && !coachModel.isEmpty() ? tr(" · Reviewed by Coach (%1)").arg(coachModel) : QString()),
+        &dlg);
+    header->setObjectName(QStringLiteral("heroTitle"));
+    header->setWordWrap(true);
+    layout->addWidget(header);
+
+    auto *summaryBox = new QGroupBox(tr("Coach Summary"), &dlg);
+    auto *summaryLay = new QVBoxLayout(summaryBox);
+    auto *summaryLbl = new QLabel(review.value(QStringLiteral("coach_summary")).toString(), summaryBox);
+    summaryLbl->setWordWrap(true);
+    summaryLay->addWidget(summaryLbl);
+    layout->addWidget(summaryBox);
+
+    // Overlaps & Trim Opportunities
+    const QJsonArray overlaps = review.value(QStringLiteral("overlaps")).toArray();
+    auto *ovBox = new QGroupBox(
+        overlaps.isEmpty()
+            ? tr("Overlap & Trim Check — No Overlaps Found")
+            : tr("Detected Overlaps & Trim Opportunities (%1)").arg(overlaps.size()),
+        &dlg);
+    auto *ovLay = new QVBoxLayout(ovBox);
+    auto *ovText = new QPlainTextEdit(ovBox);
+    ovText->setReadOnly(true);
+    ovText->setMaximumHeight(130);
+    if (overlaps.isEmpty()) {
+        ovText->setPlainText(tr("Every installed model covers a distinct role on your hardware. No trimming needed!"));
+    } else {
+        QStringList lines;
+        for (const QJsonValue &v : overlaps) {
+            const QJsonObject o = v.toObject();
+            lines << QStringLiteral("• %1 (reclaim %2)\n  Keep: %3  |  Trim candidates: %4\n  %5")
+                         .arg(o.value(QStringLiteral("group_label")).toString(),
+                              fmtSize(o.value(QStringLiteral("reclaimable_bytes")).toDouble()),
+                              o.value(QStringLiteral("keep_suggestion")).toString(),
+                              [&]() {
+                                  QStringList ts;
+                                  for (const QJsonValue &tv : o.value(QStringLiteral("trim_suggestions")).toArray()) {
+                                      ts << tv.toString();
+                                  }
+                                  return ts.join(QStringLiteral(", "));
+                              }(),
+                              o.value(QStringLiteral("explanation")).toString());
+        }
+        ovText->setPlainText(lines.join(QStringLiteral("\n\n")));
+    }
+    ovLay->addWidget(ovText);
+    layout->addWidget(ovBox);
+
+    // Per-Model Workflow Breakdown Table
+    const QJsonArray items = review.value(QStringLiteral("items")).toArray();
+    auto *itemsBox = new QGroupBox(tr("Installed Model & Tool Breakdown"), &dlg);
+    auto *itemsLay = new QVBoxLayout(itemsBox);
+    auto *table = new QTableWidget(itemsBox);
+    initCatalogTable(table, {
+        tr("Model / Tool"), tr("Role & Workflows"), tr("Size"), tr("Runs On"), tr("Verdict"), tr("How It Helps & Why")
+    });
+    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
+    table->setRowCount(items.size());
+
+    for (int row = 0; row < items.size(); ++row) {
+        const QJsonObject it = items.at(row).toObject();
+        QStringList pipes;
+        for (const QJsonValue &pv : it.value(QStringLiteral("compatible_pipes")).toArray()) {
+            pipes << pv.toString();
+        }
+        const QString verdict = it.value(QStringLiteral("verdict")).toString();
+        QString verdictLbl = tr("Keep");
+        QColor vColor(QStringLiteral("#34d399"));
+        if (verdict == QStringLiteral("trim_candidate")) {
+            verdictLbl = tr("Trim Candidate");
+            vColor = QColor(QStringLiteral("#fb923c"));
+        } else if (verdict == QStringLiteral("incompatible")) {
+            verdictLbl = tr("Incompatible");
+            vColor = QColor(QStringLiteral("#f87171"));
+        }
+
+        const QString helpAndWhy = it.value(QStringLiteral("how_it_helps")).toString()
+            + QStringLiteral("  —  ") + it.value(QStringLiteral("verdict_reason")).toString();
+
+        auto *nameCell = roItem(it.value(QStringLiteral("name")).toString());
+        nameCell->setData(Qt::UserRole, it.value(QStringLiteral("provider")).toString());
+        nameCell->setData(Qt::UserRole + 1, it.value(QStringLiteral("install_ref")).toString());
+        nameCell->setData(Qt::UserRole + 2, it.value(QStringLiteral("can_uninstall")).toBool());
+
+        auto *verdictCell = roItem(verdictLbl);
+        verdictCell->setForeground(QBrush(vColor));
+
+        table->setItem(row, 0, nameCell);
+        table->setItem(row, 1, roItem(it.value(QStringLiteral("role_label")).toString()));
+        table->setItem(row, 2, roItem(fmtSize(it.value(QStringLiteral("size_bytes")).toDouble())));
+        table->setItem(row, 3, roItem(pipes.isEmpty() ? tr("None") : pipes.join(QStringLiteral(", "))));
+        table->setItem(row, 4, verdictCell);
+        table->setItem(row, 5, roItem(helpAndWhy));
+    }
+    itemsLay->addWidget(table, 1);
+
+    auto *btnRow = new QHBoxLayout;
+    auto *trimBtn = new QPushButton(tr("Remove / Trim Selected Model…"), itemsBox);
+    trimBtn->setEnabled(false);
+    auto *closeBtn = new QPushButton(tr("Close"), &dlg);
+    btnRow->addWidget(trimBtn);
+    btnRow->addStretch(1);
+    btnRow->addWidget(closeBtn);
+    itemsLay->addLayout(btnRow);
+    layout->addWidget(itemsBox, 1);
+
+    connect(table, &QTableWidget::itemSelectionChanged, &dlg, [table, trimBtn]() {
+        const int r = table->currentRow();
+        if (r < 0) {
+            trimBtn->setEnabled(false);
+            trimBtn->setText(tr("Remove / Trim Selected Model…"));
+            return;
+        }
+        auto *it = table->item(r, 0);
+        const bool canRemove = it && it->data(Qt::UserRole + 2).toBool();
+        trimBtn->setEnabled(canRemove);
+        trimBtn->setText(canRemove
+            ? tr("Remove %1…").arg(it->text())
+            : tr("Protected (Active Assignment / Tool)"));
+    });
+
+    connect(trimBtn, &QPushButton::clicked, &dlg, [this, table, &dlg]() {
+        const int r = table->currentRow();
+        if (r < 0 || !api_) {
+            return;
+        }
+        auto *it = table->item(r, 0);
+        if (!it || !it->data(Qt::UserRole + 2).toBool()) {
+            return;
+        }
+        const QString name = it->text();
+        const QString provider = it->data(Qt::UserRole).toString();
+        const QString ref = it->data(Qt::UserRole + 1).toString();
+        const auto ans = QMessageBox::question(
+            &dlg,
+            tr("Confirm Trim / Remove Model"),
+            tr("Delete '%1' (%2) from your Romy-managed model store to reclaim disk space?").arg(name, ref),
+            QMessageBox::Yes | QMessageBox::Cancel,
+            QMessageBox::Cancel);
+        if (ans != QMessageBox::Yes) {
+            return;
+        }
+        reopenReviewAfterUninstall_ = true;
+        QJsonObject payload{
+            {QStringLiteral("provider"), provider},
+            {QStringLiteral("install_ref"), ref},
+            {QStringLiteral("approved"), true},
+        };
+        api_->postJson(QStringLiteral("advisor/catalog/uninstall"), payload);
+        dlg.accept();
+    });
+    connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+
+    dlg.exec();
 }
 
 void CatalogPage::installSelectedItem()
@@ -559,10 +922,23 @@ void CatalogPage::searchOllamaLibrary()
 
 void CatalogPage::installLibrarySelection()
 {
-    if (!api_ || libraryTable_->currentRow() < 0) {
+    if (!api_) {
         return;
     }
-    const QString model = libraryTable_->item(libraryTable_->currentRow(), 0)->text().trimmed();
+    const QJsonObject r = selectedLibraryEntry();
+    if (r.isEmpty()) {
+        return;
+    }
+    if (!r.value(QStringLiteral("supported")).toBool(true)) {
+        QMessageBox::warning(
+            this,
+            tr("Incompatible Model Blocked"),
+            tr("'%1' cannot run on this machine's hardware:\n\n%2")
+                .arg(r.value(QStringLiteral("name")).toString(),
+                     r.value(QStringLiteral("reason")).toString()));
+        return;
+    }
+    const QString model = r.value(QStringLiteral("name")).toString().trimmed();
     const QString backendId = targetPipeCombo_->currentData().toString();
     if (model.isEmpty()) {
         return;
@@ -573,13 +949,19 @@ void CatalogPage::installLibrarySelection()
     const auto ans = QMessageBox::question(
         this,
         tr("Confirm Library Download"),
-        tr("Download '%1' into your Romy-managed model store via %2?").arg(model, pipeDesc),
+        tr("Download '%1' (~%2) into your Romy-managed model store via %3?\n\nHardware fit: %4")
+            .arg(model,
+                 fmtSize(r.value(QStringLiteral("estimated_bytes")).toDouble()),
+                 pipeDesc,
+                 r.value(QStringLiteral("reason")).toString()),
         QMessageBox::Yes | QMessageBox::Cancel,
         QMessageBox::Cancel);
     if (ans == QMessageBox::Yes) {
         pendingHighlightId_ = QStringLiteral("model:") + model.toLower();
         QJsonObject payload{
             {QStringLiteral("item_id"), QStringLiteral("model:") + model},
+            {QStringLiteral("summary_hint"), r.value(QStringLiteral("summary")).toString()},
+            {QStringLiteral("estimated_bytes"), r.value(QStringLiteral("estimated_bytes")).toDouble()},
             {QStringLiteral("approved"), true},
         };
         if (!backendId.isEmpty()) {

@@ -45,5 +45,15 @@ func (s *Service) AppendSessionMessages(sessionID string, messages []sessions.Ap
 	if s == nil || s.Sessions == nil {
 		return sessions.SessionDetail{}, errors.New("session store is not initialized")
 	}
-	return s.Sessions.AppendMessages(sessionID, messages)
+	detail, err := s.Sessions.AppendMessages(sessionID, messages)
+	if err == nil {
+		if eng := s.memoryEngine(); eng != nil {
+			for _, m := range messages {
+				if m.Role == "user" || m.Role == "assistant" {
+					eng.RecordTurn(sessionID, m.Role, m.Content, m.Meta)
+				}
+			}
+		}
+	}
+	return detail, err
 }

@@ -256,4 +256,60 @@ export class RomyCoreClient {
   appendSessionMessages(id, messages) {
     return this.request("POST", `/sessions/${encodeURIComponent(id)}/messages`, { messages });
   }
+
+  /** @returns {Promise<{ ok: boolean, memory: any }>} */
+  memoryStatus() {
+    return this.request("GET", "/memory/status");
+  }
+
+  /** @param {string} [query] @param {string} [tier] @returns {Promise<{ ok: boolean, records: any[] }>} */
+  memoryRecords(query = "", tier = "") {
+    const params = new URLSearchParams();
+    if (query) params.set("q", query);
+    if (tier && tier !== "all") params.set("tier", tier);
+    params.set("limit", "60");
+    return this.request("GET", `/memory/records?${params.toString()}`);
+  }
+
+  /** @param {object} payload @returns {Promise<{ ok: boolean, detail: any }>} */
+  createMemoryRecord(payload) {
+    return this.request("POST", "/memory/records", payload);
+  }
+
+  /** @param {string} id @param {object} payload @returns {Promise<{ ok: boolean, detail: any }>} */
+  updateMemoryRecord(id, payload) {
+    return this.request("PATCH", `/memory/records/${encodeURIComponent(id)}`, payload);
+  }
+
+  /** @param {string} [sessionId] @returns {Promise<{ ok: boolean, report: any }>} */
+  consolidateMemory(sessionId = "") {
+    return this.request("POST", "/memory/consolidate", sessionId ? { session_id: sessionId } : {});
+  }
+
+  /** @returns {Promise<{ ok: boolean, report: any }>} */
+  runMemoryLifecycle() {
+    return this.request("POST", "/memory/lifecycle/run", {});
+  }
+
+  /** @param {string} [status] @returns {Promise<{ ok: boolean, queue: any[] }>} */
+  curationQueue(status = "") {
+    const q = status ? `?status=${encodeURIComponent(status)}` : "";
+    return this.request("GET", `/memory/queue${q}`);
+  }
+
+  /** @param {string} id @param {"approve"|"dismiss"} decision */
+  reviewCurationJob(id, decision) {
+    return this.request("POST", `/memory/queue/${encodeURIComponent(id)}/review`, { decision });
+  }
+
+  /** @param {string} [collection] @returns {Promise<{ ok: boolean, documents: any[] }>} */
+  knowledgeDocuments(collection = "") {
+    const q = collection ? `?collection=${encodeURIComponent(collection)}` : "";
+    return this.request("GET", `/knowledge/documents${q}`);
+  }
+
+  /** @param {object} payload @returns {Promise<{ ok: boolean, changed: boolean, document: any }>} */
+  ingestKnowledge(payload) {
+    return this.request("POST", "/knowledge/ingest", payload);
+  }
 }

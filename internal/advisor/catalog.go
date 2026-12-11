@@ -36,7 +36,8 @@ type CatalogFitResult struct {
 	TierColor            string      `json:"tier_color"`    // green (all pipes), orange (specific pipe(s)), red (won't run)
 	Selectable           bool        `json:"selectable"`
 	AlreadyInstalled     bool        `json:"already_installed"`
-	InstallState         string      `json:"install_state,omitempty"`    // installed, installing, failed
+	InstallState         string      `json:"install_state,omitempty"`    // installed, installing, cancelling, failed
+	InstallJobID         string      `json:"install_job_id,omitempty"`   // active job ID for one-click cancellation
 	InstallProgress      float64     `json:"install_progress,omitempty"` // 0..100 when installing
 	InstallMessage       string      `json:"install_message,omitempty"`
 	CompatiblePipesCount int         `json:"compatible_pipes_count"`
@@ -309,26 +310,142 @@ func SynthesizeCustomModelCatalogItem(provider, modelRef string, weightBytes uin
 }
 
 func estimateWeightFromModelRef(lowRef string) uint64 {
-	// Look for explicit parameter-count tags like ":0.5b", ":3b", ":7b", ":14b", ":32b", ":70b".
-	idx := strings.LastIndex(lowRef, ":")
-	if idx >= 0 && idx+1 < len(lowRef) {
+	b, _ := EstimateOllamaModelWeight(lowRef, "")
+	return b
+}
+
+// EstimateOllamaModelWeight estimates Q4 download/memory footprint for an
+// arbitrary Ollama Library model ref (with optional Ollama search summary text
+// containing parameter size badges like "123b", "8x7b", "70b", "8b").
+func EstimateOllamaModelWeight(modelRef, summaryHint string) (uint64, string) {
+	lowRef := strings.ToLower(strings.TrimSpace(modelRef))
+	lowRef = strings.TrimPrefix(lowRef, "model:")
+
+	// 1. Exact builtin catalog match.
+	if item, ok := LookupCatalogItem("model:" + lowRef); ok && item.WeightBytes > 0 {
+		return item.WeightBytes, ""
+	}
+	if strings.HasSuffix(lowRef, ":latest") {
+		base := strings.TrimSuffix(lowRef, ":latest")
+		if item, ok := LookupCatalogItem("model:" + base); ok && item.WeightBytes > 0 {
+			return item.WeightBytes, ""
+		}
+	}
+
+	// 2. Explicit parameter tag on ref (e.g. ":0.5b", ":3b", ":7b", ":14b", ":32b", ":70b", ":123b", ":8x7b", ":8x22b", ":e4b").
+	if idx := strings.LastIndex(lowRef, ":"); idx >= 0 && idx+1 < len(lowRef) {
 		tag := lowRef[idx+1:]
-		for _, tok := range strings.FieldsFunc(tag, func(r rune) bool { return r == '-' || r == '_' }) {
-			if strings.HasSuffix(tok, "b") && len(tok) > 1 {
-				numStr := tok[:len(tok)-1]
-				var billions float64
-				if n, err := fmt.Sscanf(numStr, "%f", &billions); err == nil && n == 1 && billions > 0 && billions <= 500 {
-					bytes := uint64(billions * 0.65 * float64(giB))
-					if bytes < 450*miB {
-						bytes = 450 * miB
-					}
-					return bytes
+		if b, lbl, ok := parseParamSizeToken(tag); ok {
+			return b, lbl
+		}
+	}
+
+	// 3. Well-known untagged Ollama Library families where `:latest` is a known size.
+	baseName := lowRef
+	if idx := strings.IndexByte(baseName, ':'); idx >= 0 {
+		baseName = baseName[:idx]
+	}
+	knownFamilies := map[string]struct {
+		bytes uint64
+		label string
+	}{
+		"mistral-large":   {69 * giB, "123B"},
+		"llama3.3":        {42 * giB, "70B"},
+		"llama3.1":        {4900 * miB, "8B"},
+		"llama3.2":        {2000 * miB, "3B"},
+		"llama3":          {4700 * miB, "8B"},
+		"mixtral":         {26 * giB, "8x7B"},
+		"dolphin-mixtral": {25 * giB, "8x7B"},
+		"dolphin3":        {4900 * miB, "8B"},
+		"dolphin-llama3":  {4700 * miB, "8B"},
+		"command-r-plus":  {59 * giB, "104B"},
+		"command-r":       {20 * giB, "35B"},
+		"nemotron":        {42 * giB, "70B"},
+		"deepseek-v3":     {400 * giB, "671B"},
+		"deepseek-r1":     {4700 * miB, "7B"},
+		"gemma3n":         {9100 * miB, "E4B"},
+		"gemma3":          {3300 * miB, "4B"},
+		"gemma2":          {5400 * miB, "9B"},
+		"phi4":            {9100 * miB, "14B"},
+		"phi3":            {2300 * miB, "3.8B"},
+		"qwen2.5":         {4700 * miB, "7B"},
+		"qwen2.5-coder":   {4700 * miB, "7B"},
+		"qwen3":           {5200 * miB, "8B"},
+		"mistral":         {4100 * miB, "7B"},
+		"mistral-nemo":    {7100 * miB, "12B"},
+		"mistral-small":   {14 * giB, "24B"},
+		"codestral":       {13 * giB, "22B"},
+		"qwq":             {20 * giB, "32B"},
+		"yi-large":        {20 * giB, "34B"},
+		"wizardlm2":       {4100 * miB, "7B"},
+		"llava":           {4700 * miB, "7B"},
+		"nomic-embed-text": {280 * miB, "137M"},
+		"mxbai-embed-large": {670 * miB, "335M"},
+		"all-minilm":      {46 * miB, "22M"},
+	}
+	if known, ok := knownFamilies[baseName]; ok {
+		return known.bytes, known.label
+	}
+
+	// 4. Extract parameter badges from Ollama Library search summary (e.g. "123b", "8x22b", "70b").
+	if strings.TrimSpace(summaryHint) != "" {
+		// Ollama Library cards list available tags in ascending order (e.g. "7b 14b 32b" or "123b").
+		// Use the first/default tag if present, or if only huge tags exist, report that accurately!
+		var minBytes uint64
+		var minLabel string
+		for _, tok := range strings.Fields(strings.ToLower(summaryHint)) {
+			tok = strings.Trim(tok, ".,;:()[]")
+			if b, lbl, ok := parseParamSizeToken(tok); ok {
+				if minBytes == 0 || b < minBytes {
+					minBytes = b
+					minLabel = lbl
 				}
 			}
 		}
+		if minBytes > 0 {
+			return minBytes, minLabel
+		}
 	}
-	// Conservative default for untagged Ollama Library pulls (typical 7B–8B Q4).
-	return 4500 * miB
+
+	// Conservative default for unknown untagged Ollama Library pulls (typical 7B–8B Q4).
+	return 4500 * miB, "~7-8B"
+}
+
+func parseParamSizeToken(raw string) (uint64, string, bool) {
+	for _, tok := range strings.FieldsFunc(strings.ToLower(raw), func(r rune) bool { return r == '-' || r == '_' || r == '/' }) {
+		if strings.Contains(tok, "x") && strings.HasSuffix(tok, "b") {
+			parts := strings.SplitN(tok[:len(tok)-1], "x", 2)
+			var experts, perExpert float64
+			if n1, _ := fmt.Sscanf(parts[0], "%f", &experts); n1 == 1 {
+				if n2, _ := fmt.Sscanf(parts[1], "%f", &perExpert); n2 == 1 && experts >= 2 && experts <= 64 && perExpert > 0 && perExpert <= 100 {
+					// MoE effective Q4 weight is ~0.55 GiB * total params (slightly lower than dense).
+					totalB := experts * perExpert
+					bytes := uint64(totalB * 0.56 * float64(giB))
+					return bytes, strings.ToUpper(tok), true
+				}
+			}
+		}
+		if strings.HasPrefix(tok, "e") && strings.HasSuffix(tok, "b") && len(tok) > 2 {
+			var eff float64
+			if n, err := fmt.Sscanf(tok[1:len(tok)-1], "%f", &eff); err == nil && n == 1 && eff > 0 && eff <= 32 {
+				// Gemma3n effective-parameter variants (e2b ~5.6 GiB, e4b ~7.5-9.1 GiB).
+				bytes := uint64((eff*1.8 + 1.5) * float64(giB))
+				return bytes, strings.ToUpper(tok), true
+			}
+		}
+		if strings.HasSuffix(tok, "b") && len(tok) > 1 {
+			numStr := tok[:len(tok)-1]
+			var billions float64
+			if n, err := fmt.Sscanf(numStr, "%f", &billions); err == nil && n == 1 && billions > 0 && billions <= 700 {
+				bytes := uint64(billions * 0.62 * float64(giB))
+				if bytes < 450*miB {
+					bytes = 450 * miB
+				}
+				return bytes, strings.ToUpper(tok), true
+			}
+		}
+	}
+	return 0, "", false
 }
 
 func tierSortRank(color string) int {

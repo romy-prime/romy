@@ -4,6 +4,7 @@
 #include "home_page.h"
 #include "imports_page.h"
 #include "installer_wizard.h"
+#include "memory_page.h"
 #include "pipelines_page.h"
 #include "runtime_page.h"
 
@@ -113,13 +114,13 @@ MainWindow::MainWindow(QWidget *parent)
         if (navList_) navList_->setCurrentRow(1);
     });
     connect(homePage_, &HomePage::openImportsRequested, this, [this]() {
-        if (navList_) navList_->setCurrentRow(3);
-    });
-    connect(homePage_, &HomePage::openStorageRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(4);
     });
-    connect(homePage_, &HomePage::openAdvancedRuntimeRequested, this, [this]() {
+    connect(homePage_, &HomePage::openStorageRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(5);
+    });
+    connect(homePage_, &HomePage::openAdvancedRuntimeRequested, this, [this]() {
+        if (navList_) navList_->setCurrentRow(6);
         if (pages_) pages_->setCurrentIndex(4);
     });
     connect(homePage_, &HomePage::setupWizardCompleted, this, [this]() {
@@ -243,6 +244,7 @@ void MainWindow::buildUi()
     navList_->addItem(tr("Home & Coach"));
     navList_->addItem(tr("What Romy Can Do"));
     navList_->addItem(tr("Models & Tools"));
+    navList_->addItem(tr("Memory & Knowledge"));
     navList_->addItem(tr("Imports & Ownership"));
     navList_->addItem(tr("Storage"));
     navList_->addItem(tr("Advanced"));
@@ -309,14 +311,16 @@ void MainWindow::buildUi()
     homePage_ = new HomePage(&apiClient_, mainStack_);
     pipelinesPage_ = new PipelinesPage(&apiClient_, mainStack_);
     catalogPage_ = new CatalogPage(&apiClient_, mainStack_);
+    memoryPage_ = new MemoryPage(&apiClient_, mainStack_);
     importsPage_ = new ImportsPage(&apiClient_, mainStack_);
 
     mainStack_->addWidget(homePage_);           // 0: Home & Coach
     mainStack_->addWidget(pipelinesPage_);      // 1: Pipelines & Possibilities
     mainStack_->addWidget(catalogPage_);        // 2: Sources & Catalog
-    mainStack_->addWidget(importsPage_);        // 3: Imports & Ownership
-    mainStack_->addWidget(buildStoragePage());  // 4: Storage
-    mainStack_->addWidget(buildAdvancedPage()); // 5: Advanced (Overview, Backends, Models, Assignments, Runtime)
+    mainStack_->addWidget(memoryPage_);         // 3: Memory & Knowledge
+    mainStack_->addWidget(importsPage_);        // 4: Imports & Ownership
+    mainStack_->addWidget(buildStoragePage());  // 5: Storage
+    mainStack_->addWidget(buildAdvancedPage()); // 6: Advanced (Overview, Backends, Models, Assignments, Runtime)
 
     contentLayout->addWidget(mainStack_, 1);
 
@@ -379,12 +383,12 @@ void MainWindow::openEnvironmentInstaller()
 void MainWindow::setExpertMode(bool enabled)
 {
     if (navList_) {
-        for (int row = 3; row < navList_->count(); ++row) {
+        for (int row = 4; row < navList_->count(); ++row) {
             if (auto *item = navList_->item(row)) {
                 item->setHidden(!enabled);
             }
         }
-        if (!enabled && navList_->currentRow() >= 3) {
+        if (!enabled && navList_->currentRow() >= 4) {
             navList_->setCurrentRow(0);
         }
     }
@@ -408,6 +412,9 @@ void MainWindow::setExpertMode(bool enabled)
     }
     if (catalogPage_) {
         catalogPage_->setExpertMode(enabled);
+    }
+    if (memoryPage_) {
+        memoryPage_->setExpertMode(enabled);
     }
 
     QSettings settings;
@@ -439,12 +446,15 @@ void MainWindow::navigateTo(int sectionIndex)
         if (catalogPage_) catalogPage_->refresh();
         break;
     case 3:
-        if (importsPage_) importsPage_->refresh();
+        if (memoryPage_) memoryPage_->refresh();
         break;
     case 4:
-        refreshStorage();
+        if (importsPage_) importsPage_->refresh();
         break;
     case 5:
+        refreshStorage();
+        break;
+    case 6:
         if (pages_) {
             const int sub = pages_->currentIndex();
             if (sub == 0) refreshOverview();

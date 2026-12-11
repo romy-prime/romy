@@ -1,0 +1,316 @@
+package memory
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"romy/internal/config"
+)
+
+type stubModelRunner struct {
+	enrichReply string
+	curateReply string
+	calls       []string
+}
+
+func (s *stubModelRunner) RunRolePrompt(_ context.Context, capabilityID, _, _ string, _ int) (ModelCallResult, error) {
+	s.calls = append(s.calls, capabilityID)
+	if capabilityID == "context.enrich" && s.enrichReply != "" {
+		return ModelCallResult{BackendID: "ollama-gpu", Model: "qwen2.5:1.5b", Content: s.enrichReply}, nil
+	}
+	if capabilityID == "context.curate" && s.curateReply != "" {
+		return ModelCallResult{BackendID: "ollama-cpu", Model: "qwen2.5:0.5b", Content: s.curateReply}, nil
+	}
+	return ModelCallResult{}, os.ErrNotExist
+}
+
+func makeSamplePNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.Set(x, y, color.RGBA{R: uint8((x * 3) % 255), G: uint8((y * 5) % 255), B: 180, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestFiveLayerEngineEndToEnd(t *testing.T) {
+	root := t.TempDir()
+	warmDir := filepath.Join(root, "warm")
+	knowDir := filepath.Join(root, "knowledge")
+	deepDir := filepath.Join(root, "deep")
+
+	policy := config.DefaultMemoryTierSettings()
+	policy.WarmRetentionDays = 30
+	policy.IdleConsolidateSeconds = 10
+	policy.MaxSizeMB = 64
+
+	eng, err := OpenEngine(Options{
+		WarmDir:      warmDir,
+		KnowledgeDir: knowDir,
+		DeepDir:      deepDir,
+		Policy:       policy,
+	})
+	if err != nil {
+		t.Fatalf("OpenEngine failed: %v", err)
+	}
+	defer eng.Close()
+
+	// 1. Verify all 5 layers report cleanly in Status.
+	st := eng.Status(context.Background())
+	if !st.Ready || len(st.Layers) != 5 {
+		t.Fatalf("expected ready engine with 5 layers, got ready=%v layers=%d", st.Ready, len(st.Layers))
+	}
+
+	// 2. Create record + verify deduplication & non-destructive revisions.
+	created, existed, err := eng.CreateRecord(CreateRecordInput{
+		Kind:       KindFact,
+		Title:      "Gentoo ZN2 GPU",
+		Content:    "Host ZN2 runs an NVIDIA RTX 4060 8 GiB alongside a Ryzen 9 9950X.",
+		Tags:       []string{"gentoo", "zn2", "hardware"},
+		Importance: 0.8,
+		StageHot:   true,
+	})
+	if err != nil || existed {
+		t.Fatalf("CreateRecord failed: err=%v existed=%v", err, existed)
+	}
+	if !created.Record.HotCached {
+		t.Fatalf("expected newly staged record to be hot-cached")
+	}
+
+	// Duplicate insert must deduplicate and increment reuse_count.
+	dup, existed, err := eng.CreateRecord(CreateRecordInput{
+		Kind:    KindFact,
+		Title:   "Gentoo ZN2 GPU duplicate",
+		Content: "Host ZN2 runs an NVIDIA RTX 4060 8 GiB alongside a Ryzen 9 9950X.",
+	})
+	if err != nil || !existed || dup.Record.ID != created.Record.ID || dup.Record.ReuseCount < 1 {
+		t.Fatalf("expected deduplication with reuse increment, got existed=%v id=%s reuse=%d err=%v", existed, dup.Record.ID, dup.Record.ReuseCount, err)
+	}
+
+	// Apply non-destructive correction + alternative; RawContent must remain untouched!
+	corr := "Host ZN2 runs an NVIDIA RTX 4060 8 GiB, AMD Radeon iGPU, and Ryzen 9 9950X with 64 GiB RAM."
+	alt := "Some benchmarks report 62 GiB usable RAM after iGPU carveout."
+	updated, err := eng.UpdateRecord(created.Record.ID, UpdateRecordInput{
+		CorrectionText: &corr,
+		Alternative:    &alt,
+		Rationale:      "Verified on live hardware",
+	})
+	if err != nil {
+		t.Fatalf("UpdateRecord failed: %v", err)
+	}
+	if updated.Record.RawContent != "Host ZN2 runs an NVIDIA RTX 4060 8 GiB alongside a Ryzen 9 9950X." {
+		t.Fatalf("raw_content was overwritten! got %q", updated.Record.RawContent)
+	}
+	if updated.Record.Content != corr {
+		t.Fatalf("expected corrected content, got %q", updated.Record.Content)
+	}
+	if len(updated.Revisions) != 2 {
+		t.Fatalf("expected 2 traceable revisions (correction + alternative), got %d", len(updated.Revisions))
+	}
+
+	// 3. Modality-preserving media storage (WebP + original + metadata).
+	pngBytes := makeSamplePNG(t, 320, 200)
+	imgRec, err := eng.CaptureGeneratedImage(
+		"sess-1",
+		"wooden boat on a calm mountain lake at sunset",
+		"blurry",
+		"sdxl-base.safetensors",
+		4242,
+		"lake_boat.png",
+		"image/png",
+		base64.StdEncoding.EncodeToString(pngBytes),
+	)
+	if err != nil {
+		t.Fatalf("CaptureGeneratedImage failed: %v", err)
+	}
+	if imgRec.Record.Media == nil {
+		t.Fatal("expected MediaAsset attached to captured image record")
+	}
+	if imgRec.Record.Media.Width != 320 || imgRec.Record.Media.Height != 200 {
+		t.Fatalf("expected 320x200 dimensions, got %dx%d", imgRec.Record.Media.Width, imgRec.Record.Media.Height)
+	}
+	if imgRec.Record.Media.OriginalBytes != int64(len(pngBytes)) {
+		t.Fatalf("expected original PNG bytes preserved, got %d vs %d", imgRec.Record.Media.OriginalBytes, len(pngBytes))
+	}
+	// Verify WebP representation and original readback.
+	webpData, webpMime, _, err := eng.ReadMediaBytes(imgRec.Record.Media.ID, "webp")
+	if err != nil || len(webpData) == 0 {
+		t.Fatalf("ReadMediaBytes(webp) failed: err=%v len=%d", err, len(webpData))
+	}
+	if imgRec.Record.Media.WebPStatus == "converted" && webpMime != "image/webp" {
+		t.Fatalf("expected image/webp mime when converted, got %q", webpMime)
+	}
+	origData, origMime, _, err := eng.ReadMediaBytes(imgRec.Record.Media.ID, "original")
+	if err != nil || origMime != "image/png" || !bytes.Equal(origData, pngBytes) {
+		t.Fatalf("ReadMediaBytes(original) mismatch: mime=%q err=%v", origMime, err)
+	}
+
+	// 4. Demote unpinned record to Deep HDD, verify archive integrity, then verify
+	// automatic promotion back to Warm + Hot when recalled!
+	deepTarget, _, err := eng.CreateRecord(CreateRecordInput{
+		Kind:       KindExperience,
+		Title:      "Old Portage Build Note",
+		Content:    "Compiled custom Gentoo kernel with tmpfs working-memory support.",
+		Tags:       []string{"gentoo", "kernel", "tmpfs"},
+		Importance: 0.4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.DemoteRecordToDeep(deepTarget.Record.ID); err != nil {
+		t.Fatalf("DemoteRecordToDeep failed: %v", err)
+	}
+	afterDemote, found, err := eng.GetRecord(deepTarget.Record.ID)
+	if err != nil || !found || afterDemote.Record.Tier != TierDeep || afterDemote.Record.ArchivedPath == "" {
+		t.Fatalf("expected deep tier with archived_path, got %+v", afterDemote.Record)
+	}
+	if _, err := os.Stat(afterDemote.Record.ArchivedPath); err != nil {
+		t.Fatalf("expected verified archive file on deep tier: %v", err)
+	}
+
+	// Recall matching the demoted record should automatically promote it back to Warm + Hot!
+	recall := eng.Recall(context.Background(), "Gentoo kernel tmpfs working-memory", "sess-2", 5)
+	if len(recall.Hits) == 0 {
+		t.Fatalf("expected Recall to find demoted record")
+	}
+	promotedFound := false
+	for _, h := range recall.Hits {
+		if h.ID == deepTarget.Record.ID && h.Promoted {
+			promotedFound = true
+		}
+	}
+	if !promotedFound {
+		t.Fatalf("expected demoted record %s to be marked promoted in Recall hits: %+v", deepTarget.Record.ID, recall.Hits)
+	}
+	afterPromote, _, _ := eng.GetRecord(deepTarget.Record.ID)
+	if afterPromote.Record.Tier != TierWarm || !afterPromote.Record.HotCached {
+		t.Fatalf("expected promoted record back in warm+hot tier, got tier=%s hot=%v", afterPromote.Record.Tier, afterPromote.Record.HotCached)
+	}
+
+	// 5. romy-know immutable versioning & citations.
+	doc1, changed, err := eng.Know().Ingest(KnowledgeIngestInput{
+		Collection: "architecture",
+		Title:      "Romy Storage Spec",
+		Content:    "Romy uses /etc/romycore.conf and /etc/romycore.d/*.conf in strict lexical order.",
+		SourceRef:  "docs/installer-and-config-architecture.md",
+		Tags:       []string{"config", "storage"},
+	})
+	if err != nil || !changed || doc1.CurrentVersion != 1 {
+		t.Fatalf("expected v1 knowledge ingest, got ver=%d changed=%v err=%v", doc1.CurrentVersion, changed, err)
+	}
+	// Identical re-ingest must be an idempotent no-op.
+	docSame, changed, err := eng.Know().Ingest(KnowledgeIngestInput{
+		Collection: "architecture",
+		Title:      "Romy Storage Spec",
+		Content:    "Romy uses /etc/romycore.conf and /etc/romycore.d/*.conf in strict lexical order.",
+		SourceRef:  "docs/installer-and-config-architecture.md",
+	})
+	if err != nil || changed || docSame.CurrentVersion != 1 {
+		t.Fatalf("expected idempotent re-ingest, got ver=%d changed=%v err=%v", docSame.CurrentVersion, changed, err)
+	}
+	// Updated content creates immutable v2 while preserving v1!
+	doc2, changed, err := eng.Know().Ingest(KnowledgeIngestInput{
+		Collection: "architecture",
+		Title:      "Romy Storage Spec",
+		Content:    "Romy uses /etc/romycore.conf and /etc/romycore.d/*.conf with tmpfs working memory.",
+		SourceRef:  "docs/installer-and-config-architecture.md",
+		ChangeNote: "Added tmpfs note",
+	})
+	if err != nil || !changed || doc2.CurrentVersion != 2 || len(doc2.Versions) != 2 {
+		t.Fatalf("expected v2 with 2 immutable versions, got ver=%d versions=%d changed=%v err=%v", doc2.CurrentVersion, len(doc2.Versions), changed, err)
+	}
+	kHits, err := eng.Know().Search(context.Background(), "romycore.conf lexical", "architecture", 5)
+	if err != nil || len(kHits) == 0 || !strings.Contains(kHits[0].Citation, "v2") {
+		t.Fatalf("expected grounded v2 citation from romy-know search, got hits=%+v err=%v", kHits, err)
+	}
+}
+
+func TestTwoRoleModelDrivenEnrichmentAndCuration(t *testing.T) {
+	root := t.TempDir()
+	runner := &stubModelRunner{
+		enrichReply: "- User prefers dark minimalist Linux UIs and Gentoo packaging [memory:pref]",
+		curateReply: `{
+			"session_summary": "Captured UI preference and a tentative hardware rumor",
+			"candidates": [
+				{
+					"action": "new",
+					"kind": "preference",
+					"title": "Minimalist Everyday UI",
+					"content": "Owner prefers clean Everyday Mode by default with Expert Mode tucked away.",
+					"tags": ["ui", "everyday-mode"],
+					"confidence": 0.94,
+					"importance": 0.9,
+					"promote_knowledge": true,
+					"knowledge_collection": "preferences",
+					"rationale": "Explicitly stated design rule"
+				},
+				{
+					"action": "tentative",
+					"kind": "fact",
+					"title": "Possible Future Second GPU",
+					"content": "Owner might add a second GPU next year.",
+					"tags": ["hardware"],
+					"confidence": 0.45,
+					"importance": 0.4,
+					"rationale": "Speculative remark"
+				}
+			]
+		}`,
+	}
+
+	eng, err := OpenEngine(Options{
+		WarmDir:      filepath.Join(root, "warm"),
+		KnowledgeDir: filepath.Join(root, "kb"),
+		Policy:       config.DefaultMemoryTierSettings(),
+		Runner:       runner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	// Record live session turns in Layer 1 and trigger idle consolidation.
+	eng.RecordTurn("sess-ux", "user", "Always keep Everyday Mode super clean and hide Expert diagnostics by default.", "")
+	eng.RecordTurn("sess-ux", "assistant", "Got it — Everyday Mode stays simple while Expert Mode holds deep diagnostics.", "")
+
+	future := time.Now().UTC().Add(5 * time.Minute)
+	rep, err := eng.ConsolidateIdleSessions(context.Background(), future)
+	if err != nil {
+		t.Fatalf("ConsolidateIdleSessions failed: %v", err)
+	}
+	if !rep.UsedLLM || rep.RecordsCreated != 1 || rep.KnowledgePromoted != 1 || rep.PendingReview != 1 {
+		t.Fatalf("unexpected consolidation report: %+v", rep)
+	}
+
+	// Verify tentative item was held for review rather than auto-committed!
+	queue, err := eng.ListCurationQueue(QueueNeedsReview, 10)
+	if err != nil || len(queue) != 1 {
+		t.Fatalf("expected 1 needs_review job in curation queue, got %d (err=%v)", len(queue), err)
+	}
+	// Approve it explicitly and confirm it commits cleanly.
+	reviewed, committed, err := eng.ReviewCurationJob(queue[0].ID, "approve")
+	if err != nil || committed != 1 || reviewed.Status != QueueCompleted {
+		t.Fatalf("ReviewCurationJob approve failed: status=%s committed=%d err=%v", reviewed.Status, committed, err)
+	}
+
+	// Now test Role 1 (active LLM enrichment) on Recall.
+	recall := eng.Recall(context.Background(), "Everyday Mode UI preferences", "sess-next", 5)
+	if !recall.EnrichedByLLM || recall.ModelUsed != "qwen2.5:1.5b" || !strings.Contains(recall.ContextBlock, "<romy_context>") {
+		t.Fatalf("expected LLM-enriched recall context block, got %+v", recall)
+	}
+}

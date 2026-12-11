@@ -40,6 +40,10 @@
           <span class="nav-dot"></span> Available Models
           <span class="nav-count" id="nav-models-count">0</span>
         </button>
+        <button class="nav-btn" data-view="memory" type="button">
+          <span class="nav-dot"></span> Memory &amp; Knowledge
+          <span class="nav-count" id="nav-memory-count">0</span>
+        </button>
         <button class="nav-btn" data-view="connectors" type="button">
           <span class="nav-dot"></span> Availability
           <span class="nav-count" id="nav-connectors-count">0</span>
@@ -252,6 +256,84 @@
         </form>
 
         <div id="router-result" class="card hidden"></div>
+      </section>
+
+      <!-- MEMORY & KNOWLEDGE VIEW (EXPERT / DIAGNOSTICS) -->
+      <section class="view" id="view-memory">
+        <header class="view-header">
+          <div>
+            <h1>Memory, Context &amp; Knowledge Engine</h1>
+            <p class="muted">Live 5-layer overview (<code>romy-think</code>, <code>romy-learn</code>, <code>romy-know</code>), modality-preserving visual memories, and curation review queue.</p>
+          </div>
+          <div class="header-actions">
+            <button type="button" class="btn btn-secondary" id="memory-consolidate-btn">Consolidate Now</button>
+            <button type="button" class="btn btn-secondary" id="memory-lifecycle-btn">Run Tier Lifecycle</button>
+            <button type="button" class="btn btn-primary" id="refresh-memory-btn">Refresh</button>
+          </div>
+        </header>
+
+        <div class="memory-layers-grid" id="memory-layers-grid"></div>
+
+        <div class="split-grid">
+          <div class="card">
+            <div class="card-header">
+              <h3>Add Knowledge Document (<code>romy-know</code>)</h3>
+              <span class="muted small">Immutable versioned &amp; FTS5 indexed</span>
+            </div>
+            <form id="knowledge-ingest-form" class="router-form">
+              <div class="override-grid">
+                <div class="field">
+                  <label for="kb-title">Title</label>
+                  <input id="kb-title" type="text" placeholder="e.g. ZN2 Workstation Notes" required />
+                </div>
+                <div class="field">
+                  <label for="kb-collection">Collection</label>
+                  <input id="kb-collection" type="text" value="general" placeholder="general, projects, research" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="kb-content">Content</label>
+                <textarea id="kb-content" rows="3" placeholder="Paste reference notes, guidelines, or documentation..." required></textarea>
+              </div>
+              <div class="form-actions">
+                <span class="muted small">Romy automatically recalls relevant excerpts during chat.</span>
+                <button type="submit" class="btn btn-primary btn-sm">Save to Knowledge Base</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Curation &amp; Pending Confirmations (<code>romy-learn</code>)</h3>
+              <span class="muted small" id="memory-queue-summary">0 pending</span>
+            </div>
+            <div id="memory-queue-body"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3>Memory Records &amp; Visual Assets</h3>
+            <div class="header-actions">
+              <input id="memory-search-input" class="search-input" type="search" placeholder="Search memories, tags, visual captions..." />
+              <select id="memory-tier-filter">
+                <option value="all">All Tiers</option>
+                <option value="hot">Hot (RAM)</option>
+                <option value="warm">Warm (SSD)</option>
+                <option value="deep">Deep (HDD)</option>
+              </select>
+            </div>
+          </div>
+          <div id="memory-records-body"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3>Knowledge Base Documents</h3>
+            <span class="muted small" id="kb-docs-summary">0 documents</span>
+          </div>
+          <div id="kb-docs-body" class="table-wrap"></div>
+        </div>
       </section>
 
       <!-- SYSTEM VIEW -->

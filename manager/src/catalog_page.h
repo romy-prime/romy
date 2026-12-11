@@ -29,11 +29,16 @@ private:
     void populateCatalog();
     void populateTargetPipes();
     void updateActionButtons();
+    void updateLibraryButtons();
     void installSelectedItem();
+    void cancelSelectedDownload();
+    void requestCoachReview();
+    void showCoachReviewDialog(const QJsonObject &review);
     void searchOllamaLibrary();
     void installLibrarySelection();
 
     QJsonObject selectedCatalogEntry() const;
+    QJsonObject selectedLibraryEntry() const;
 
     CoreApiClient *api_ = nullptr;
     QLabel *hardwareBanner_ = nullptr;
@@ -44,6 +49,8 @@ private:
     QComboBox *targetPipeCombo_ = nullptr;
     QTableWidget *catalogTable_ = nullptr;
     QPushButton *installCatalogButton_ = nullptr;
+    QPushButton *cancelDownloadButton_ = nullptr;
+    QPushButton *coachReviewButton_ = nullptr;
 
     QLineEdit *librarySearchEdit_ = nullptr;
     QTableWidget *libraryTable_ = nullptr;
@@ -56,4 +63,5 @@ private:
     QJsonArray libraryResults_;
     QTimer *installPollTimer_ = nullptr;
     QString pendingHighlightId_;
+    bool reopenReviewAfterUninstall_ = false;
 };

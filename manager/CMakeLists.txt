@@ -28,6 +28,8 @@ add_executable(romy-manager
     src/home_page.h
     src/imports_page.cpp
     src/imports_page.h
+    src/memory_page.cpp
+    src/memory_page.h
     src/pipelines_page.cpp
     src/pipelines_page.h
     src/runtime_page.cpp

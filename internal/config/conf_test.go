@@ -156,3 +156,46 @@ func TestRenderConfRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected parsed values: %#v", parsed)
 	}
 }
+
+func TestMemoryAndKnowledgePolicyConf(t *testing.T) {
+	dir := t.TempDir()
+	basePath := filepath.Join(dir, "romycore.conf")
+	content := `[memory]
+enabled = true
+backend = tmpfs
+mount_point = /run/romycore/working-memory
+max_size_mb = 4096
+warm_retention_days = 120
+idle_consolidate_seconds = 45
+enrichment_enabled = true
+background_curation_enabled = false
+media_webp_max_edge = 1024
+media_webp_quality = 85
+
+[knowledge]
+external_library_url = http://127.0.0.1:8120
+`
+	if err := os.WriteFile(basePath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.ApplyConfHierarchy(basePath, ""); err != nil {
+		t.Fatalf("ApplyConfHierarchy failed: %v", err)
+	}
+	m := store.Snapshot().MemoryTier
+	if !m.Enabled || m.MaxSizeMB != 4096 || m.EffectiveWarmRetentionDays() != 120 || m.EffectiveIdleConsolidateSeconds() != 45 {
+		t.Fatalf("unexpected memory policy: %+v", m)
+	}
+	if !m.IsEnrichmentEnabled() || m.IsBackgroundCurationEnabled() {
+		t.Fatalf("unexpected enrichment/curation booleans: enrich=%v curate=%v", m.IsEnrichmentEnabled(), m.IsBackgroundCurationEnabled())
+	}
+	if m.EffectiveMediaWebPMaxEdge() != 1024 || m.EffectiveMediaWebPQuality() != 85 {
+		t.Fatalf("unexpected media policy: edge=%d quality=%d", m.EffectiveMediaWebPMaxEdge(), m.EffectiveMediaWebPQuality())
+	}
+	if m.KnowledgeLibraryURL != "http://127.0.0.1:8120" {
+		t.Fatalf("unexpected knowledge_library_url: %q", m.KnowledgeLibraryURL)
+	}
+}

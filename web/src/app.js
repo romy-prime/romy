@@ -31,10 +31,11 @@ const api = new RomyCoreClient("/api/v1");
  * @property {string} content
  * @property {string} [meta]
  * @property {StudioImage[]} [images]
+ * @property {any[]} [recalled]
  */
 
 const state = {
-  /** @type {"studio"|"connectors"|"models"|"router"|"system"} */
+  /** @type {"studio"|"connectors"|"models"|"memory"|"router"|"system"} */
   view: "studio",
   /** @type {import("./types.js").ConnectorTypeProfile[]} */
   connectorTypes: [],
@@ -78,6 +79,18 @@ const state = {
   sessions: [],
   /** @type {string} */
   activeSessionId: "",
+  /** @type {any} */
+  memoryStatus: null,
+  /** @type {any[]} */
+  memoryRecords: [],
+  /** @type {any[]} */
+  memoryQueue: [],
+  /** @type {any[]} */
+  kbDocs: [],
+  /** @type {string} */
+  memorySearch: "",
+  /** @type {string} */
+  memoryTier: "all",
 };
 
 /** @param {string} id @returns {HTMLElement} */
@@ -105,7 +118,7 @@ function showToast(message, kind = "info") {
 }
 
 /**
- * @param {"studio"|"connectors"|"models"|"router"|"system"} nextView
+ * @param {"studio"|"connectors"|"models"|"memory"|"router"|"system"} nextView
  */
 function setView(nextView) {
   state.view = nextView;
@@ -118,6 +131,9 @@ function setView(nextView) {
   });
   if (nextView === "system" && !state.hardware) {
     void loadSystemData();
+  }
+  if (nextView === "memory") {
+    void loadMemoryData();
   }
 }
 
@@ -628,6 +644,38 @@ function renderStudioTranscript() {
             })
           )
         : null;
+    const recalledEl =
+      item.role === "assistant" && Array.isArray(item.recalled) && item.recalled.length > 0
+        ? el(
+            "details",
+            { className: "recalled-box" },
+            el(
+              "summary",
+              null,
+              `✦ Recalled ${item.recalled.length} context ${item.recalled.length === 1 ? "item" : "items"}`
+            ),
+            el(
+              "div",
+              { className: "recalled-list" },
+              ...item.recalled.map((/** @type {any} */ h) =>
+                el(
+                  "div",
+                  { className: "recalled-item" },
+                  h.webp_url
+                    ? el("img", { className: "recalled-thumb", src: h.webp_url, alt: h.title || "Visual memory" })
+                    : null,
+                  el(
+                    "div",
+                    null,
+                    el("div", null, el("strong", null, h.title || "Memory"), " ", pill(h.source_layer || "warm", "info")),
+                    el("div", { className: "muted small" }, h.excerpt || ""),
+                    h.citation ? el("div", { className: "muted small" }, h.citation) : null
+                  )
+                )
+              )
+            )
+          )
+        : null;
     const bodyEl =
       item.role === "assistant"
         ? renderMarkdown(item.content)
@@ -642,7 +690,8 @@ function renderStudioTranscript() {
         el("span", null, item.meta || "")
       ),
       bodyEl,
-      imageGallery
+      imageGallery,
+      recalledEl
     );
   });
   replaceChildren(container, ...nodes);
@@ -674,6 +723,7 @@ async function handleStudioSubmit(event) {
   const payload = {
     pipeline_id: isAutoMode ? "auto" : state.selectedPipelineId,
     prompt,
+    session_id: state.activeSessionId || undefined,
   };
   if (isAutoMode || evalItem?.pipeline?.required_operation === "inference.chat") {
     payload.messages = state.chatHistory;
@@ -749,6 +799,9 @@ async function handleStudioSubmit(event) {
       {
         onSelected: (sel) => {
           selected = sel;
+          if (Array.isArray(sel.recalled_context) && sel.recalled_context.length > 0) {
+            assistantEntry.recalled = sel.recalled_context;
+          }
           const label = `${sel.selection_mode}: ${sel.backend_id} · ${sel.model} · streaming...`;
           assistantEntry.meta = label;
           if (liveMetaNode) liveMetaNode.textContent = label;
@@ -1407,6 +1460,308 @@ function bindEvents() {
   byId("refresh-system-btn").addEventListener("click", () => {
     void loadSystemData().then(() => showToast("Activity refreshed.", "ok"));
   });
+
+  byId("refresh-memory-btn").addEventListener("click", () => {
+    void loadMemoryData().then(() => showToast("Memory & knowledge refreshed.", "ok"));
+  });
+
+  byId("memory-consolidate-btn").addEventListener("click", async () => {
+    try {
+      const res = await api.consolidateMemory(state.activeSessionId || "");
+      const rep = res.report || {};
+      showToast(
+        `Consolidated ${rep.sessions_processed || 0} session(s): +${rep.records_created || 0} memory, +${rep.knowledge_promoted || 0} KB, ${rep.pending_review || 0} pending review.`,
+        "ok"
+      );
+      await loadMemoryData();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Consolidation failed", "err");
+    }
+  });
+
+  byId("memory-lifecycle-btn").addEventListener("click", async () => {
+    try {
+      const res = await api.runMemoryLifecycle();
+      const rep = res.report || {};
+      showToast(
+        `Tier lifecycle: staged ${rep.hot_staged || 0} hot, promoted ${rep.promoted_warm || 0} warm, demoted ${rep.demoted_deep || 0} deep.`,
+        "ok"
+      );
+      await loadMemoryData();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Lifecycle run failed", "err");
+    }
+  });
+
+  byId("memory-search-input").addEventListener("input", (e) => {
+    state.memorySearch = /** @type {HTMLInputElement} */ (e.target).value;
+    void loadMemoryRecordsOnly();
+  });
+
+  byId("memory-tier-filter").addEventListener("change", (e) => {
+    state.memoryTier = /** @type {HTMLSelectElement} */ (e.target).value;
+    void loadMemoryRecordsOnly();
+  });
+
+  byId("knowledge-ingest-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const titleEl = /** @type {HTMLInputElement} */ (byId("kb-title"));
+    const colEl = /** @type {HTMLInputElement} */ (byId("kb-collection"));
+    const contentEl = /** @type {HTMLTextAreaElement} */ (byId("kb-content"));
+    try {
+      const res = await api.ingestKnowledge({
+        title: titleEl.value.trim(),
+        collection: colEl.value.trim() || "general",
+        content: contentEl.value.trim(),
+      });
+      titleEl.value = "";
+      contentEl.value = "";
+      showToast(
+        res.changed
+          ? `Saved "${res.document?.title}" (v${res.document?.current_version || 1}) to Knowledge Base.`
+          : `"${res.document?.title}" is already up to date.`,
+        "ok"
+      );
+      await loadMemoryData();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Knowledge ingest failed", "err");
+    }
+  });
+}
+
+/* ==================== MEMORY & KNOWLEDGE VIEW ==================== */
+
+async function loadMemoryData() {
+  try {
+    const [stRes, recRes, qRes, kbRes] = await Promise.all([
+      api.memoryStatus(),
+      api.memoryRecords(state.memorySearch, state.memoryTier),
+      api.curationQueue(""),
+      api.knowledgeDocuments(""),
+    ]);
+    state.memoryStatus = stRes.memory || null;
+    state.memoryRecords = recRes.records || [];
+    state.memoryQueue = qRes.queue || [];
+    state.kbDocs = kbRes.documents || [];
+    const totalCount = (state.memoryStatus?.total_records || 0) + state.kbDocs.length;
+    byId("nav-memory-count").textContent = String(totalCount);
+    renderMemoryView();
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "Failed to load memory engine state", "err");
+  }
+}
+
+async function loadMemoryRecordsOnly() {
+  try {
+    const recRes = await api.memoryRecords(state.memorySearch, state.memoryTier);
+    state.memoryRecords = recRes.records || [];
+    renderMemoryRecords();
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "Failed to filter memory records", "err");
+  }
+}
+
+function renderMemoryView() {
+  const layersWrap = byId("memory-layers-grid");
+  const layers = state.memoryStatus?.layers || [];
+  if (layers.length === 0) {
+    replaceChildren(layersWrap, el("div", { className: "empty-state" }, "Memory engine status unavailable."));
+  } else {
+    replaceChildren(
+      layersWrap,
+      ...layers.map((/** @type {any} */ l) =>
+        el(
+          "div",
+          { className: "memory-layer-card" },
+          el(
+            "div",
+            { className: "status-row" },
+            el("strong", null, `L${l.layer} · ${l.name}`),
+            pill(l.active ? (l.volatile ? "volatile" : "active") : "inactive", l.active ? (l.volatile ? "info" : "ok") : "warn")
+          ),
+          el("div", { className: "small muted" }, l.medium || ""),
+          el(
+            "div",
+            { className: "small" },
+            `${l.record_count || 0} items · ${formatBytes(l.used_bytes || 0)}${l.max_bytes ? ` / ${formatBytes(l.max_bytes)}` : ""}`
+          ),
+          l.note ? el("div", { className: "muted small" }, l.note) : null
+        )
+      )
+    );
+  }
+
+  // Curation queue
+  const queueWrap = byId("memory-queue-body");
+  const reviewItems = state.memoryQueue.filter((q) => q.status === "needs_review" || q.status === "pending");
+  byId("memory-queue-summary").textContent = `${reviewItems.length} pending / review`;
+  if (state.memoryQueue.length === 0) {
+    replaceChildren(queueWrap, el("div", { className: "empty-state" }, "No curation backlog items yet. Active sessions consolidate automatically after idle intervals."));
+  } else {
+    replaceChildren(
+      queueWrap,
+      ...state.memoryQueue.slice(0, 8).map((/** @type {any} */ q) =>
+        el(
+          "div",
+          { className: "profile-item" },
+          el(
+            "div",
+            { className: "status-row" },
+            el("strong", null, q.summary || q.job_kind),
+            pill(q.status, q.status === "needs_review" ? "warn" : q.status === "completed" ? "ok" : "info")
+          ),
+          el("div", { className: "muted small" }, `Session: ${q.session_id || "—"} · Model: ${q.model_used || "deterministic"}`),
+          q.status === "needs_review"
+            ? el(
+                "div",
+                { style: "display:flex;gap:8px;margin-top:6px;" },
+                el(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn btn-primary btn-sm",
+                    onClick: async () => {
+                      await api.reviewCurationJob(q.id, "approve");
+                      showToast("Approved curation candidate.", "ok");
+                      void loadMemoryData();
+                    },
+                  },
+                  "Approve"
+                ),
+                el(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn btn-secondary btn-sm",
+                    onClick: async () => {
+                      await api.reviewCurationJob(q.id, "dismiss");
+                      showToast("Dismissed curation candidate.", "info");
+                      void loadMemoryData();
+                    },
+                  },
+                  "Dismiss"
+                )
+              )
+            : null
+        )
+      )
+    );
+  }
+
+  renderMemoryRecords();
+
+  // Knowledge base docs
+  const kbWrap = byId("kb-docs-body");
+  byId("kb-docs-summary").textContent = `${state.kbDocs.length} document(s)`;
+  if (state.kbDocs.length === 0) {
+    replaceChildren(kbWrap, el("div", { className: "empty-state" }, "No Knowledge Base documents yet. Add notes above or promote confirmed knowledge from sessions."));
+  } else {
+    replaceChildren(
+      kbWrap,
+      el(
+        "table",
+        null,
+        el(
+          "thead",
+          null,
+          el(
+            "tr",
+            null,
+            el("th", null, "Title"),
+            el("th", null, "Collection"),
+            el("th", null, "Version"),
+            el("th", null, "Excerpt")
+          )
+        ),
+        el(
+          "tbody",
+          null,
+          ...state.kbDocs.map((/** @type {any} */ d) =>
+            el(
+              "tr",
+              null,
+              el("td", null, el("strong", null, d.title)),
+              el("td", null, pill(d.collection || "general", "purple")),
+              el("td", null, `v${d.current_version || 1}`),
+              el("td", { className: "small muted" }, d.excerpt || "")
+            )
+          )
+        )
+      )
+    );
+  }
+}
+
+function renderMemoryRecords() {
+  const wrap = byId("memory-records-body");
+  if (state.memoryRecords.length === 0) {
+    replaceChildren(wrap, el("div", { className: "empty-state" }, "No memory records match your filter yet."));
+    return;
+  }
+  replaceChildren(
+    wrap,
+    ...state.memoryRecords.map((/** @type {any} */ r) =>
+      el(
+        "div",
+        { className: "memory-record-card" },
+        r.media
+          ? el("img", {
+              className: "memory-record-thumb",
+              src: `/api/v1/memory/media/${encodeURIComponent(r.media.id)}?variant=webp`,
+              alt: r.title || "Visual memory",
+            })
+          : null,
+        el(
+          "div",
+          { style: "flex:1;min-width:0;" },
+          el(
+            "div",
+            { className: "status-row", style: "flex-wrap:wrap;gap:6px;" },
+            el("strong", null, r.title || r.id),
+            pill(r.tier || "warm", r.tier === "deep" ? "warn" : "ok"),
+            r.hot_cached ? pill("RAM hot", "info") : null,
+            pill(r.kind || "fact", "purple"),
+            r.pinned ? pill("pinned", "ok") : null
+          ),
+          el("div", { className: "small", style: "margin:4px 0;" }, r.content || ""),
+          el(
+            "div",
+            { className: "muted small" },
+            `Reuses: ${r.reuse_count || 0} · Score: ${(r.retention_score || 0).toFixed(2)} · Source: ${r.provenance?.source_type || "user"}` +
+              (r.media ? ` · Visual: ${r.media.width || 0}×${r.media.height || 0} (${r.media.webp_status})` : "")
+          ),
+          el(
+            "div",
+            { style: "display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;" },
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                onClick: async () => {
+                  await api.updateMemoryRecord(r.id, { pinned: !r.pinned });
+                  void loadMemoryData();
+                },
+              },
+              r.pinned ? "Unpin" : "Pin to SSD/RAM"
+            ),
+            r.media
+              ? el(
+                  "a",
+                  {
+                    href: `/api/v1/memory/media/${encodeURIComponent(r.media.id)}?variant=original`,
+                    target: "_blank",
+                    rel: "noreferrer",
+                    className: "btn btn-secondary btn-sm",
+                  },
+                  "Open Original"
+                )
+              : null
+          )
+        )
+      )
+    )
+  );
 }
 
 bindEvents();
