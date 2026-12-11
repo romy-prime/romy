@@ -4,6 +4,8 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+
+	"romy/internal/config"
 )
 
 func TestClassifyUserIntentRoutesImageCodeProofreadAndChat(t *testing.T) {
@@ -91,5 +93,55 @@ func TestElasticOverflowCoachSpillsToSecondaryPipeAndSchedulesDropOff(t *testing
 	rel3()
 	if b3 != "ollama-cuda" || ov3 {
 		t.Fatalf("expected return to idle primary CUDA Coach, got backend=%s overflow=%v", b3, ov3)
+	}
+}
+
+func TestBuildUnavailableReasonPrefersMatchingManagedConnector(t *testing.T) {
+	pipe := PipelineDefinition{ID: "media.image.generate", RequiredOperation: "media.generate"}
+	unsuitable := []PipelineCandidate{
+		{BackendID: "ollama-local", Ownership: "managed", Reason: `operation "media.generate" is not declared by connector "ollama"`},
+		{BackendID: "comfyui-local", Ownership: "managed", Reason: "No models currently inventoried on this connector"},
+	}
+	got := buildUnavailableReason(pipe, 2, unsuitable)
+	if got != "No models currently inventoried on this connector" {
+		t.Fatalf("expected ComfyUI reason, got %q", got)
+	}
+}
+
+func TestReassignManagedComfyPortUpdatesBackendAndRuntimeArgs(t *testing.T) {
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	_ = store.Update(func(c *config.Config) error {
+		c.Backends = []config.Backend{
+			{ID: "comfyui-local", Name: "ComfyUI", Provider: "comfyui", BaseURL: "http://127.0.0.1:8188", Enabled: true},
+		}
+		c.Runtime.Providers = []config.ProviderRuntime{
+			{
+				BackendID:  "comfyui-local",
+				Management: "managed",
+				Executable: "/usr/bin/python3",
+				Args:       []string{"main.py", "--listen", "127.0.0.1", "--port", "8188"},
+			},
+		}
+		return nil
+	})
+	svc := &Service{Config: store}
+	if err := svc.reassignManagedComfyPort("comfyui-local", 8189); err != nil {
+		t.Fatalf("reassignManagedComfyPort: %v", err)
+	}
+	snap := store.Snapshot()
+	if snap.Backends[0].BaseURL != "http://127.0.0.1:8189" {
+		t.Fatalf("expected updated BaseURL 8189, got %s", snap.Backends[0].BaseURL)
+	}
+	foundPort := false
+	for i := 0; i+1 < len(snap.Runtime.Providers[0].Args); i++ {
+		if snap.Runtime.Providers[0].Args[i] == "--port" && snap.Runtime.Providers[0].Args[i+1] == "8189" {
+			foundPort = true
+		}
+	}
+	if !foundPort {
+		t.Fatalf("expected --port 8189 in runtime args, got %v", snap.Runtime.Providers[0].Args)
 	}
 }

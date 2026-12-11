@@ -223,13 +223,17 @@ func (a ComfyUI) runImageGeneration(
 	if req.Seed != nil {
 		seed = *req.Seed
 	}
+	defaultDim := 512
+	if strings.Contains(strings.ToLower(req.Model), "xl") {
+		defaultDim = 1024
+	}
 	width := req.Width
 	if width == 0 {
-		width = 512
+		width = defaultDim
 	}
 	height := req.Height
 	if height == 0 {
-		height = 512
+		height = defaultDim
 	}
 
 	var promptGraph any

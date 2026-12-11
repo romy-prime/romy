@@ -679,8 +679,18 @@ func buildUnavailableReason(pipeline PipelineDefinition, backendCount int, unsui
 	if backendCount == 0 {
 		return "No connectors registered yet; scan local services or register an endpoint"
 	}
-	if len(unsuitable) > 0 {
-		return unsuitable[0].Reason
+	// Prefer reasons from managed connectors that actually declare this operation
+	// (e.g. ComfyUI stopped/no checkpoints) over unrelated connectors (e.g. Ollama
+	// not declaring media.generate).
+	for _, cand := range unsuitable {
+		if cand.Ownership == "managed" && !strings.Contains(cand.Reason, "is not declared by connector") {
+			return cand.Reason
+		}
 	}
-	return fmt.Sprintf("No suitable connector/model available for %s", pipeline.RequiredOperation)
+	for _, cand := range unsuitable {
+		if !strings.Contains(cand.Reason, "is not declared by connector") && !strings.HasPrefix(cand.Reason, "External service:") {
+			return cand.Reason
+		}
+	}
+	return fmt.Sprintf("No managed connector supporting %s is ready yet", pipeline.RequiredOperation)
 }

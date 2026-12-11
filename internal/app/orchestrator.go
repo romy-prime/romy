@@ -70,8 +70,11 @@ func (s *Service) resolveOrchestratedPipeline(
 	// is installed but currently stopped, start it automatically on demand.
 	if intentPipeline == "media.image.generate" {
 		ev := findEval(refreshedEvals, "media.image.generate")
+		var comfyStartErr error
 		if ev == nil || !ev.Available {
-			if started := s.tryStartStoppedComfyUI(ctx); started {
+			var started bool
+			started, comfyStartErr = s.tryStartStoppedComfyUI(ctx)
+			if started {
 				refreshedEvals = s.EvaluatePipelines(ctx)
 				ev = findEval(refreshedEvals, "media.image.generate")
 			}
@@ -87,6 +90,12 @@ func (s *Service) resolveOrchestratedPipeline(
 				return "", "", "", "", "", effectivePrompt, refreshedEvals, fmt.Errorf(
 					"ComfyUI image engine is currently installing (%s). Try your image request again once installation finishes",
 					activeMsg,
+				)
+			}
+			if comfyStartErr != nil {
+				return "", "", "", "", "", effectivePrompt, refreshedEvals, fmt.Errorf(
+					"ComfyUI image engine could not start automatically (%v)",
+					comfyStartErr,
 				)
 			}
 			reason := "ComfyUI image engine or an image checkpoint is not ready yet"
@@ -481,8 +490,9 @@ func (s *Service) activeComfyInstallStatus() (string, bool) {
 	return "", false
 }
 
-func (s *Service) tryStartStoppedComfyUI(ctx context.Context) bool {
+func (s *Service) tryStartStoppedComfyUI(ctx context.Context) (bool, error) {
 	cfg := s.Config.Snapshot()
+	var lastErr error
 	for _, b := range cfg.Backends {
 		if !b.Enabled || !strings.EqualFold(b.Provider, "comfyui") {
 			continue
@@ -490,13 +500,34 @@ func (s *Service) tryStartStoppedComfyUI(ctx context.Context) bool {
 		if !hasManagedRuntime(cfg, b.ID) {
 			continue
 		}
-		if s.IsManagedRuntimeStopped(b.ID) {
-			if _, err := s.StartRuntime(ctx, b.ID); err == nil {
-				return true
-			}
+		if !s.IsManagedRuntimeStopped(b.ID) {
+			// Already running — refresh health observation in case it was previously marked unreachable.
+			_, _ = s.CheckConnectorHealth(ctx, b.ID)
+			return true, nil
 		}
+		if _, err := s.StartRuntime(ctx, b.ID); err != nil {
+			errLow := strings.ToLower(err.Error())
+			if strings.Contains(errLow, "already occupied") || strings.Contains(errLow, "address already in use") {
+				// Respect Romy's boundary: never touch the external listener; move
+				// Romy's managed ComfyUI onto a free local port and start cleanly.
+				freePort := pickFreeLocalPort(8188, 8199)
+				if updErr := s.reassignManagedComfyPort(b.ID, freePort); updErr == nil {
+					if _, retryErr := s.StartRuntime(ctx, b.ID); retryErr == nil {
+						_, _ = s.CheckConnectorHealth(ctx, b.ID)
+						return true, nil
+					} else {
+						lastErr = retryErr
+						continue
+					}
+				}
+			}
+			lastErr = err
+			continue
+		}
+		_, _ = s.CheckConnectorHealth(ctx, b.ID)
+		return true, nil
 	}
-	return false
+	return false, lastErr
 }
 
 func extractLatestUserText(req PipelineExecuteRequest) string {

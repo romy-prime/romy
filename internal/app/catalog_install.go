@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -338,7 +340,7 @@ func (s *Service) startComfyUIInstallJob(profile advisor.HardwareProfile) (jobs.
 			return
 		}
 
-		// 6. Register managed ComfyUI backend + runtime and start it.
+		// 6. Register managed ComfyUI backend + runtime on a free loopback port and start it.
 		updateProgress(92, "Registering and starting managed ComfyUI runtime…")
 		execTarget := "gpu"
 		if hasCUDA {
@@ -346,25 +348,32 @@ func (s *Service) startComfyUIInstallJob(profile advisor.HardwareProfile) (jobs.
 		} else if hasROCm {
 			execTarget = "rocm"
 		}
+		comfyPort := pickFreeLocalPort(8188, 8199)
+		comfyPortStr := strconv.Itoa(comfyPort)
+		comfyURL := "http://127.0.0.1:" + comfyPortStr
 		comfyBackend := config.Backend{
 			ID:                "comfyui-local",
 			Name:              "ComfyUI Image Engine",
 			Provider:          "comfyui",
-			BaseURL:           "http://127.0.0.1:8188",
+			BaseURL:           comfyURL,
 			Enabled:           true,
 			ExecutionTarget:   execTarget,
 			StoragePath:       comfyModels,
 			StoragePathSource: "romy-managed-comfyui",
 		}
-		if addErr := s.AddBackend(comfyBackend); addErr != nil && !strings.Contains(addErr.Error(), "already exists") {
-			fail("Failed to register ComfyUI backend", addErr)
-			return
+		if addErr := s.AddBackend(comfyBackend); addErr != nil {
+			if strings.Contains(addErr.Error(), "already exists") {
+				_ = s.reassignManagedComfyPort("comfyui-local", comfyPort)
+			} else {
+				fail("Failed to register ComfyUI backend", addErr)
+				return
+			}
 		}
 		comfyRT := config.ProviderRuntime{
 			BackendID:        "comfyui-local",
 			Management:       "managed",
 			Executable:       venvPy,
-			Args:             []string{"main.py", "--listen", "127.0.0.1", "--port", "8188", "--extra-model-paths-config", extraPathsFile},
+			Args:             []string{"main.py", "--listen", "127.0.0.1", "--port", comfyPortStr, "--extra-model-paths-config", extraPathsFile},
 			WorkingDirectory: appDir,
 			AutoStart:        false,
 		}
@@ -388,10 +397,11 @@ func (s *Service) startComfyUIInstallJob(profile advisor.HardwareProfile) (jobs.
 		// model paths, and runtime registration have all succeeded.
 		_ = os.WriteFile(filepath.Join(comfyRoot, ".romy-installed"), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o640)
 
-		msg := "ComfyUI installed in " + appDir + " and registered at http://127.0.0.1:8188"
+		msg := "ComfyUI installed in " + appDir + " and registered at " + comfyURL
 		if _, startErr := s.StartRuntime(ctx, "comfyui-local"); startErr != nil {
 			msg += fmt.Sprintf(" (installed cleanly; auto-start note: %v)", startErr)
 		} else {
+			_, _ = s.CheckConnectorHealth(ctx, "comfyui-local")
 			msg += " (running and ready)"
 		}
 
@@ -631,4 +641,59 @@ func tailString(s string, max int) string {
 		return s
 	}
 	return s[len(s)-max:]
+}
+
+// pickFreeLocalPort returns the first unoccupied 127.0.0.1 TCP port in [startPort, endPort]
+// without contacting any external listener. Falls back to startPort if none bind.
+func pickFreeLocalPort(startPort, endPort int) int {
+	for port := startPort; port <= endPort; port++ {
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err == nil {
+			_ = ln.Close()
+			return port
+		}
+	}
+	return startPort
+}
+
+// reassignManagedComfyPort moves a stopped Romy-managed ComfyUI backend and its
+// runtime --port flag onto a free local port so it never collides with an
+// external service occupying 8188.
+func (s *Service) reassignManagedComfyPort(backendID string, port int) error {
+	if s.Config == nil || port <= 0 {
+		return nil
+	}
+	portStr := strconv.Itoa(port)
+	newURL := "http://127.0.0.1:" + portStr
+	return s.Config.Update(func(c *config.Config) error {
+		for i := range c.Backends {
+			if c.Backends[i].ID == backendID {
+				c.Backends[i].BaseURL = newURL
+			}
+		}
+		for i := range c.Runtime.Providers {
+			if c.Runtime.Providers[i].BackendID != backendID {
+				continue
+			}
+			args := append([]string(nil), c.Runtime.Providers[i].Args...)
+			replaced := false
+			for j := 0; j < len(args); j++ {
+				if args[j] == "--port" && j+1 < len(args) {
+					args[j+1] = portStr
+					replaced = true
+					break
+				}
+				if strings.HasPrefix(args[j], "--port=") {
+					args[j] = "--port=" + portStr
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				args = append(args, "--port", portStr)
+			}
+			c.Runtime.Providers[i].Args = args
+		}
+		return nil
+	})
 }
