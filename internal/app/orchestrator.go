@@ -77,9 +77,15 @@ func (s *Service) resolveOrchestratedPipeline(
 			}
 		}
 		if ev == nil || !ev.Available || ev.Recommended == nil {
-			if activeMsg := s.activeComfyInstallStatus(); activeMsg != "" {
+			if activeMsg, isFailed := s.activeComfyInstallStatus(); activeMsg != "" {
+				if isFailed {
+					return "", "", "", "", "", effectivePrompt, refreshedEvals, fmt.Errorf(
+						"ComfyUI setup did not finish (%s). Open Romy Manager → Models & Tools and click Install ComfyUI to resume and complete setup",
+						activeMsg,
+					)
+				}
 				return "", "", "", "", "", effectivePrompt, refreshedEvals, fmt.Errorf(
-					"ComfyUI image engine is still setting up (%s). Try your image request again once installation finishes",
+					"ComfyUI image engine is currently installing (%s). Try your image request again once installation finishes",
 					activeMsg,
 				)
 			}
@@ -455,21 +461,24 @@ func parseCoachIntentJSON(raw string) (coachIntentResult, bool) {
 	return out, true
 }
 
-func (s *Service) activeComfyInstallStatus() string {
+func (s *Service) activeComfyInstallStatus() (string, bool) {
 	if s.Jobs == nil {
-		return ""
+		return "", false
 	}
 	for _, j := range s.Jobs.List("", 15) {
 		if j.Type == "catalog.install" && strings.Contains(strings.ToLower(j.Name), "comfyui") {
 			if j.Status == "queued" || j.Status == "running" {
-				return fmt.Sprintf("%.0f%% — %s", j.Progress, j.Message)
+				return fmt.Sprintf("%.0f%% — %s", j.Progress, j.Message), false
+			}
+			if j.Status == "succeeded" {
+				return "", false
 			}
 			if j.Status == "failed" && j.Error != "" {
-				return "previous install failed: " + j.Error
+				return j.Error, true
 			}
 		}
 	}
-	return ""
+	return "", false
 }
 
 func (s *Service) tryStartStoppedComfyUI(ctx context.Context) bool {

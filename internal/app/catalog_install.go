@@ -343,6 +343,10 @@ func (s *Service) startComfyUIInstallJob(profile advisor.HardwareProfile) (jobs.
 			})
 		}
 
+		// Write completion marker only after clone, venv, PyTorch, requirements,
+		// model paths, and runtime registration have all succeeded.
+		_ = os.WriteFile(filepath.Join(comfyRoot, ".romy-installed"), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o640)
+
 		msg := "ComfyUI installed in " + appDir + " and registered at http://127.0.0.1:8188"
 		if _, startErr := s.StartRuntime(ctx, "comfyui-local"); startErr != nil {
 			msg += fmt.Sprintf(" (installed cleanly; auto-start note: %v)", startErr)

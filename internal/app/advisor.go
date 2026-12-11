@@ -293,10 +293,12 @@ func (s *Service) collectLivePipes(ctx context.Context) ([]advisor.LivePipe, map
 		}
 		pipes = append(pipes, lp)
 	}
-	// Also recognize downloaded ComfyUI checkpoints & installed ComfyUI app on disk.
+	// Also recognize downloaded ComfyUI checkpoints & completed ComfyUI install on disk.
+	// Require the completion marker (written only after venv + PyTorch + runtime registration)
+	// so an interrupted partial git clone is never falsely reported as Installed.
 	layout := currentStorageLayout(cfg)
 	if layout.ComfyUI != "" {
-		if _, err := os.Stat(filepath.Join(layout.ComfyUI, "app", "main.py")); err == nil {
+		if _, err := os.Stat(filepath.Join(layout.ComfyUI, ".romy-installed")); err == nil {
 			installedSet["comfyui"] = true
 		}
 	}
