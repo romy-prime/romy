@@ -30,7 +30,9 @@ private:
     void showSelectedDetails();
     void startSelected();
     void stopSelected();
+    void registerSelectedRuntime();
     void editSelectedRegistration();
+    void openRegistrationDialog(bool createNew);
     void removeSelectedRegistration();
 
     CoreApiClient *api_ = nullptr;
@@ -38,12 +40,15 @@ private:
     QLabel *statusLabel_ = nullptr;
     QTableWidget *table_ = nullptr;
     QPlainTextEdit *details_ = nullptr;
+    QPushButton *registerButton_ = nullptr;
     QPushButton *startButton_ = nullptr;
     QPushButton *stopButton_ = nullptr;
     QPushButton *editButton_ = nullptr;
     QPushButton *removeButton_ = nullptr;
     QJsonObject runtimeStatus_;
     QJsonObject runtimeSettings_;
+    QJsonArray ggufModels_;
+    QString suggestedGgufDir_;
     bool haveStatus_ = false;
     bool haveSettings_ = false;
 };

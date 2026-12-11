@@ -52,6 +52,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/v1/settings/model-storage", s.updateModelStorage)
 	s.mux.HandleFunc("GET /api/v1/settings/model-storage/diagnostics", s.modelStorageDiagnostics)
 	s.mux.HandleFunc("GET /api/v1/settings/model-storage/discovery", s.modelStoreDiscovery)
+	s.mux.HandleFunc("GET /api/v1/settings/model-storage/gguf", s.listManagedGGUF)
 	s.mux.HandleFunc("POST /api/v1/settings/model-storage/prepare", s.prepareModelStorage)
 	s.mux.HandleFunc("DELETE /api/v1/settings/model-storage/stores/{id}", s.removeModelStore)
 	s.mux.HandleFunc("GET /api/v1/connector-types", s.connectorTypes)
@@ -150,7 +151,7 @@ func (s *Server) removeRuntime(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) startRuntime(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 70*time.Second)
 	defer cancel()
 	status, err := s.app.StartRuntime(ctx, r.PathValue("id"))
 	if err != nil {
@@ -224,6 +225,14 @@ func (s *Server) getModelStorage(w http.ResponseWriter, r *http.Request) {
 			suggestions[provider.ID] = path
 		}
 	}
+	for _, ct := range connectors.BuiltinRegistry().List() {
+		if _, exists := suggestions[ct.ID]; exists {
+			continue
+		}
+		if path, err := config.SuggestedProviderStorePath(settings.Root.Path, ct.ID); err == nil {
+			suggestions[ct.ID] = path
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "model_storage": settings, "suggested_provider_paths": suggestions,
 		"policy": map[string]any{
@@ -262,6 +271,14 @@ func (s *Server) modelStoreDiscovery(w http.ResponseWriter, r *http.Request) {
 		"ok":        true,
 		"discovery": s.app.DiscoverModelStores(r.Context()),
 		"read_only": true,
+	})
+}
+
+func (s *Server) listManagedGGUF(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"read_only": true,
+		"gguf":      s.app.ListManagedGGUFModels(),
 	})
 }
 

@@ -487,17 +487,23 @@ func runtimeCommand(c *apiClient, args []string, jsonOutput bool) error {
 		fs.SetOutput(io.Discard)
 		backend := fs.String("backend", "", "configured backend ID")
 		management := fs.String("management", "", "managed or external")
-		executable := fs.String("executable", "ollama", "Ollama executable path")
-		models := fs.String("models", "", "explicit Ollama model-store path")
+		executable := fs.String("executable", "", "provider executable path (defaults to ollama or llama-server)")
+		models := fs.String("models", "", "explicit Ollama model-store path (OLLAMA_MODELS)")
+		modelFile := fs.String("model", "", "GGUF model file path for llama.cpp (-m)")
+		modelsDir := fs.String("models-dir", "", "GGUF models directory for llama.cpp (--models-dir)")
+		ctxSize := fs.Int("ctx-size", 0, "context length for llama.cpp (--ctx-size)")
+		gpuLayers := fs.String("gpu-layers", "", "GPU offload layers for llama.cpp (-ngl, e.g. 99 or 0)")
 		logPath := fs.String("log", "", "provider log path")
 		autoStart := fs.Bool("auto-start", false, "start this managed provider when Romy Core starts")
 		var envFlags stringListFlag
+		var argFlags stringListFlag
 		fs.Var(&envFlags, "env", "provider environment KEY=VALUE (repeatable)")
+		fs.Var(&argFlags, "arg", "provider command argument (repeatable)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		if fs.NArg() != 0 || *backend == "" || (*management != "managed" && *management != "external") {
-			return errors.New("usage: romyctl runtime register --backend <id> --management managed|external [--executable /path/to/ollama] [--models <path>] [--log <path>] [--auto-start] [--env KEY=VALUE]")
+			return errors.New("usage: romyctl runtime register --backend <id> --management managed|external [--executable <path>] [--models <path>] [--model <file.gguf>] [--models-dir <dir>] [--ctx-size <n>] [--gpu-layers <n>] [--arg <arg>] [--log <path>] [--auto-start] [--env KEY=VALUE]")
 		}
 		env := map[string]string{}
 		for _, pair := range envFlags {
@@ -510,10 +516,53 @@ func runtimeCommand(c *apiClient, args []string, jsonOutput bool) error {
 		if *models != "" {
 			env["OLLAMA_MODELS"] = *models
 		}
+		providerType := ""
+		if *management == "managed" {
+			var backendsResp struct {
+				Backends []struct {
+					ID       string `json:"id"`
+					Provider string `json:"provider"`
+				} `json:"backends"`
+			}
+			if err := c.get("/api/v1/backends", &backendsResp); err == nil {
+				for _, b := range backendsResp.Backends {
+					if b.ID == *backend {
+						providerType = strings.ToLower(strings.TrimSpace(b.Provider))
+						break
+					}
+				}
+			}
+		}
 		body := map[string]any{"backend_id": *backend, "management": *management, "environment": env, "auto_start": *autoStart}
 		if *management == "managed" {
-			body["executable"] = *executable
-			body["args"] = []string{"serve"}
+			execPath := strings.TrimSpace(*executable)
+			if execPath == "" {
+				if providerType == "llama.cpp" {
+					execPath = "llama-server"
+				} else {
+					execPath = "ollama"
+				}
+			}
+			body["executable"] = execPath
+
+			launchArgs := append([]string(nil), argFlags...)
+			if strings.TrimSpace(*modelFile) != "" {
+				launchArgs = append(launchArgs, "-m", strings.TrimSpace(*modelFile))
+			}
+			if strings.TrimSpace(*modelsDir) != "" {
+				launchArgs = append(launchArgs, "--models-dir", strings.TrimSpace(*modelsDir))
+			}
+			if *ctxSize > 0 {
+				launchArgs = append(launchArgs, "--ctx-size", strconv.Itoa(*ctxSize))
+			}
+			if strings.TrimSpace(*gpuLayers) != "" {
+				launchArgs = append(launchArgs, "-ngl", strings.TrimSpace(*gpuLayers))
+			}
+			if len(launchArgs) > 0 {
+				body["args"] = launchArgs
+			} else if providerType != "llama.cpp" {
+				body["args"] = []string{"serve"}
+			}
 		}
 		if *logPath != "" {
 			body["log_path"] = *logPath
@@ -531,7 +580,7 @@ func runtimeCommand(c *apiClient, args []string, jsonOutput bool) error {
 		var out map[string]any
 		switch args[0] {
 		case "start":
-			if err := c.post(path+"/start", map[string]any{}, &out); err != nil {
+			if err := c.postWithTimeout(path+"/start", map[string]any{}, &out, 75*time.Second); err != nil {
 				return err
 			}
 		case "stop":
@@ -601,6 +650,11 @@ func modelsCommand(c *apiClient, args []string, jsonOutput bool) error {
 			return errors.New("usage: romyctl models catalog")
 		}
 		return modelCatalogueCommand(c, jsonOutput)
+	case "gguf":
+		if len(args) != 1 {
+			return errors.New("usage: romyctl models gguf")
+		}
+		return managedGGUFCommand(c, jsonOutput)
 	case "install", "pull":
 		fs := flag.NewFlagSet("models install", flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
@@ -738,6 +792,67 @@ func formatBytes(n int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+func managedGGUFCommand(c *apiClient, jsonOutput bool) error {
+	var response struct {
+		OK   bool `json:"ok"`
+		GGUF struct {
+			SearchedDirectories []string `json:"searched_directories"`
+			SuggestedDirectory  string   `json:"suggested_directory"`
+			Models              []struct {
+				Path        string `json:"path"`
+				Filename    string `json:"filename"`
+				SizeBytes   int64  `json:"size_bytes"`
+				ValidHeader bool   `json:"valid_header"`
+				Launchable  bool   `json:"launchable"`
+				Error       string `json:"error"`
+				Metadata    *struct {
+					Name          string `json:"name"`
+					Architecture  string `json:"architecture"`
+					Quantization  string `json:"quantization"`
+					ContextLength uint64 `json:"context_length"`
+				} `json:"metadata"`
+			} `json:"models"`
+			Warnings []string `json:"warnings"`
+		} `json:"gguf"`
+	}
+	if err := c.get("/api/v1/settings/model-storage/gguf", &response); err != nil {
+		return err
+	}
+	if jsonOutput {
+		return printValue(response.GGUF, true)
+	}
+	if response.GGUF.SuggestedDirectory != "" {
+		fmt.Printf("Suggested llama.cpp store: %s\n", response.GGUF.SuggestedDirectory)
+	}
+	if len(response.GGUF.Models) == 0 {
+		fmt.Println("No GGUF files found in Romy's managed llama.cpp model storage.")
+		return nil
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "FILE\tARCH\tQUANT\tCONTEXT\tSIZE\tLAUNCHABLE\tPATH")
+	for _, m := range response.GGUF.Models {
+		arch, quant, ctxStr := "-", "-", "-"
+		if m.Metadata != nil {
+			if m.Metadata.Architecture != "" {
+				arch = m.Metadata.Architecture
+			}
+			if m.Metadata.Quantization != "" {
+				quant = m.Metadata.Quantization
+			}
+			if m.Metadata.ContextLength > 0 {
+				ctxStr = strconv.FormatUint(m.Metadata.ContextLength, 10)
+			}
+		}
+		launchable := "yes"
+		if !m.Launchable {
+			launchable = "no"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			m.Filename, arch, quant, ctxStr, formatBytes(m.SizeBytes), launchable, m.Path)
+	}
+	return w.Flush()
 }
 
 func assignmentsCommand(c *apiClient, args []string, jsonOutput bool) error {
@@ -914,7 +1029,7 @@ Commands:
   backends probe <backend-id>
   runtime status
   runtime mode single-user|system
-  runtime register --backend <id> --management managed|external [--executable <path>] [--models <path>] [--auto-start]
+  runtime register --backend <id> --management managed|external [--executable <path>] [--models <path>] [--model <file.gguf>] [--models-dir <dir>] [--ctx-size <n>] [--gpu-layers <n>] [--arg <arg>] [--auto-start]
   runtime start <backend-id>
   runtime stop <backend-id>
   runtime remove <backend-id>
@@ -930,6 +1045,7 @@ Commands:
   connectors chat --backend <id> --model <name> --message role:content [--message role:content] [--temperature n] [--top-p n] [--max-tokens n] [--stop sequence]
   models list [--backend <backend-id>]
   models catalog
+  models gguf
   router plan --task <description>
   model-storage show
   model-storage diagnostics

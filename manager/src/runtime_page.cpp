@@ -1,9 +1,11 @@
 #include "runtime_page.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -95,11 +97,13 @@ RuntimePage::RuntimePage(CoreApiClient *api, QWidget *parent)
     layout->addWidget(table_, 2);
 
     auto *actions = new QHBoxLayout;
+    registerButton_ = new QPushButton(tr("Register managed runtime…"), this);
     startButton_ = new QPushButton(tr("Start managed runtime…"), this);
     stopButton_ = new QPushButton(tr("Stop managed runtime…"), this);
     editButton_ = new QPushButton(tr("Edit registration…"), this);
     removeButton_ = new QPushButton(tr("Remove registration…"), this);
     auto *refreshButton = new QPushButton(tr("Refresh"), this);
+    actions->addWidget(registerButton_);
     actions->addWidget(startButton_);
     actions->addWidget(stopButton_);
     actions->addWidget(editButton_);
@@ -120,6 +124,7 @@ RuntimePage::RuntimePage(CoreApiClient *api, QWidget *parent)
     layout->addWidget(statusLabel_);
 
     connect(refreshButton, &QPushButton::clicked, this, &RuntimePage::refresh);
+    connect(registerButton_, &QPushButton::clicked, this, &RuntimePage::registerSelectedRuntime);
     connect(startButton_, &QPushButton::clicked, this, &RuntimePage::startSelected);
     connect(stopButton_, &QPushButton::clicked, this, &RuntimePage::stopSelected);
     connect(editButton_, &QPushButton::clicked, this, &RuntimePage::editSelectedRegistration);
@@ -143,10 +148,19 @@ void RuntimePage::refresh()
     statusLabel_->setText(tr("Loading runtime status and saved registrations…"));
     api_->getJson(QStringLiteral("runtime"));
     api_->getJson(QStringLiteral("runtime/settings"));
+    api_->getJson(QStringLiteral("settings/model-storage/gguf"));
 }
 
 void RuntimePage::handleResponse(const QString &endpoint, const QJsonObject &response)
 {
+    if (endpoint == QStringLiteral("settings/model-storage/gguf")) {
+        const QJsonObject gguf = response.value(QStringLiteral("gguf")).toObject();
+        ggufModels_ = gguf.value(QStringLiteral("models")).toArray();
+        suggestedGgufDir_ = gguf.value(QStringLiteral("suggested_directory")).toString();
+        showSelectedDetails();
+        return;
+    }
+
     if (endpoint == QStringLiteral("runtime")) {
         runtimeStatus_ = response.value(QStringLiteral("runtime")).toObject();
         haveStatus_ = true;
@@ -305,17 +319,22 @@ void RuntimePage::updateActions()
         ? table_->item(row, 0)->data(Qt::UserRole + 1).toString() : QString();
     const QString state = selected
         ? table_->item(row, 0)->data(Qt::UserRole + 2).toString() : QString();
+    const QJsonObject registration = selectedRegistration();
+    const QString provider = selectedStatus().value(QStringLiteral("provider")).toString();
+    const bool supportsManaged = provider == QStringLiteral("ollama")
+        || provider == QStringLiteral("llama.cpp");
     const bool registrationManaged = selected
-        && selectedRegistration().value(QStringLiteral("management")).toString()
+        && registration.value(QStringLiteral("management")).toString()
             == QStringLiteral("managed");
     const bool managed = selected && management == QStringLiteral("managed")
         && registrationManaged;
     const bool busy = state == QStringLiteral("running") || state == QStringLiteral("starting");
 
+    registerButton_->setEnabled(selected && supportsManaged && registration.isEmpty() && !busy);
     startButton_->setEnabled(managed && !busy);
     stopButton_->setEnabled(managed && state == QStringLiteral("running"));
-    editButton_->setEnabled(managed && !busy && !selectedRegistration().isEmpty());
-    removeButton_->setEnabled(managed && !busy && !selectedRegistration().isEmpty());
+    editButton_->setEnabled(managed && !busy && !registration.isEmpty());
+    removeButton_->setEnabled(managed && !busy && !registration.isEmpty());
 }
 
 void RuntimePage::showSelectedDetails()
@@ -361,6 +380,13 @@ void RuntimePage::showSelectedDetails()
     } else {
         lines << QString();
         lines << tr("No Romy-managed runtime registration. This entry is external/read-only.");
+    }
+    if (status.value(QStringLiteral("provider")).toString() == QStringLiteral("llama.cpp")
+        && !suggestedGgufDir_.isEmpty()) {
+        lines << QString();
+        lines << tr("Managed llama.cpp GGUF store: %1 (%2 file(s) found)")
+                     .arg(suggestedGgufDir_)
+                     .arg(ggufModels_.size());
     }
     details_->setPlainText(lines.join(QLatin1Char('\n')));
 }
@@ -420,33 +446,143 @@ void RuntimePage::stopSelected()
                        + QStringLiteral("/stop"), {});
 }
 
+void RuntimePage::registerSelectedRuntime()
+{
+    openRegistrationDialog(true);
+}
+
 void RuntimePage::editSelectedRegistration()
+{
+    openRegistrationDialog(false);
+}
+
+void RuntimePage::openRegistrationDialog(bool createNew)
 {
     const QString backendId = selectedBackendId();
     const QJsonObject status = selectedStatus();
     const QJsonObject registration = selectedRegistration();
+    const QString provider = status.value(QStringLiteral("provider")).toString();
+    const bool isLlamaCpp = provider == QStringLiteral("llama.cpp");
     if (backendId.isEmpty()
-        || status.value(QStringLiteral("management")).toString() != QStringLiteral("managed")
-        || registration.value(QStringLiteral("management")).toString() != QStringLiteral("managed")
         || status.value(QStringLiteral("state")).toString() == QStringLiteral("running")
         || status.value(QStringLiteral("state")).toString() == QStringLiteral("starting")) {
         return;
     }
+    if (createNew) {
+        if (!registration.isEmpty()
+            || (provider != QStringLiteral("ollama") && !isLlamaCpp)) {
+            return;
+        }
+    } else {
+        if (status.value(QStringLiteral("management")).toString() != QStringLiteral("managed")
+            || registration.value(QStringLiteral("management")).toString() != QStringLiteral("managed")) {
+            return;
+        }
+    }
 
     QDialog dialog(this);
-    dialog.setWindowTitle(tr("Edit managed runtime — %1").arg(backendId));
-    dialog.setMinimumWidth(620);
+    dialog.setWindowTitle(createNew
+        ? tr("Register managed runtime — %1 (%2)").arg(backendId, provider)
+        : tr("Edit managed runtime — %1 (%2)").arg(backendId, provider));
+    dialog.setMinimumWidth(640);
     auto *form = new QFormLayout(&dialog);
 
+    const QString defaultExecutable = isLlamaCpp ? QStringLiteral("llama-server")
+                                                 : QStringLiteral("ollama");
     auto *executableEdit = new QLineEdit(
-        registration.value(QStringLiteral("executable")).toString(), &dialog);
+        createNew ? defaultExecutable
+                  : registration.value(QStringLiteral("executable")).toString(),
+        &dialog);
     auto *workingDirectoryEdit = new QLineEdit(
         registration.value(QStringLiteral("working_directory")).toString(), &dialog);
     auto *logPathEdit = new QLineEdit(
         registration.value(QStringLiteral("log_path")).toString(), &dialog);
     auto *argsEdit = new QPlainTextEdit(&dialog);
-    argsEdit->setPlaceholderText(tr("One argument per line. Leave empty for the provider default."));
-    argsEdit->setPlainText(joinedArguments(registration.value(QStringLiteral("args")).toArray()));
+    argsEdit->setPlaceholderText(isLlamaCpp
+        ? tr("One argument per line (for example:\n-m\n/path/to/model.gguf\n--ctx-size\n8192\n-ngl\n99)\n"
+             "Core binds --host and --port automatically from the backend Base URL.")
+        : tr("One argument per line. Leave empty for the provider default (serve)."));
+    if (createNew) {
+        if (!isLlamaCpp) {
+            argsEdit->setPlainText(QStringLiteral("serve"));
+        }
+    } else {
+        argsEdit->setPlainText(joinedArguments(registration.value(QStringLiteral("args")).toArray()));
+    }
+
+    if (isLlamaCpp) {
+        auto *ggufRow = new QWidget(&dialog);
+        auto *ggufLayout = new QHBoxLayout(ggufRow);
+        ggufLayout->setContentsMargins(0, 0, 0, 0);
+        auto *ggufCombo = new QComboBox(ggufRow);
+        ggufCombo->addItem(tr("Select managed GGUF model…"), QString());
+        for (const QJsonValue &val : ggufModels_) {
+            const QJsonObject item = val.toObject();
+            if (!item.value(QStringLiteral("launchable")).toBool()) {
+                continue;
+            }
+            const QString path = item.value(QStringLiteral("path")).toString();
+            const QString file = item.value(QStringLiteral("filename")).toString(path);
+            const QJsonObject meta = item.value(QStringLiteral("metadata")).toObject();
+            QStringList tags;
+            if (!meta.value(QStringLiteral("architecture")).toString().isEmpty()) {
+                tags << meta.value(QStringLiteral("architecture")).toString();
+            }
+            if (!meta.value(QStringLiteral("quantization")).toString().isEmpty()) {
+                tags << meta.value(QStringLiteral("quantization")).toString();
+            }
+            const QString label = tags.isEmpty() ? file
+                                                 : tr("%1 (%2)").arg(file, tags.join(QStringLiteral(" · ")));
+            ggufCombo->addItem(label, path);
+        }
+        auto *browseGgufButton = new QPushButton(tr("Browse GGUF…"), ggufRow);
+        ggufLayout->addWidget(ggufCombo, 1);
+        ggufLayout->addWidget(browseGgufButton);
+        form->addRow(tr("GGUF model file"), ggufRow);
+
+        auto applyModelPath = [argsEdit](const QString &modelPath) {
+            if (modelPath.isEmpty()) {
+                return;
+            }
+            QStringList lines = argsEdit->toPlainText().split(QLatin1Char('\n'));
+            QStringList cleaned;
+            for (int i = 0; i < lines.size(); ++i) {
+                const QString trimmed = lines.at(i).trimmed();
+                if (trimmed.isEmpty()) {
+                    continue;
+                }
+                if (trimmed == QStringLiteral("-m") || trimmed == QStringLiteral("--model")) {
+                    ++i; // skip old value line
+                    continue;
+                }
+                if (trimmed.startsWith(QStringLiteral("-m="))
+                    || trimmed.startsWith(QStringLiteral("--model="))) {
+                    continue;
+                }
+                cleaned.append(trimmed);
+            }
+            cleaned.prepend(modelPath);
+            cleaned.prepend(QStringLiteral("-m"));
+            argsEdit->setPlainText(cleaned.join(QLatin1Char('\n')));
+        };
+
+        connect(ggufCombo, &QComboBox::currentIndexChanged, &dialog, [ggufCombo, applyModelPath](int idx) {
+            if (idx > 0) {
+                applyModelPath(ggufCombo->itemData(idx).toString());
+            }
+        });
+        connect(browseGgufButton, &QPushButton::clicked, &dialog, [this, &dialog, applyModelPath]() {
+            const QString chosen = QFileDialog::getOpenFileName(
+                &dialog,
+                tr("Select GGUF model file"),
+                suggestedGgufDir_,
+                tr("GGUF models (*.gguf);;All files (*)"));
+            if (!chosen.isEmpty()) {
+                applyModelPath(chosen);
+            }
+        });
+    }
+
     auto *environmentEdit = new QPlainTextEdit(&dialog);
     environmentEdit->setPlaceholderText(tr("KEY=VALUE, one override per line. Core enforces its environment allowlist."));
     environmentEdit->setPlainText(environmentText(
@@ -455,9 +591,12 @@ void RuntimePage::editSelectedRegistration()
     autoStartCheck->setChecked(registration.value(QStringLiteral("auto_start")).toBool());
 
     auto *note = new QLabel(
-        tr("This edits only the existing Romy-managed registration. Core validates the "
-           "executable, endpoint, process identity and environment allowlist. Stop the "
-           "runtime before saving. External registrations cannot be edited here."),
+        isLlamaCpp
+            ? tr("Core launches llama-server directly as an owned child process, binds "
+                 "--host and --port from the backend Base URL, verifies the port is "
+                 "unoccupied without probing external services, and waits for /health HTTP 200.")
+            : tr("Core validates the executable, endpoint, process identity and "
+                 "environment allowlist. Stop the runtime before changing its registration."),
         &dialog);
     note->setWordWrap(true);
 

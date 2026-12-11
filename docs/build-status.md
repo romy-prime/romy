@@ -237,3 +237,12 @@ completed successfully on commit `94af541a646af585bc38e09d7ca3727134b66e80`.
   - `POST /api/v1/pipelines/execute/stream` (emits `selected`, `delta`, `done`, `error`; pre-stream validation/ownership rejections return JSON errors before SSE headers)
 - Updated **Romy-Face** (`web/src/api.js`, `web/src/app.js`, `web/index.html`, `web/styles.css`) with a live `fetch` + `ReadableStream` SSE parser, flicker-free live token streaming into the active assistant message, and a **Stop** button (`AbortController`) that cleanly cancels mid-stream while preserving partial output.
 - Validated in `romy-workbench` with `go test -count=1 -race ./...` (all 19 packages), `go vet ./...`, `go build ./cmd/romy`, `node --check web/src/*.js`, `git diff --check`, and `api/openapi.yaml` YAML parse. Live browser smoke test against ZN2 `romy.service` pending consolidation/rebuild.
+
+## Managed `llama.cpp` runtime supervision & GGUF support — 2026-12-10 (workbench)
+
+- Extended Core's runtime supervisor (`internal/runtimes/manager.go`) to supervise explicitly registered Romy-managed `llama.cpp` (`llama-server`) processes alongside Ollama:
+  - Enforces loopback-only endpoints, port-occupancy checks without probing external services, `LLAMA_` environment allowlist, and authoritative `--host` / `--port` + `LLAMA_ARG_HOST` / `LLAMA_ARG_PORT` binding (rejecting conflicting overrides).
+  - Preflights `-m`/`--model` file and `--models-dir` directory existence before launch and polls `GET /health` through HTTP `503` loading states up to 60s until HTTP `200` ready (with `70s` HTTP timeout on `POST /api/v1/runtime/providers/{id}/start`).
+- Added pure-Go GGUF v2/v3 header reader and read-only store scanner (`internal/storage/gguf.go`) extracting model name, architecture, quantization (`general.file_type`), context length, and split-shard launchability (`-00001-of-NNNNN.gguf`) without loading tensor weights.
+- Wired managed `llama.cpp` store path resolution (`internal/app/model_store.go`), `suggested_provider_paths["llama.cpp"]`, and read-only `GET /api/v1/settings/model-storage/gguf` (`internal/app/gguf.go`, `internal/httpapi/server.go`, `api/openapi.yaml`), scanning strictly Romy-managed/configured `llama.cpp` directories.
+- Extended `romyctl` (`runtime register` with `--model`, `--models-dir`, `--ctx-size`, `--gpu-layers`, `--arg`, provider-aware defaults, and `models gguf`) and `romy-manager` (`manager/src/runtime_page.*` with **Register managed runtime…** and managed GGUF picker).

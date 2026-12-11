@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"romy/internal/config"
+	"romy/internal/runtimes"
 	"romy/internal/storage"
 )
 
@@ -30,10 +31,10 @@ func resolveModelStore(cfg config.Config, backend config.Backend) (modelStoreBin
 	}
 	if !hasManagedRuntime(cfg, backend.ID) {
 		return modelStoreBinding{
-			ID: "backend:" + backend.ID,
-			Key: provider + "\x00backend:" + backend.ID,
+			ID:        "backend:" + backend.ID,
+			Key:       provider + "\x00backend:" + backend.ID,
 			Consumers: []config.Backend{backend},
-			Source: "external-backend-not-inspected",
+			Source:    "external-backend-not-inspected",
 		}, nil
 	}
 	path, source, err := backendStorePath(cfg, backend)
@@ -114,8 +115,8 @@ func resolveModelStoreSingle(cfg config.Config, backend config.Backend) (modelSt
 	provider := strings.ToLower(strings.TrimSpace(backend.Provider))
 	if !hasManagedRuntime(cfg, backend.ID) {
 		return modelStoreBinding{
-			ID: "backend:" + backend.ID,
-			Key: provider + "\x00backend:" + backend.ID,
+			ID:     "backend:" + backend.ID,
+			Key:    provider + "\x00backend:" + backend.ID,
 			Source: "external-backend-not-inspected",
 		}, nil
 	}
@@ -201,6 +202,13 @@ func backendStorePath(cfg config.Config, backend config.Backend) (string, string
 				return "", "managed-runtime-environment", err
 			}
 		}
+		if provider == "llama.cpp" {
+			if path, source, err := llamaCPPRuntimeStorePath(runtime); err == nil && path != "" {
+				return path, source, nil
+			} else if err != nil {
+				return "", "managed-runtime-args", err
+			}
+		}
 	}
 	if raw := strings.TrimSpace(backend.StoragePath); raw != "" {
 		path, err := canonicalModelStorePath(raw)
@@ -252,6 +260,17 @@ func configuredModelStorePath(cfg config.Config, backend config.Backend) (string
 			}
 		}
 	}
+	if provider == "llama.cpp" {
+		for _, runtime := range cfg.Runtime.Providers {
+			if runtime.BackendID == backend.ID && strings.EqualFold(runtime.Management, "managed") {
+				if path, source, err := llamaCPPRuntimeStorePath(runtime); err == nil && path != "" {
+					return path, source, nil
+				} else if err != nil {
+					return "", source, err
+				}
+			}
+		}
+	}
 	if raw := strings.TrimSpace(backend.StoragePath); raw != "" {
 		path, err := canonicalModelStorePath(raw)
 		return path, "backend storage_path", err
@@ -260,6 +279,23 @@ func configuredModelStorePath(cfg config.Config, backend config.Backend) (string
 	if len(matches) == 1 {
 		path, err := canonicalModelStorePath(matches[0].Path)
 		return path, "configured provider-store", err
+	}
+	return "", "", nil
+}
+
+func llamaCPPRuntimeStorePath(runtime config.ProviderRuntime) (string, string, error) {
+	modelFile, modelsDir := runtimes.ExtractLlamaCPPModelLocation(runtime.Args, runtime.Environment)
+	if modelsDir != "" {
+		path, err := canonicalModelStorePath(modelsDir)
+		return path, "managed-llama-models-dir", err
+	}
+	if modelFile != "" {
+		resolved, err := config.ExpandUserPath(modelFile)
+		if err != nil {
+			return "", "managed-llama-model-file", err
+		}
+		path, err := canonicalModelStorePath(filepath.Dir(resolved))
+		return path, "managed-llama-model-dir", err
 	}
 	return "", "", nil
 }

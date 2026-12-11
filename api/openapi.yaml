@@ -192,6 +192,27 @@ paths:
                   ok: { type: boolean }
                   read_only: { type: boolean, const: true }
                   discovery: { $ref: '#/components/schemas/ModelStoreDiscovery' }
+  /settings/model-storage/gguf:
+    get:
+      operationId: listManagedGGUFModels
+      summary: List GGUF model files inside Romy's managed llama.cpp model storage
+      description: >-
+        Read-only inspection of .gguf files inside Romy's configured/managed
+        llama.cpp model storage directories and managed llama.cpp runtime model
+        locations. Parses GGUF v2/v3 headers without loading weights and never
+        scans non-owned external directories.
+      responses:
+        '200':
+          description: Read-only inventory of GGUF files and parsed header metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, read_only, gguf]
+                properties:
+                  ok: { type: boolean, const: true }
+                  read_only: { type: boolean, const: true }
+                  gguf: { type: object, additionalProperties: true }
   /settings/model-storage/prepare:
     post:
       operationId: prepareModelStorage

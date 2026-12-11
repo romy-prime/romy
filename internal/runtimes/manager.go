@@ -123,15 +123,21 @@ func (m *Manager) UpdateSettings(settings config.RuntimeSettings) error {
 			return fmt.Errorf("runtime references unknown backend %q", runtime.BackendID)
 		}
 		if runtime.Management == managementManaged {
-			if backend.Provider != "ollama" {
-				return fmt.Errorf("Romy-managed process supervision currently supports Ollama runtimes; backend %q uses %q", backend.ID, backend.Provider)
+			if !isSupportedManagedProvider(backend.Provider) {
+				return fmt.Errorf("Romy-managed process supervision currently supports Ollama and llama.cpp runtimes; backend %q uses %q", backend.ID, backend.Provider)
 			}
-			if _, err := ollamaEndpoint(backend.BaseURL); err != nil {
+			host, port, _, err := managedLocalEndpoint(backend.BaseURL)
+			if err != nil {
 				return fmt.Errorf("managed runtime %q: %w", backend.ID, err)
 			}
 			for key := range runtime.Environment {
 				if !allowedEnvironmentKey(key) {
-					return fmt.Errorf("environment key %q is not allowed for a managed Ollama runtime", key)
+					return fmt.Errorf("environment key %q is not allowed for a managed %s runtime", key, backend.Provider)
+				}
+			}
+			if strings.EqualFold(backend.Provider, "llama.cpp") {
+				if err := validateLlamaCPPEndpointOverrides(host, port, runtime.Args, runtime.Environment); err != nil {
+					return fmt.Errorf("managed runtime %q: %w", backend.ID, err)
 				}
 			}
 		}
@@ -158,9 +164,6 @@ func (m *Manager) Register(runtime config.ProviderRuntime) error {
 	runtime.BackendID = strings.TrimSpace(runtime.BackendID)
 	runtime.Management = strings.ToLower(strings.TrimSpace(runtime.Management))
 	runtime.Executable = strings.TrimSpace(runtime.Executable)
-	if runtime.Args == nil && runtime.Management == managementManaged {
-		runtime.Args = []string{"serve"}
-	}
 	if runtime.Environment == nil {
 		runtime.Environment = map[string]string{}
 	}
@@ -170,7 +173,7 @@ func (m *Manager) Register(runtime config.ProviderRuntime) error {
 	if runtime.Management == managementManaged {
 		for key := range runtime.Environment {
 			if !allowedEnvironmentKey(key) {
-				return fmt.Errorf("environment key %q is not allowed for a managed Ollama runtime", key)
+				return fmt.Errorf("environment key %q is not allowed for a managed provider runtime", key)
 			}
 		}
 	}
@@ -188,11 +191,20 @@ func (m *Manager) Register(runtime config.ProviderRuntime) error {
 			if b.ID == runtime.BackendID {
 				backendExists = true
 				if runtime.Management == managementManaged {
-					if b.Provider != "ollama" {
-						return fmt.Errorf("Romy-managed process supervision currently supports Ollama runtimes; backend %q uses %q", b.ID, b.Provider)
+					if !isSupportedManagedProvider(b.Provider) {
+						return fmt.Errorf("Romy-managed process supervision currently supports Ollama and llama.cpp runtimes; backend %q uses %q", b.ID, b.Provider)
 					}
-					if _, err := ollamaEndpoint(b.BaseURL); err != nil {
+					host, port, _, err := managedLocalEndpoint(b.BaseURL)
+					if err != nil {
 						return fmt.Errorf("managed runtime %q: %w", b.ID, err)
+					}
+					if strings.EqualFold(b.Provider, "ollama") && runtime.Args == nil {
+						runtime.Args = []string{"serve"}
+					}
+					if strings.EqualFold(b.Provider, "llama.cpp") {
+						if err := validateLlamaCPPEndpointOverrides(host, port, runtime.Args, runtime.Environment); err != nil {
+							return fmt.Errorf("managed runtime %q: %w", b.ID, err)
+						}
 					}
 				}
 				break
@@ -337,10 +349,10 @@ func (m *Manager) Start(ctx context.Context, backendID string) (ProviderStatus, 
 	}
 	for key := range registration.Environment {
 		if !allowedEnvironmentKey(key) {
-			return ProviderStatus{}, fmt.Errorf("environment key %q is not allowed for a managed Ollama runtime", key)
+			return ProviderStatus{}, fmt.Errorf("environment key %q is not allowed for a managed %s runtime", key, backend.Provider)
 		}
 	}
-	if backend.Provider != "ollama" {
+	if !isSupportedManagedProvider(backend.Provider) {
 		return ProviderStatus{}, fmt.Errorf("managed %q runtimes are not implemented in this Romy release", backend.Provider)
 	}
 	if cfg.Runtime.Mode == "system" {
@@ -349,7 +361,7 @@ func (m *Manager) Start(ctx context.Context, backendID string) (ProviderStatus, 
 			return ProviderStatus{}, errors.New("system runtime mode requires Romy Core and all managed providers to run as the shared 'romycore' service account")
 		}
 	}
-	endpoint, err := ollamaEndpoint(backend.BaseURL)
+	host, port, endpoint, err := managedLocalEndpoint(backend.BaseURL)
 	if err != nil {
 		return ProviderStatus{}, err
 	}
@@ -377,19 +389,31 @@ func (m *Manager) Start(ctx context.Context, backendID string) (ProviderStatus, 
 		}
 	}
 	args := append([]string(nil), registration.Args...)
-	if len(args) == 0 {
-		args = []string{"serve"}
-	}
-	// The backend URL is authoritative for a managed runtime. Do not inherit
-	// the Core process's OLLAMA_HOST: it may point at a different, external
-	// Ollama instance (or be set globally in the user's shell). An explicit
-	// per-runtime OLLAMA_HOST override is still validated so a stale runtime
-	// registration cannot silently target another endpoint.
-	if configuredHost, ok := registration.Environment["OLLAMA_HOST"]; ok && configuredHost != endpoint {
-		return ProviderStatus{}, fmt.Errorf("runtime OLLAMA_HOST override %q does not match backend endpoint %q", configuredHost, endpoint)
-	}
 	env := mergeEnvironment(os.Environ(), registration.Environment)
-	env["OLLAMA_HOST"] = endpoint
+	startupTimeout := 20 * time.Second
+
+	switch strings.ToLower(strings.TrimSpace(backend.Provider)) {
+	case "ollama":
+		if len(args) == 0 {
+			args = []string{"serve"}
+		}
+		// The backend URL is authoritative for a managed runtime. Do not inherit
+		// the Core process's OLLAMA_HOST: it may point at a different, external
+		// Ollama instance (or be set globally in the user's shell). An explicit
+		// per-runtime OLLAMA_HOST override is still validated so a stale runtime
+		// registration cannot silently target another endpoint.
+		if configuredHost, ok := registration.Environment["OLLAMA_HOST"]; ok && configuredHost != endpoint {
+			return ProviderStatus{}, fmt.Errorf("runtime OLLAMA_HOST override %q does not match backend endpoint %q", configuredHost, endpoint)
+		}
+		env["OLLAMA_HOST"] = endpoint
+	case "llama.cpp":
+		args, err = prepareLlamaCPPLaunch(host, port, args, registration.Environment, env)
+		if err != nil {
+			return ProviderStatus{}, err
+		}
+		// Large GGUF models can take longer than 20s to load into VRAM/RAM.
+		startupTimeout = 60 * time.Second
+	}
 	if registration.LogPath == "" {
 		registration.LogPath = filepath.Join(config.DefaultStateDir(), "runtime", backendID+".log")
 	}
@@ -445,12 +469,12 @@ func (m *Manager) Start(ctx context.Context, backendID string) (ProviderStatus, 
 		m.mu.Unlock()
 	}()
 
-	readyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	readyCtx, cancel := context.WithTimeout(ctx, startupTimeout)
 	defer cancel()
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if m.providerResponds(readyCtx, backend.BaseURL) {
+		if m.providerResponds(readyCtx, backend.Provider, backend.BaseURL) {
 			return m.statusFor(backend, *registration), nil
 		}
 		m.mu.Lock()
@@ -465,7 +489,7 @@ func (m *Manager) Start(ctx context.Context, backendID string) (ProviderStatus, 
 		select {
 		case <-readyCtx.Done():
 			_ = m.Stop(context.Background(), backendID)
-			return ProviderStatus{}, fmt.Errorf("provider did not become ready within 20 seconds (see %s)", logPath)
+			return ProviderStatus{}, fmt.Errorf("provider did not become ready within %s (see %s)", startupTimeout, logPath)
 		case <-ticker.C:
 		}
 	}
@@ -574,9 +598,23 @@ func (m *Manager) statusFor(backend config.Backend, runtime config.ProviderRunti
 	return status
 }
 
-func (m *Manager) providerResponds(ctx context.Context, baseURL string) bool {
+func isSupportedManagedProvider(provider string) bool {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "ollama", "llama.cpp":
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *Manager) providerResponds(ctx context.Context, provider, baseURL string) bool {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	operationID := "connector.version"
+	if provider == "llama.cpp" {
+		operationID = "connector.health"
+	}
 	operation, err := connectors.BuiltinEndpointRegistry().Resolve(
-		"ollama", "connector.version",
+		provider, operationID,
 	)
 	if err != nil || len(operation.Bindings) != 1 {
 		return false
@@ -599,32 +637,139 @@ func (m *Manager) providerResponds(ctx context.Context, baseURL string) bool {
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 	_ = resp.Body.Close()
+	if provider == "llama.cpp" {
+		// llama-server returns 503 while still loading the GGUF model and 200 when ready.
+		return resp.StatusCode == http.StatusOK
+	}
 	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }
 
-func ollamaEndpoint(raw string) (string, error) {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "http" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("managed Ollama runtimes require a plain local http://host:port backend URL")
+func managedLocalEndpoint(raw string) (host, port, hostPort string, err error) {
+	u, parseErr := url.Parse(raw)
+	if parseErr != nil || u.Scheme != "http" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", "", "", errors.New("managed provider runtimes require a plain local http://host:port backend URL")
 	}
-	host := strings.Trim(u.Hostname(), "[]")
+	host = strings.Trim(u.Hostname(), "[]")
 	ip := net.ParseIP(host)
 	if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return "", errors.New("managed provider runtimes must bind to localhost or a loopback IP address")
+		return "", "", "", errors.New("managed provider runtimes must bind to localhost or a loopback IP address")
 	}
 	if u.Port() == "" {
-		return "", errors.New("managed Ollama endpoint must include an explicit port")
+		return "", "", "", errors.New("managed provider endpoint must include an explicit port")
 	}
-	port, portErr := strconv.Atoi(u.Port())
-	if portErr != nil || port < 1 || port > 65535 {
-		return "", errors.New("managed Ollama endpoint must use a TCP port from 1 through 65535")
+	portNum, portErr := strconv.Atoi(u.Port())
+	if portErr != nil || portNum < 1 || portNum > 65535 {
+		return "", "", "", errors.New("managed provider endpoint must use a TCP port from 1 through 65535")
 	}
-	return net.JoinHostPort(host, u.Port()), nil
+	return host, u.Port(), net.JoinHostPort(host, u.Port()), nil
+}
+
+func ollamaEndpoint(raw string) (string, error) {
+	_, _, hostPort, err := managedLocalEndpoint(raw)
+	return hostPort, err
+}
+
+// ExtractLlamaCPPModelLocation returns the configured model file (-m/--model or
+// LLAMA_ARG_MODEL) and models directory (--models-dir or LLAMA_ARG_MODELS_DIR)
+// from a llama.cpp runtime registration.
+func ExtractLlamaCPPModelLocation(args []string, env map[string]string) (modelFile, modelsDir string) {
+	if v, ok := findFlagValue(args, "-m", "--model"); ok {
+		modelFile = strings.TrimSpace(v)
+	}
+	if modelFile == "" && env != nil {
+		modelFile = strings.TrimSpace(env["LLAMA_ARG_MODEL"])
+	}
+	if v, ok := findFlagValue(args, "--models-dir"); ok {
+		modelsDir = strings.TrimSpace(v)
+	}
+	if modelsDir == "" && env != nil {
+		modelsDir = strings.TrimSpace(env["LLAMA_ARG_MODELS_DIR"])
+	}
+	return modelFile, modelsDir
+}
+
+func findFlagValue(args []string, names ...string) (string, bool) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		for _, name := range names {
+			if arg == name {
+				if i+1 < len(args) {
+					return args[i+1], true
+				}
+				return "", true
+			}
+			prefix := name + "="
+			if strings.HasPrefix(arg, prefix) {
+				return strings.TrimPrefix(arg, prefix), true
+			}
+		}
+	}
+	return "", false
+}
+
+func validateLlamaCPPEndpointOverrides(host, port string, args []string, overrides map[string]string) error {
+	if argHost, ok := findFlagValue(args, "--host"); ok && strings.TrimSpace(argHost) != host {
+		return fmt.Errorf("runtime --host %q does not match backend host %q", argHost, host)
+	}
+	if argPort, ok := findFlagValue(args, "--port"); ok && strings.TrimSpace(argPort) != port {
+		return fmt.Errorf("runtime --port %q does not match backend port %q", argPort, port)
+	}
+	if overrides != nil {
+		if envHost, ok := overrides["LLAMA_ARG_HOST"]; ok && strings.TrimSpace(envHost) != host {
+			return fmt.Errorf("runtime LLAMA_ARG_HOST override %q does not match backend host %q", envHost, host)
+		}
+		if envPort, ok := overrides["LLAMA_ARG_PORT"]; ok && strings.TrimSpace(envPort) != port {
+			return fmt.Errorf("runtime LLAMA_ARG_PORT override %q does not match backend port %q", envPort, port)
+		}
+	}
+	return nil
+}
+
+func prepareLlamaCPPLaunch(host, port string, args []string, overrides, env map[string]string) ([]string, error) {
+	if err := validateLlamaCPPEndpointOverrides(host, port, args, overrides); err != nil {
+		return nil, err
+	}
+	modelFile, modelsDir := ExtractLlamaCPPModelLocation(args, overrides)
+	if modelFile != "" {
+		resolved, err := config.ExpandUserPath(modelFile)
+		if err != nil {
+			return nil, fmt.Errorf("llama.cpp model path %q: %w", modelFile, err)
+		}
+		info, statErr := os.Stat(resolved)
+		if statErr != nil {
+			return nil, fmt.Errorf("llama.cpp model file %q is not accessible: %w", resolved, statErr)
+		}
+		if info.IsDir() {
+			return nil, fmt.Errorf("llama.cpp model path %q is a directory; pass a .gguf file to -m/--model or use --models-dir", resolved)
+		}
+	}
+	if modelsDir != "" {
+		resolved, err := config.ExpandUserPath(modelsDir)
+		if err != nil {
+			return nil, fmt.Errorf("llama.cpp models-dir %q: %w", modelsDir, err)
+		}
+		info, statErr := os.Stat(resolved)
+		if statErr != nil || !info.IsDir() {
+			return nil, fmt.Errorf("llama.cpp models-dir %q is not an accessible directory", resolved)
+		}
+	}
+	// Always set authoritative host/port in environment and CLI flags so
+	// llama-server binds strictly to backend.BaseURL regardless of version.
+	env["LLAMA_ARG_HOST"] = host
+	env["LLAMA_ARG_PORT"] = port
+	outArgs := append([]string(nil), args...)
+	if _, hasHost := findFlagValue(outArgs, "--host"); !hasHost {
+		outArgs = append(outArgs, "--host", host)
+	}
+	if _, hasPort := findFlagValue(outArgs, "--port"); !hasPort {
+		outArgs = append(outArgs, "--port", port)
+	}
+	return outArgs, nil
 }
 
 func allowedEnvironmentKey(key string) bool {
 	key = strings.TrimSpace(key)
-	for _, prefix := range []string{"OLLAMA_", "CUDA_", "ROCR_", "HIP_", "GGML_", "VK_", "VULKAN_"} {
+	for _, prefix := range []string{"OLLAMA_", "LLAMA_", "CUDA_", "ROCR_", "HIP_", "GGML_", "VK_", "VULKAN_"} {
 		if strings.HasPrefix(key, prefix) {
 			return true
 		}

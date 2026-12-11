@@ -61,6 +61,36 @@ func TestRuntimeSubprocessHelper(t *testing.T) {
 	}
 }
 
+func TestLlamaCPPSubprocessHelper(t *testing.T) {
+	for _, arg := range os.Args {
+		if strings.HasPrefix(arg, "-test.run=") && strings.Contains(arg, "TestLlamaCPPSubprocessHelper") {
+			host := os.Getenv("LLAMA_ARG_HOST")
+			port := os.Getenv("LLAMA_ARG_PORT")
+			// Also confirm --host and --port were passed after "--".
+			argHost, _ := findFlagValue(os.Args, "--host")
+			argPort, _ := findFlagValue(os.Args, "--port")
+			if argHost != host || argPort != port || host == "" || port == "" {
+				os.Exit(2)
+			}
+			calls := 0
+			mux := http.NewServeMux()
+			mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				if calls == 1 {
+					// Simulate llama-server loading GGUF model on first poll.
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"error":{"message":"Loading model"}}`))
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"status":"ok"}`))
+			})
+			_ = http.ListenAndServe(net.JoinHostPort(host, port), mux)
+			return
+		}
+	}
+}
+
 func TestManagedRuntimeStartsAndStopsOwnedChildProcess(t *testing.T) {
 	// A globally exported OLLAMA_HOST belongs to the Core environment and must
 	// not redirect or block a managed child configured for its own endpoint.
@@ -312,5 +342,99 @@ func TestMultipleManagedOllamaBackendsKeepIndependentRuntimeEnvironments(t *test
 				t.Errorf("runtime %s environment %s=%q, want %q", want.BackendID, key, got.Environment[key], value)
 			}
 		}
+	}
+}
+
+func newLlamaCPPTestManager(t *testing.T, endpoint string) (*Manager, *config.Store) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.json")
+	store, err := config.NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(c *config.Config) error {
+		c.Backends = append(c.Backends, config.Backend{
+			ID: "llama-local", Name: "Managed llama.cpp", Provider: "llama.cpp", BaseURL: endpoint,
+			Enabled: true, ExecutionTarget: "gpu",
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return NewManager(store), store
+}
+
+func TestManagedLlamaCPPRuntimeStartsThroughLoadingAndStops(t *testing.T) {
+	endpoint := freeLoopbackEndpoint(t)
+	manager, _ := newLlamaCPPTestManager(t, endpoint)
+
+	modelFile := filepath.Join(t.TempDir(), "demo.gguf")
+	if err := os.WriteFile(modelFile, []byte("GGUF"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.Register(config.ProviderRuntime{
+		BackendID:   "llama-local",
+		Management:  "managed",
+		Executable:  os.Args[0],
+		Args:        []string{"-test.run=TestLlamaCPPSubprocessHelper", "--", "-m", modelFile},
+		Environment: map[string]string{"LLAMA_LOG_COLORS": "0", "GGML_VK_VISIBLE_DEVICES": "0"},
+		LogPath:     filepath.Join(t.TempDir(), "llama.log"),
+	}); err != nil {
+		t.Fatalf("Register llama.cpp: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	status, err := manager.Start(ctx, "llama-local")
+	if err != nil {
+		t.Fatalf("Start llama.cpp: %v", err)
+	}
+	if status.State != "running" || status.PID <= 0 || status.Provider != "llama.cpp" {
+		t.Fatalf("unexpected llama.cpp status: %#v", status)
+	}
+	if err := manager.Stop(ctx, "llama-local"); err != nil {
+		t.Fatalf("Stop llama.cpp: %v", err)
+	}
+	if manager.IsRunning("llama-local") {
+		t.Fatal("managed llama.cpp still running after stop")
+	}
+}
+
+func TestManagedLlamaCPPValidation(t *testing.T) {
+	endpoint := freeLoopbackEndpoint(t)
+	manager, _ := newLlamaCPPTestManager(t, endpoint)
+
+	// Conflicting --port rejected at registration.
+	if err := manager.Register(config.ProviderRuntime{
+		BackendID:  "llama-local",
+		Management: "managed",
+		Executable: os.Args[0],
+		Args:       []string{"--port", "1"},
+	}); err == nil || !strings.Contains(err.Error(), "--port") {
+		t.Fatalf("expected conflicting --port error, got %v", err)
+	}
+
+	// Conflicting LLAMA_ARG_HOST rejected at registration.
+	if err := manager.Register(config.ProviderRuntime{
+		BackendID:   "llama-local",
+		Management:  "managed",
+		Executable:  os.Args[0],
+		Environment: map[string]string{"LLAMA_ARG_HOST": "localhost"},
+	}); err == nil || !strings.Contains(err.Error(), "LLAMA_ARG_HOST") {
+		t.Fatalf("expected conflicting LLAMA_ARG_HOST error, got %v", err)
+	}
+
+	// Missing model file rejected on Start before spawning.
+	if err := manager.Register(config.ProviderRuntime{
+		BackendID:  "llama-local",
+		Management: "managed",
+		Executable: os.Args[0],
+		Args:       []string{"-m", filepath.Join(t.TempDir(), "missing.gguf")},
+	}); err != nil {
+		t.Fatalf("Register with pending model path should succeed: %v", err)
+	}
+	if _, err := manager.Start(context.Background(), "llama-local"); err == nil || !strings.Contains(err.Error(), "not accessible") {
+		t.Fatalf("expected missing model file error on Start, got %v", err)
 	}
 }
