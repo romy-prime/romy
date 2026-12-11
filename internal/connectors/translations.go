@@ -123,6 +123,9 @@ func transformGenerateToOllama(payload json.RawMessage) (json.RawMessage, error)
 	if len(options) > 0 {
 		native["options"] = options
 	}
+	if strings.TrimSpace(common.KeepAlive) != "" {
+		native["keep_alive"] = strings.TrimSpace(common.KeepAlive)
+	}
 	return json.Marshal(native)
 }
 
@@ -188,6 +191,9 @@ func transformChatToOllama(payload json.RawMessage) (json.RawMessage, error) {
 	}
 	if len(options) > 0 {
 		native["options"] = options
+	}
+	if strings.TrimSpace(common.KeepAlive) != "" {
+		native["keep_alive"] = strings.TrimSpace(common.KeepAlive)
 	}
 	return json.Marshal(native)
 }

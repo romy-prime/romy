@@ -21,6 +21,7 @@ type GenerateRequest struct {
 	TopP        *float64 `json:"top_p,omitempty"`
 	MaxTokens   *int     `json:"max_tokens,omitempty"`
 	Stop        []string `json:"stop,omitempty"`
+	KeepAlive   string   `json:"keep_alive,omitempty"`
 }
 
 // ChatMessage is one text-only message in a common chat conversation.
@@ -38,6 +39,7 @@ type ChatRequest struct {
 	TopP        *float64      `json:"top_p,omitempty"`
 	MaxTokens   *int          `json:"max_tokens,omitempty"`
 	Stop        []string      `json:"stop,omitempty"`
+	KeepAlive   string        `json:"keep_alive,omitempty"`
 }
 
 // GenerateUsage contains token counts when the native connector reports them.

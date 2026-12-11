@@ -358,12 +358,15 @@ func (s *Service) ExecutePipeline(ctx context.Context, req PipelineExecuteReques
 	selectionReason := ""
 
 	if strings.EqualFold(pipelineID, "auto") {
-		autoPipe, autoBackend, autoModel, autoMode, autoReason, refreshed, autoErr := s.resolveOrchestratedPipeline(ctx, req, evals)
+		autoPipe, autoBackend, autoModel, autoMode, autoReason, effPrompt, refreshed, autoErr := s.resolveOrchestratedPipeline(ctx, req, evals)
 		if autoErr != nil {
 			return PipelineExecuteResponse{}, autoErr
 		}
 		evals = refreshed
 		pipelineID = autoPipe
+		if effPrompt != "" {
+			req.Prompt = effPrompt
+		}
 		if selectedBackendID == "" && selectedModel == "" {
 			selectedBackendID = autoBackend
 			selectedModel = autoModel

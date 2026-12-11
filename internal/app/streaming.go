@@ -141,12 +141,15 @@ func (s *Service) PreparePipelineStream(
 	selectionReason := ""
 
 	if strings.EqualFold(pipelineID, "auto") {
-		autoPipe, autoBackend, autoModel, autoMode, autoReason, refreshed, autoErr := s.resolveOrchestratedPipeline(ctx, req, evals)
+		autoPipe, autoBackend, autoModel, autoMode, autoReason, effPrompt, refreshed, autoErr := s.resolveOrchestratedPipeline(ctx, req, evals)
 		if autoErr != nil {
 			return PipelineSelection{}, nil, autoErr
 		}
 		evals = refreshed
 		pipelineID = autoPipe
+		if effPrompt != "" {
+			req.Prompt = effPrompt
+		}
 		if selectedBackendID == "" && selectedModel == "" {
 			selectedBackendID = autoBackend
 			selectedModel = autoModel

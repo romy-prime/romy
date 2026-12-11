@@ -715,7 +715,7 @@ async function handleStudioSubmit(event) {
   stopBtn.classList.remove("hidden");
   runMeta.textContent = isAutoMode ? "Coach is choosing the best pipe & tool…" : `Running ${evalItem?.pipeline?.name || "pipeline"}…`;
 
-  const userMeta = isAutoMode ? "You" : `${evalItem?.pipeline?.name || "Manual"}`;
+  const userMeta = isAutoMode ? "" : `${evalItem?.pipeline?.name || "Manual"}`;
   state.studioTranscript.push({
     role: "user",
     content: prompt,

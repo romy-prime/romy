@@ -1,6 +1,10 @@
 package app
 
-import "testing"
+import (
+	"context"
+	"path/filepath"
+	"testing"
+)
 
 func TestClassifyUserIntentRoutesImageCodeProofreadAndChat(t *testing.T) {
 	cases := []struct {
@@ -8,6 +12,7 @@ func TestClassifyUserIntentRoutesImageCodeProofreadAndChat(t *testing.T) {
 		want   string
 	}{
 		{"Generate an image of a misty pine forest at dawn", "media.image.generate"},
+		{"generate me a inmage of a small fishing boat out on a lake", "media.image.generate"},
 		{"Draw me a cyberpunk cat wearing goggles", "media.image.generate"},
 		{"Create a photo-realistic portrait of a lighthouse keeper", "media.image.generate"},
 		{"How does image generation work in diffusion models?", "chat.general"},
@@ -21,5 +26,70 @@ func TestClassifyUserIntentRoutesImageCodeProofreadAndChat(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("classifyUserIntent(%q) = %q, want %q", tc.prompt, got, tc.want)
 		}
+	}
+
+	parsed, ok := parseCoachIntentJSON("```json\n{\"intent\":\"image\",\"cleaned_prompt\":\"generate me an image of a small fishing boat\",\"image_prompt\":\"small wooden fishing boat on a calm lake\"}\n```")
+	if !ok || parsed.Intent != "image" || parsed.ImagePrompt == "" || parsed.CleanedPrompt == "" {
+		t.Fatalf("expected fenced JSON intent parse to succeed, got %+v ok=%v", parsed, ok)
+	}
+}
+
+func TestElasticOverflowCoachSpillsToSecondaryPipeAndSchedulesDropOff(t *testing.T) {
+	tmp := t.TempDir()
+	svc, err := NewService(filepath.Join(tmp, "config.json"), filepath.Join(tmp, "jobs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.Close(context.Background()) }()
+
+	evals := []PipelineEvaluation{
+		{
+			Pipeline:  PipelineDefinition{ID: "chat.general"},
+			Available: true,
+			Recommended: &PipelineCandidate{
+				BackendID:  "ollama-cuda",
+				Model:      "qwen2.5:3b",
+				ComputeTag: "CUDA",
+				Suitable:   true,
+			},
+			Candidates: []PipelineCandidate{
+				{BackendID: "ollama-cuda", Model: "qwen2.5:3b", ComputeTag: "CUDA", Suitable: true},
+				{BackendID: "ollama-vulkan", Model: "qwen2.5:3b", ComputeTag: "Vulkan", Suitable: true},
+				{BackendID: "ollama-cpu", Model: "qwen2.5:3b", ComputeTag: "CPU", Suitable: true},
+			},
+		},
+	}
+
+	// First slot acquires primary CUDA Coach (not overflow).
+	b1, m1, ov1, rel1 := svc.acquireCoachSlot(context.Background(), evals)
+	if b1 != "ollama-cuda" || m1 != "qwen2.5:3b" || ov1 {
+		t.Fatalf("expected primary CUDA Coach, got backend=%s model=%s overflow=%v", b1, m1, ov1)
+	}
+
+	// While primary CUDA Coach is busy, second concurrent slot spills over to idle Vulkan iGPU Coach!
+	b2, m2, ov2, rel2 := svc.acquireCoachSlot(context.Background(), evals)
+	if b2 != "ollama-vulkan" || m2 != "qwen2.5:3b" || !ov2 {
+		t.Fatalf("expected elastic overflow to Vulkan Coach, got backend=%s model=%s overflow=%v", b2, m2, ov2)
+	}
+
+	// Releasing overflow schedules the idle drop-off timer cleanly.
+	rel2()
+	svc.coachMu.Lock()
+	timer, hasTimer := svc.coachOverflowTimers["ollama-vulkan"]
+	if hasTimer && timer != nil {
+		timer.Stop()
+		delete(svc.coachOverflowTimers, "ollama-vulkan")
+	}
+	svc.coachMu.Unlock()
+	if !hasTimer {
+		t.Fatal("expected automatic idle drop-off timer to be scheduled for overflow Coach")
+	}
+
+	// Once primary releases, next request returns cleanly to primary CUDA Coach.
+	rel1()
+	b3, _, ov3, rel3 := svc.acquireCoachSlot(context.Background(), evals)
+	rel3()
+	if b3 != "ollama-cuda" || ov3 {
+		t.Fatalf("expected return to idle primary CUDA Coach, got backend=%s overflow=%v", b3, ov3)
 	}
 }

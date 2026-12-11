@@ -43,6 +43,10 @@ type Service struct {
 
 	pullsMu     sync.Mutex
 	pullCancels map[string]context.CancelFunc
+
+	coachMu             sync.Mutex
+	coachInFlight       map[string]int
+	coachOverflowTimers map[string]*time.Timer
 }
 
 func NewService(configPath, jobsPath string) (*Service, error) {
