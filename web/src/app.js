@@ -51,6 +51,8 @@ const state = {
   chatHistory: [],
   /** @type {boolean} */
   studioBusy: false,
+  /** @type {AbortController | null} */
+  studioAbort: null,
   /** @type {any} */
   hardware: null,
   /** @type {any} */
@@ -419,10 +421,15 @@ async function handleStudioSubmit(event) {
   if (maxTokensRaw !== "") payload.max_tokens = Number.parseInt(maxTokensRaw, 10);
 
   state.studioBusy = true;
+  const controller = new AbortController();
+  state.studioAbort = controller;
+
   const sendBtn = /** @type {HTMLButtonElement} */ (byId("studio-send-btn"));
+  const stopBtn = /** @type {HTMLButtonElement} */ (byId("studio-stop-btn"));
   const runMeta = byId("studio-run-meta");
   sendBtn.disabled = true;
-  sendBtn.textContent = "Running...";
+  sendBtn.textContent = "Streaming...";
+  stopBtn.classList.remove("hidden");
   runMeta.textContent = `Running ${evalItem.pipeline.name}...`;
 
   state.studioTranscript.push({
@@ -430,36 +437,107 @@ async function handleStudioSubmit(event) {
     content: prompt,
     meta: `${evalItem.pipeline.name} · ${state.selectedTargetKey === "auto" ? "auto target" : state.selectedTargetKey.replace("::", " / ")}`,
   });
+  /** @type {StudioEntry} */
+  const assistantEntry = {
+    role: "assistant",
+    content: "",
+    meta: "Selecting managed connector...",
+  };
+  state.studioTranscript.push(assistantEntry);
   inputEl.value = "";
   renderStudioTranscript();
 
+  const container = byId("studio-messages");
+  const lastMsg = container.lastElementChild;
+  const liveMetaNode = lastMsg ? lastMsg.querySelector(".msg-meta span") : null;
+  const liveBodyNode = lastMsg ? lastMsg.lastElementChild : null;
+
   const started = performance.now();
+  /** @type {any} */
+  let selected = null;
+  /** @type {any} */
+  let finalEvent = null;
+  let accumulated = "";
+
   try {
-    const res = await api.executePipeline(payload);
-    const out = res.result;
+    await api.executePipelineStream(
+      payload,
+      {
+        onSelected: (sel) => {
+          selected = sel;
+          const label = `${sel.selection_mode}: ${sel.backend_id} · ${sel.model} · streaming...`;
+          assistantEntry.meta = label;
+          if (liveMetaNode) liveMetaNode.textContent = label;
+          runMeta.textContent = `Streaming from ${sel.backend_id} (${sel.model})...`;
+        },
+        onDelta: (ev) => {
+          if (typeof ev.delta === "string" && ev.delta.length > 0) {
+            accumulated += ev.delta;
+            assistantEntry.content = accumulated;
+            if (liveBodyNode) liveBodyNode.textContent = accumulated;
+            container.scrollTop = container.scrollHeight;
+          }
+        },
+        onDone: (ev) => {
+          finalEvent = ev;
+          const finalText =
+            (ev?.message && typeof ev.message.content === "string" ? ev.message.content : "") ||
+            (typeof ev?.text === "string" ? ev.text : "");
+          if (finalText.length > accumulated.length) {
+            accumulated = finalText;
+            assistantEntry.content = accumulated;
+            if (liveBodyNode) liveBodyNode.textContent = accumulated;
+          }
+        },
+      },
+      controller.signal
+    );
+
     const elapsedSec = ((performance.now() - started) / 1000).toFixed(2);
-    const usage = out.usage
-      ? ` · tokens ${out.usage.prompt_tokens || 0}+${out.usage.completion_tokens || 0}=${out.usage.total_tokens || 0}`
+    const usage = finalEvent?.usage
+      ? ` · tokens ${finalEvent.usage.prompt_tokens || 0}+${finalEvent.usage.completion_tokens || 0}=${finalEvent.usage.total_tokens || 0}`
       : "";
-    const meta = `${out.selection_mode}: ${out.backend_id} · ${out.model} · ${elapsedSec}s${usage}`;
+    const backendLabel = selected ? `${selected.selection_mode}: ${selected.backend_id} · ${selected.model}` : evalItem.pipeline.name;
+    assistantEntry.meta = `${backendLabel} · ${elapsedSec}s${usage}`;
+    assistantEntry.content = accumulated;
 
     if (evalItem.pipeline.required_operation === "inference.chat") {
       state.chatHistory.push({ role: "user", content: prompt });
-      state.chatHistory.push({ role: "assistant", content: out.output });
+      state.chatHistory.push({ role: "assistant", content: accumulated });
     }
-    state.studioTranscript.push({
-      role: "assistant",
-      content: out.output,
-      meta,
-    });
-    runMeta.textContent = `Ran on ${out.backend_id} (${out.model}) in ${elapsedSec}s`;
+    runMeta.textContent = selected
+      ? `Streamed from ${selected.backend_id} (${selected.model}) in ${elapsedSec}s`
+      : `Completed in ${elapsedSec}s`;
     void loadAvailability();
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    state.studioTranscript.push({ role: "error", content: message, meta: "Core pipeline error" });
-    runMeta.textContent = "Pipeline execution failed";
+    const isAbort =
+      controller.signal.aborted ||
+      (err instanceof Error && err.name === "AbortError");
+    const elapsedSec = ((performance.now() - started) / 1000).toFixed(2);
+    if (isAbort) {
+      const targetPrefix = selected
+        ? `${selected.selection_mode}: ${selected.backend_id} · ${selected.model} · `
+        : "";
+      assistantEntry.meta = `${targetPrefix}stopped · ${elapsedSec}s`;
+      if (!accumulated) {
+        assistantEntry.content = "(stopped before first token)";
+      } else if (evalItem.pipeline.required_operation === "inference.chat") {
+        state.chatHistory.push({ role: "user", content: prompt });
+        state.chatHistory.push({ role: "assistant", content: accumulated });
+      }
+      runMeta.textContent = `Stream stopped after ${elapsedSec}s`;
+    } else {
+      if (!accumulated && state.studioTranscript[state.studioTranscript.length - 1] === assistantEntry) {
+        state.studioTranscript.pop();
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      state.studioTranscript.push({ role: "error", content: message, meta: "Core pipeline error" });
+      runMeta.textContent = "Pipeline execution failed";
+    }
   } finally {
+    state.studioAbort = null;
     state.studioBusy = false;
+    stopBtn.classList.add("hidden");
     sendBtn.disabled = false;
     sendBtn.textContent = "Run Pipeline";
     renderStudioTranscript();
@@ -954,9 +1032,18 @@ function bindEvents() {
   });
 
   byId("studio-clear-btn").addEventListener("click", () => {
+    if (state.studioAbort) {
+      state.studioAbort.abort();
+    }
     state.studioTranscript = [];
     state.chatHistory = [];
     renderStudioTranscript();
+  });
+
+  byId("studio-stop-btn").addEventListener("click", () => {
+    if (state.studioAbort) {
+      state.studioAbort.abort();
+    }
   });
 
   byId("studio-form").addEventListener("submit", (e) => {

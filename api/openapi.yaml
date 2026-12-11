@@ -365,6 +365,46 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
         '502': { $ref: '#/components/responses/Error' }
+  /pipelines/execute/stream:
+    post:
+      operationId: executePipelineStream
+      summary: Execute a selectable pipeline over Server-Sent Events (SSE)
+      description: >-
+        Resolves a Romy-managed connector and model for the requested pipeline,
+        then streams Server-Sent Events: selected (target metadata), delta
+        (incremental token chunks), done (final response metadata and usage),
+        and error (if an error occurs mid-stream). Request validation and
+        ownership/availability rejections return JSON error responses before
+        SSE starts. External registrations are never probed or invoked.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pipeline_id]
+              properties:
+                pipeline_id: { type: string }
+                backend_id: { type: string }
+                model: { type: string }
+                prompt: { type: string }
+                system: { type: string }
+                messages:
+                  type: array
+                  items: { $ref: '#/components/schemas/ChatMessage' }
+                temperature: { type: number, minimum: 0 }
+                top_p: { type: number, minimum: 0, maximum: 1 }
+                max_tokens: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Server-Sent Event stream (selected, delta, done, error)
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '502': { $ref: '#/components/responses/Error' }
   /connectors/{id}:
     parameters:
       - name: id
@@ -478,6 +518,35 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
         '502': { $ref: '#/components/responses/Error' }
+  /connectors/{id}/inference/generate/stream:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: generateConnectorTextStream
+      summary: Stream text completion deltas from a Romy-managed connector over SSE
+      description: >-
+        Streams Romy's common inference.generate contract as Server-Sent Events
+        (delta, done, error) for an enabled, Romy-managed connector instance.
+        External registrations are rejected with 409 Conflict without sending
+        any outbound request.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GenerateRequest' }
+      responses:
+        '200':
+          description: Server-Sent Event stream (delta, done, error)
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '502': { $ref: '#/components/responses/Error' }
   /connectors/{id}/inference/chat:
     parameters:
       - name: id
@@ -509,6 +578,35 @@ paths:
                 properties:
                   ok: { type: boolean, const: true }
                   result: { $ref: '#/components/schemas/ChatResponse' }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '502': { $ref: '#/components/responses/Error' }
+  /connectors/{id}/inference/chat/stream:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: generateConnectorChatStream
+      summary: Stream text chat deltas from a Romy-managed connector over SSE
+      description: >-
+        Streams Romy's common inference.chat v1 contract as Server-Sent Events
+        (delta, done, error) for an enabled, Romy-managed connector instance.
+        External registrations are rejected with 409 Conflict without sending
+        any outbound request.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatRequest' }
+      responses:
+        '200':
+          description: Server-Sent Event stream (delta, done, error)
+          content:
+            text/event-stream:
+              schema: { type: string }
         '400': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }

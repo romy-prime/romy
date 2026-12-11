@@ -107,14 +107,17 @@
             <div class="messages" id="studio-messages">
               <div class="empty-state">
                 <strong>Ready to run a local pipeline.</strong>
-                <p>Select a pipeline above and send a prompt below. If no connectors are registered yet, click <em>Scan Local Services</em> to connect running Ollama or llama.cpp endpoints in one click.</p>
+                <p>Select a pipeline above and send a prompt below. Configure Romy-managed connectors and install models in <strong>Romy-Manager</strong>.</p>
               </div>
             </div>
             <form class="composer" id="studio-form">
               <textarea id="studio-input" rows="3" placeholder="Enter your prompt or message... (Ctrl+Enter to run)" required></textarea>
               <div class="composer-bar">
                 <span class="muted small" id="studio-run-meta">Routed via Core pipeline executor</span>
-                <button type="submit" class="btn btn-primary" id="studio-send-btn">Run Pipeline</button>
+                <div class="composer-actions">
+                  <button type="button" class="btn btn-danger hidden" id="studio-stop-btn">Stop</button>
+                  <button type="submit" class="btn btn-primary" id="studio-send-btn">Run Pipeline</button>
+                </div>
               </div>
             </form>
           </div>
@@ -159,7 +162,7 @@
         <header class="view-header">
           <div>
             <h1>Unified Model Catalogue</h1>
-            <p class="muted">Live inventory collected by Core across managed and enabled Level 3 external connectors, deduplicated by exact digest + format.</p>
+            <p class="muted">Live inventory collected by Core across enabled Romy-managed connectors, deduplicated by exact digest + format.</p>
           </div>
           <div class="header-actions">
             <input id="models-filter" class="search-input" type="search" placeholder="Filter models, providers, backends..." />

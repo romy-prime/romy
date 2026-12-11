@@ -91,6 +91,114 @@ export class RomyCoreClient {
     return this.request("POST", "/pipelines/execute", payload);
   }
 
+  /**
+   * Execute a pipeline over Server-Sent Events (SSE).
+   * @param {object} payload
+   * @param {{
+   *   onSelected?: (data: any) => void,
+   *   onDelta?: (data: any) => void,
+   *   onDone?: (data: any) => void,
+   * }} handlers
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<void>}
+   */
+  async executePipelineStream(payload, handlers = {}, signal) {
+    const response = await fetch(this.basePath + "/pipelines/execute/stream", {
+      method: "POST",
+      headers: {
+        Accept: "text/event-stream",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      signal,
+    });
+
+    if (!response.ok) {
+      const text = await response.text();
+      let errPayload = null;
+      if (text.trim().length > 0) {
+        try {
+          errPayload = JSON.parse(text);
+        } catch {
+          errPayload = null;
+        }
+      }
+      const msg =
+        (errPayload && typeof errPayload.error === "string" && errPayload.error) ||
+        text.trim() ||
+        `HTTP ${response.status} ${response.statusText}`;
+      throw new Error(msg);
+    }
+
+    if (!response.body) {
+      throw new Error("Streaming response body is unavailable.");
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    /** @param {string} rawBlock */
+    const dispatchBlock = (rawBlock) => {
+      const block = rawBlock.trim();
+      if (!block) return;
+      let eventName = "message";
+      /** @type {string[]} */
+      const dataLines = [];
+      for (const line of block.split("\n")) {
+        if (line.startsWith(":")) continue;
+        if (line.startsWith("event:")) {
+          eventName = line.slice(6).trim() || "message";
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+      if (dataLines.length === 0) return;
+      const rawData = dataLines.join("\n");
+      /** @type {any} */
+      let parsed = rawData;
+      try {
+        parsed = JSON.parse(rawData);
+      } catch {
+        parsed = { raw: rawData };
+      }
+
+      if (eventName === "selected") {
+        handlers.onSelected?.(parsed);
+      } else if (eventName === "delta") {
+        handlers.onDelta?.(parsed);
+      } else if (eventName === "done") {
+        handlers.onDone?.(parsed);
+      } else if (eventName === "error") {
+        throw new Error(
+          (parsed && typeof parsed.error === "string" && parsed.error) ||
+            "Streaming execution failed"
+        );
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+        let splitIdx = buffer.indexOf("\n\n");
+        while (splitIdx !== -1) {
+          const frame = buffer.slice(0, splitIdx);
+          buffer = buffer.slice(splitIdx + 2);
+          dispatchBlock(frame);
+          splitIdx = buffer.indexOf("\n\n");
+        }
+      }
+      buffer += decoder.decode().replace(/\r\n/g, "\n");
+      if (buffer.trim().length > 0) {
+        dispatchBlock(buffer);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
   /** @returns {Promise<{ ok: boolean, summary: string, catalogue: import("./types.js").ModelCatalogueSnapshot }>} */
   modelCatalogue() {
     return this.request("GET", "/models/catalog");

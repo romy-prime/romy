@@ -62,9 +62,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/connectors/{id}/capabilities", s.connectorCapabilities)
 	s.mux.HandleFunc("POST /api/v1/connectors/{id}/health", s.checkConnectorHealth)
 	s.mux.HandleFunc("POST /api/v1/connectors/{id}/inference/generate", s.generateConnectorText)
+	s.mux.HandleFunc("POST /api/v1/connectors/{id}/inference/generate/stream", s.generateConnectorTextStream)
 	s.mux.HandleFunc("POST /api/v1/connectors/{id}/inference/chat", s.generateConnectorChat)
+	s.mux.HandleFunc("POST /api/v1/connectors/{id}/inference/chat/stream", s.generateConnectorChatStream)
 	s.mux.HandleFunc("GET /api/v1/pipelines", s.listPipelines)
 	s.mux.HandleFunc("POST /api/v1/pipelines/execute", s.executePipeline)
+	s.mux.HandleFunc("POST /api/v1/pipelines/execute/stream", s.executePipelineStream)
 	s.mux.HandleFunc("GET /api/v1/providers", s.providers)
 	s.mux.HandleFunc("GET /api/v1/models/catalog", s.modelCatalogue)
 	s.mux.HandleFunc("POST /api/v1/router/plan", s.planRoute)
@@ -868,4 +871,159 @@ func (s *Server) generateConnectorChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": response})
+}
+
+func (s *Server) generateConnectorTextStream(w http.ResponseWriter, r *http.Request) {
+	var request connectors.GenerateRequest
+	if err := decodeBody(w, r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := request.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.preflightManagedConnector(id); err != nil {
+		writeConnectorErr(w, err)
+		return
+	}
+
+	flusher, ok := prepareSSE(w)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming is not supported by HTTP writer")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	defer cancel()
+
+	if err := s.app.GenerateTextStream(ctx, id, request, func(ev connectors.StreamEvent) error {
+		return writeSSE(w, flusher, ev.Event, ev)
+	}); err != nil && ctx.Err() == nil {
+		_ = writeSSE(w, flusher, "error", map[string]string{"error": err.Error()})
+	}
+}
+
+func (s *Server) generateConnectorChatStream(w http.ResponseWriter, r *http.Request) {
+	var request connectors.ChatRequest
+	if err := decodeBody(w, r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := request.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.preflightManagedConnector(id); err != nil {
+		writeConnectorErr(w, err)
+		return
+	}
+
+	flusher, ok := prepareSSE(w)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming is not supported by HTTP writer")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	defer cancel()
+
+	if err := s.app.GenerateChatStream(ctx, id, request, func(ev connectors.StreamEvent) error {
+		return writeSSE(w, flusher, ev.Event, ev)
+	}); err != nil && ctx.Err() == nil {
+		_ = writeSSE(w, flusher, "error", map[string]string{"error": err.Error()})
+	}
+}
+
+func (s *Server) executePipelineStream(w http.ResponseWriter, r *http.Request) {
+	var request app.PipelineExecuteRequest
+	if err := decodeBody(w, r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(request.PipelineID) == "" {
+		writeError(w, http.StatusBadRequest, "pipeline_id is required")
+		return
+	}
+
+	prepCtx, prepCancel := context.WithTimeout(r.Context(), 40*time.Second)
+	selection, startStream, err := s.app.PreparePipelineStream(prepCtx, request)
+	prepCancel()
+	if err != nil {
+		writeConnectorErr(w, err)
+		return
+	}
+
+	flusher, ok := prepareSSE(w)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming is not supported by HTTP writer")
+		return
+	}
+	if err := writeSSE(w, flusher, "selected", selection); err != nil {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	defer cancel()
+	if err := startStream(ctx, func(ev connectors.StreamEvent) error {
+		return writeSSE(w, flusher, ev.Event, ev)
+	}); err != nil && ctx.Err() == nil {
+		_ = writeSSE(w, flusher, "error", map[string]string{"error": err.Error()})
+	}
+}
+
+func (s *Server) preflightManagedConnector(id string) error {
+	backend, ok := s.app.GetBackend(id)
+	if !ok {
+		return fmt.Errorf("connector instance %q not found", id)
+	}
+	if !backend.Enabled {
+		return fmt.Errorf("connector instance %q is disabled", id)
+	}
+	if !s.app.IsManagedBackend(id) {
+		return fmt.Errorf("backend %q is external; Romy leaves its service and workflows under its owner's control", id)
+	}
+	return nil
+}
+
+func writeConnectorErr(w http.ResponseWriter, err error) {
+	status := http.StatusBadGateway
+	message := strings.ToLower(err.Error())
+	if strings.Contains(message, "not found") {
+		status = http.StatusNotFound
+	} else if strings.Contains(message, "external") || strings.Contains(message, "disabled") || strings.Contains(message, "unavailable") || strings.Contains(message, "no suitable") {
+		status = http.StatusConflict
+	} else if strings.Contains(message, "required") || strings.Contains(message, "unsupported role") || strings.Contains(message, "must be") {
+		status = http.StatusBadRequest
+	}
+	writeError(w, status, err.Error())
+}
+
+func prepareSSE(w http.ResponseWriter) (http.Flusher, bool) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		return nil, false
+	}
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+	return flusher, true
+}
+
+func writeSSE(w http.ResponseWriter, flusher http.Flusher, eventName string, payload any) error {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	if eventName == "" {
+		eventName = "message"
+	}
+	if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", eventName, data); err != nil {
+		return err
+	}
+	flusher.Flush()
+	return nil
 }

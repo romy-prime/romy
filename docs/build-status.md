@@ -225,3 +225,15 @@ completed successfully on commit `94af541a646af585bc38e09d7ca3727134b66e80`.
 - Added selectable Romy pipelines with live model/connector suitability evaluation and automatic or manual routing across Romy-managed connectors (`GET /api/v1/pipelines`, `POST /api/v1/pipelines/execute`), explicitly marking external registrations, embedding-only models, and unimplemented connectors unavailable with reasons.
 - Added modular, TypeScript-ready (`// @ts-check` + `web/tsconfig.json`) **Romy-Face** browser interface under `web/`, embedded into `romy-core` via Go `embed.FS` and served at `/` strictly as a read/execute client of `/api/v1/...` (zero admin/config mutations).
 - Consolidated into `romy-prime/romy` `main` with full `go test -count=1 -race ./...`, `go vet ./...`, JS syntax checks, OpenAPI YAML parse, and Qt 6 `manager/` build + `ctest`.
+
+## Live SSE streaming for inference & pipelines — 2026-12-10 (workbench)
+
+- Added connector-neutral streaming contract (`StreamEvent`, `StreamCallback`, `StreamingAdapter`, and `(*ExecutionRegistry).ExecuteStream` in `internal/connectors/streaming.go`).
+- Implemented native streaming adapters (`internal/connectors/native/stream_adapters.go`) for Ollama (NDJSON `POST /api/chat` and `POST /api/generate` with `stream: true`) and llama.cpp (OpenAI-compatible SSE `POST /v1/chat/completions` and `POST /v1/completions` with `stream: true`).
+- Wired managed-only streaming into Core (`internal/app/streaming.go`: `ExecuteConnectorStream`, `GenerateChatStream`, `GenerateTextStream`, `PreparePipelineStream`), strictly enforcing `requireManagedBackend` with zero outbound requests to external registrations and recording passive `verified` observations on completion.
+- Exposed SSE endpoints in Core HTTP API (`internal/httpapi/server.go`) and OpenAPI (`api/openapi.yaml`):
+  - `POST /api/v1/connectors/{id}/inference/generate/stream`
+  - `POST /api/v1/connectors/{id}/inference/chat/stream`
+  - `POST /api/v1/pipelines/execute/stream` (emits `selected`, `delta`, `done`, `error`; pre-stream validation/ownership rejections return JSON errors before SSE headers)
+- Updated **Romy-Face** (`web/src/api.js`, `web/src/app.js`, `web/index.html`, `web/styles.css`) with a live `fetch` + `ReadableStream` SSE parser, flicker-free live token streaming into the active assistant message, and a **Stop** button (`AbortController`) that cleanly cancels mid-stream while preserving partial output.
+- Validated in `romy-workbench` with `go test -count=1 -race ./...` (all 19 packages), `go vet ./...`, `go build ./cmd/romy`, `node --check web/src/*.js`, `git diff --check`, and `api/openapi.yaml` YAML parse. Live browser smoke test against ZN2 `romy.service` pending consolidation/rebuild.
