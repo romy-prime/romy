@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -1136,7 +1137,7 @@ func (s *Service) SearchCatalog(ctx context.Context, query string) ([]CatalogRes
 			continue
 		}
 		seen[name] = true
-		summary := strings.TrimSpace(htmlTagRE.ReplaceAllString(string(match[2]), " "))
+		summary := html.UnescapeString(strings.TrimSpace(htmlTagRE.ReplaceAllString(string(match[2]), " ")))
 		summary = strings.Join(strings.Fields(summary), " ")
 		if len(summary) > 360 {
 			summary = summary[:360] + "…"

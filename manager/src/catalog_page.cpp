@@ -13,6 +13,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTableWidget>
+#include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QVBoxLayout>
@@ -159,8 +160,7 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     connect(searchBtn, &QPushButton::clicked, this, &CatalogPage::searchOllamaLibrary);
     connect(librarySearchEdit_, &QLineEdit::returnPressed, this, &CatalogPage::searchOllamaLibrary);
     connect(libraryTable_, &QTableWidget::itemSelectionChanged, this, [this]() {
-        installLibraryButton_->setEnabled(
-            libraryTable_->currentRow() >= 0 && !targetPipeCombo_->currentData().toString().isEmpty());
+        installLibraryButton_->setEnabled(libraryTable_->currentRow() >= 0);
     });
     connect(installLibraryButton_, &QPushButton::clicked, this, &CatalogPage::installLibrarySelection);
 
@@ -168,6 +168,13 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
         connect(api_, &CoreApiClient::requestSucceeded, this, &CatalogPage::handleResponse);
         connect(api_, &CoreApiClient::requestFailed, this, &CatalogPage::handleFailure);
     }
+    installPollTimer_ = new QTimer(this);
+    installPollTimer_->setInterval(3000);
+    connect(installPollTimer_, &QTimer::timeout, this, [this]() {
+        if (api_ && isVisible()) {
+            api_->getJson(QStringLiteral("advisor/catalog"));
+        }
+    });
     setExpertMode(false);
 }
 
@@ -212,7 +219,23 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
                 .arg(sel)
                 .arg(inc));
         populateCatalog();
-        statusLabel_->setText(tr("Sources Catalog ready."));
+        bool anyInstalling = false;
+        for (const QJsonValue &v : catalogItems_) {
+            if (v.toObject().value(QStringLiteral("install_state")).toString() == QStringLiteral("installing")) {
+                anyInstalling = true;
+                break;
+            }
+        }
+        if (installPollTimer_) {
+            if (anyInstalling && !installPollTimer_->isActive()) {
+                installPollTimer_->start();
+            } else if (!anyInstalling && installPollTimer_->isActive()) {
+                installPollTimer_->stop();
+            }
+        }
+        statusLabel_->setText(anyInstalling
+            ? tr("Installation in progress — updating live automatically…")
+            : tr("Software Center ready."));
         return;
     }
 
@@ -240,15 +263,19 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         const QJsonObject job = response.value(QStringLiteral("job")).toObject();
         const QString msg = job.value(QStringLiteral("message")).toString();
         const QString st = job.value(QStringLiteral("status")).toString();
+        const QString jobModel = job.value(QStringLiteral("model")).toString().trimmed().toLower();
+        if (pendingHighlightId_.isEmpty() && !jobModel.isEmpty()) {
+            pendingHighlightId_ = jobModel.contains(QLatin1Char(':')) && (jobModel.startsWith(QStringLiteral("model:")) || jobModel.startsWith(QStringLiteral("runtime:")))
+                ? jobModel
+                : (QStringLiteral("model:") + jobModel);
+        }
         statusLabel_->setText(
             tr("Install started (%1 — %2): %3")
                 .arg(job.value(QStringLiteral("name")).toString(job.value(QStringLiteral("id")).toString()),
                      st, msg));
-        QMessageBox::information(
-            this,
-            tr("Installation Started"),
-            tr("%1\n\nStatus: %2\n%3\n\nRomy Core is handling this in the background and will update the list once complete.")
-                .arg(job.value(QStringLiteral("name")).toString(), st, msg));
+        if (installPollTimer_ && !installPollTimer_->isActive()) {
+            installPollTimer_->start();
+        }
         refresh();
     }
 }
@@ -288,10 +315,16 @@ void CatalogPage::populateTargetPipes()
 
 void CatalogPage::populateCatalog()
 {
+    const QString prevSelectedId = selectedCatalogEntry()
+        .value(QStringLiteral("item")).toObject()
+        .value(QStringLiteral("id")).toString();
     const QString catFilter = categoryCombo_->currentData().toString();
     const QString needle = filterEdit_->text().trimmed().toLower();
     visibleItems_ = QJsonArray();
     catalogTable_->setRowCount(0);
+    int restoreRow = -1;
+    int highlightRow = -1;
+    const QString highlightNorm = pendingHighlightId_.trimmed().toLower();
 
     for (const QJsonValue &v : catalogItems_) {
         const QJsonObject entry = v.toObject();
@@ -315,6 +348,9 @@ void CatalogPage::populateCatalog()
 
         const bool selectable = entry.value(QStringLiteral("selectable")).toBool();
         const bool installed = entry.value(QStringLiteral("already_installed")).toBool();
+        const QString installState = entry.value(QStringLiteral("install_state")).toString();
+        const double installPct = entry.value(QStringLiteral("install_progress")).toDouble();
+        const QString installMsg = entry.value(QStringLiteral("install_message")).toString();
         const QString compat = entry.value(QStringLiteral("compatibility")).toString();
         const QString tierColor = entry.value(QStringLiteral("tier_color")).toString(
             !selectable ? QStringLiteral("red")
@@ -322,6 +358,19 @@ void CatalogPage::populateCatalog()
         const int compatPipes = entry.value(QStringLiteral("compatible_pipes_count")).toInt();
         const int totalPipes = entry.value(QStringLiteral("total_pipes_count")).toInt();
         const int ctx = entry.value(QStringLiteral("recommended_context")).toInt();
+
+        const QString itemIdLow = item.value(QStringLiteral("id")).toString().toLower();
+        const QString itemRefLow = item.value(QStringLiteral("install_ref")).toString().toLower();
+        if (!prevSelectedId.isEmpty() && item.value(QStringLiteral("id")).toString() == prevSelectedId) {
+            restoreRow = row;
+        }
+        if (!highlightNorm.isEmpty()
+            && (itemIdLow == highlightNorm
+                || itemIdLow == highlightNorm + QStringLiteral(":latest")
+                || (QStringLiteral("model:") + itemRefLow) == highlightNorm
+                || itemRefLow == highlightNorm)) {
+            highlightRow = row;
+        }
 
         QString compatBadge;
         if (tierColor == QStringLiteral("green")) {
@@ -336,7 +385,26 @@ void CatalogPage::populateCatalog()
             compatBadge = tr("● Won't run here");
         }
 
-        QString statusText = installed ? tr("Installed") : (selectable ? tr("Available") : tr("Unavailable"));
+        QString statusText;
+        QString reasonText = entry.value(QStringLiteral("reason")).toString();
+        if (installed || installState == QStringLiteral("installed")) {
+            statusText = tr("Installed");
+        } else if (installState == QStringLiteral("installing")) {
+            statusText = installPct > 0.5
+                ? tr("Installing… %1%").arg(qRound(installPct))
+                : tr("Installing…");
+            if (!installMsg.isEmpty()) {
+                reasonText = installMsg;
+            }
+        } else if (installState == QStringLiteral("failed")) {
+            statusText = tr("Failed (Retry)");
+            if (!installMsg.isEmpty()) {
+                reasonText = tr("Last install failed: %1").arg(installMsg);
+            }
+        } else {
+            statusText = selectable ? tr("Available") : tr("Unavailable");
+        }
+
         QList<QTableWidgetItem *> cols = {
             roItem(item.value(QStringLiteral("name")).toString()),
             roItem(item.value(QStringLiteral("kind")).toString()),
@@ -346,7 +414,7 @@ void CatalogPage::populateCatalog()
             roItem(entry.value(QStringLiteral("best_pipe_label")).toString(tr("—"))),
             roItem(ctx > 0 ? tr("%1k").arg(ctx / 1024) : tr("—")),
             roItem(statusText),
-            roItem(entry.value(QStringLiteral("reason")).toString()),
+            roItem(reasonText),
         };
 
         for (int c = 0; c < cols.size(); ++c) {
@@ -358,11 +426,29 @@ void CatalogPage::populateCatalog()
             } else if (tierColor == QStringLiteral("orange")) {
                 if (c == 4) cols[c]->setForeground(QBrush(QColor(QStringLiteral("#fb923c"))));
             }
-            if (installed && c == 7) {
-                cols[c]->setForeground(QBrush(QColor(QStringLiteral("#38bdf8"))));
+            if (c == 7) {
+                if (installed || installState == QStringLiteral("installed")) {
+                    cols[c]->setForeground(QBrush(QColor(QStringLiteral("#38bdf8"))));
+                } else if (installState == QStringLiteral("installing")) {
+                    cols[c]->setForeground(QBrush(QColor(QStringLiteral("#fbbf24"))));
+                } else if (installState == QStringLiteral("failed")) {
+                    cols[c]->setForeground(QBrush(QColor(QStringLiteral("#f87171"))));
+                }
+            }
+            if (c == 8 && installState == QStringLiteral("failed")) {
+                cols[c]->setToolTip(reasonText);
             }
             catalogTable_->setItem(row, c, cols[c]);
         }
+    }
+    if (highlightRow >= 0 && highlightRow < catalogTable_->rowCount()) {
+        catalogTable_->selectRow(highlightRow);
+        if (auto *it = catalogTable_->item(highlightRow, 0)) {
+            catalogTable_->scrollToItem(it, QAbstractItemView::PositionAtCenter);
+        }
+        pendingHighlightId_.clear();
+    } else if (restoreRow >= 0 && restoreRow < catalogTable_->rowCount()) {
+        catalogTable_->selectRow(restoreRow);
     }
     updateActionButtons();
 }
@@ -382,6 +468,8 @@ void CatalogPage::updateActionButtons()
     const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
     const bool selectable = !entry.isEmpty() && entry.value(QStringLiteral("selectable")).toBool();
     const bool installed = entry.value(QStringLiteral("already_installed")).toBool();
+    const QString installState = entry.value(QStringLiteral("install_state")).toString();
+    const double installPct = entry.value(QStringLiteral("install_progress")).toDouble();
     const bool autoInstallable = item.value(QStringLiteral("auto_installable")).toBool();
 
     if (!selectable) {
@@ -389,9 +477,16 @@ void CatalogPage::updateActionButtons()
         installCatalogButton_->setText(tr("Install Selected Item…"));
         return;
     }
-    if (installed) {
+    if (installed || installState == QStringLiteral("installed")) {
         installCatalogButton_->setEnabled(false);
         installCatalogButton_->setText(tr("Already Installed"));
+        return;
+    }
+    if (installState == QStringLiteral("installing")) {
+        installCatalogButton_->setEnabled(false);
+        installCatalogButton_->setText(installPct > 0.5
+            ? tr("Installing… %1%").arg(qRound(installPct))
+            : tr("Installing…"));
         return;
     }
     if (!autoInstallable) {
@@ -400,7 +495,11 @@ void CatalogPage::updateActionButtons()
         return;
     }
     installCatalogButton_->setEnabled(true);
-    installCatalogButton_->setText(tr("Install %1…").arg(item.value(QStringLiteral("name")).toString()));
+    if (installState == QStringLiteral("failed")) {
+        installCatalogButton_->setText(tr("Retry Install %1…").arg(item.value(QStringLiteral("name")).toString()));
+    } else {
+        installCatalogButton_->setText(tr("Install %1…").arg(item.value(QStringLiteral("name")).toString()));
+    }
 }
 
 void CatalogPage::installSelectedItem()
@@ -438,6 +537,7 @@ void CatalogPage::installSelectedItem()
     if (!backendId.isEmpty() && item.value(QStringLiteral("provider")).toString() == QStringLiteral("ollama")) {
         payload.insert(QStringLiteral("backend_id"), backendId);
     }
+    pendingHighlightId_ = itemId.toLower();
     statusLabel_->setText(tr("Starting managed installation of %1…").arg(name));
     api_->postJson(QStringLiteral("advisor/catalog/install"), payload);
 }
@@ -464,21 +564,28 @@ void CatalogPage::installLibrarySelection()
     }
     const QString model = libraryTable_->item(libraryTable_->currentRow(), 0)->text().trimmed();
     const QString backendId = targetPipeCombo_->currentData().toString();
-    if (model.isEmpty() || backendId.isEmpty()) {
+    if (model.isEmpty()) {
         return;
     }
+    const QString pipeDesc = targetPipeCombo_->currentText().isEmpty()
+        ? tr("Romy's best available compute pipe")
+        : targetPipeCombo_->currentText();
     const auto ans = QMessageBox::question(
         this,
         tr("Confirm Library Download"),
-        tr("Download '%1' into your Romy-managed model store via %2?").arg(model, targetPipeCombo_->currentText()),
+        tr("Download '%1' into your Romy-managed model store via %2?").arg(model, pipeDesc),
         QMessageBox::Yes | QMessageBox::Cancel,
         QMessageBox::Cancel);
     if (ans == QMessageBox::Yes) {
-        api_->postJson(QStringLiteral("backends/") + QString::fromUtf8(QUrl::toPercentEncoding(backendId))
-                           + QStringLiteral("/models/install"),
-                       QJsonObject{
-                           {QStringLiteral("model"), model},
-                           {QStringLiteral("approved"), true},
-                       });
+        pendingHighlightId_ = QStringLiteral("model:") + model.toLower();
+        QJsonObject payload{
+            {QStringLiteral("item_id"), QStringLiteral("model:") + model},
+            {QStringLiteral("approved"), true},
+        };
+        if (!backendId.isEmpty()) {
+            payload.insert(QStringLiteral("backend_id"), backendId);
+        }
+        statusLabel_->setText(tr("Starting download of '%1' from Ollama Library…").arg(model));
+        api_->postJson(QStringLiteral("advisor/catalog/install"), payload);
     }
 }

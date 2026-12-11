@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -11,6 +12,12 @@ import (
 	"romy/internal/config"
 	"romy/internal/connectors"
 )
+
+type installedModelInfo struct {
+	Ref       string
+	Provider  string
+	SizeBytes uint64
+}
 
 // AdvisorSetupPlan is returned by GET /api/v1/advisor/setup to drive
 // hardware-adaptive first-run onboarding and Coach setup in Romy Manager.
@@ -114,14 +121,20 @@ func (s *Service) AdvisorSetup(ctx context.Context) AdvisorSetupPlan {
 }
 
 // AdvisorCatalog evaluates every model/tool/runtime in Romy's Sources Catalog
-// against the host's live detected hardware and available adapters.
+// against the host's live detected hardware and available adapters. Non-builtin
+// models that are installed in Romy's managed store or actively downloading
+// (e.g. pulled from the Ollama Library) are dynamically included so they show
+// live status, size, and hardware compatibility in the Software Center.
 func (s *Service) AdvisorCatalog(ctx context.Context, categoryFilter string) AdvisorCatalogResponse {
 	hwReport := s.Hardware(ctx)
 	profile := advisor.BuildHardwareProfile(hwReport)
-	_, installedSet := s.collectLivePipes(ctx)
+	_, installedSet, installedMeta := s.collectLivePipesWithMeta(ctx)
 	adapters := s.availableAdapterMap()
 
 	all := advisor.EvaluateCatalog(profile, installedSet, adapters)
+	all = s.appendDynamicCatalogModels(all, profile, installedSet, installedMeta, adapters)
+	s.annotateCatalogInstallStates(all)
+	advisor.SortCatalogResults(all)
 	categoryFilter = strings.ToLower(strings.TrimSpace(categoryFilter))
 	filtered := make([]advisor.CatalogFitResult, 0, len(all))
 	selectable := 0
@@ -142,6 +155,156 @@ func (s *Service) AdvisorCatalog(ctx context.Context, categoryFilter string) Adv
 		Items:             filtered,
 		SelectableCount:   selectable,
 		IncompatibleCount: incompatible,
+	}
+}
+
+func canonicalModelRef(ref string) string {
+	r := strings.ToLower(strings.TrimSpace(ref))
+	r = strings.TrimPrefix(r, "model:")
+	r = strings.TrimSuffix(r, ":latest")
+	return r
+}
+
+func (s *Service) appendDynamicCatalogModels(
+	all []advisor.CatalogFitResult,
+	profile advisor.HardwareProfile,
+	installedSet map[string]bool,
+	installedMeta map[string]installedModelInfo,
+	adapters map[string]bool,
+) []advisor.CatalogFitResult {
+	covered := make(map[string]bool, len(all)+len(installedMeta))
+	for _, it := range all {
+		if k := canonicalModelRef(it.Item.InstallRef); k != "" {
+			covered[k] = true
+		}
+		if k := canonicalModelRef(it.Item.ID); k != "" {
+			covered[k] = true
+		}
+	}
+
+	// 1. Add non-builtin models already installed on Romy-managed pipes (sorted deterministically).
+	keys := make([]string, 0, len(installedMeta))
+	for k := range installedMeta {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		info := installedMeta[k]
+		canon := canonicalModelRef(info.Ref)
+		if canon == "" || covered[canon] {
+			continue
+		}
+		covered[canon] = true
+		dyn := advisor.SynthesizeCustomModelCatalogItem(info.Provider, info.Ref, info.SizeBytes)
+		all = append(all, advisor.EvaluateCatalogItem(dyn, profile, installedSet, adapters))
+	}
+
+	// 2. Add non-builtin models actively downloading or recently failed (e.g. Ollama Library pulls).
+	if s.Jobs != nil {
+		for _, j := range s.Jobs.List("", 50) {
+			if j.Type != "model.install" {
+				continue
+			}
+			st := strings.ToLower(strings.TrimSpace(j.Status))
+			if st != "queued" && st != "running" && st != "failed" {
+				continue
+			}
+			modelRef := strings.TrimSpace(j.Model)
+			canon := canonicalModelRef(modelRef)
+			if canon == "" || covered[canon] {
+				continue
+			}
+			covered[canon] = true
+			var weight uint64
+			if j.BytesTotal > 0 {
+				weight = uint64(j.BytesTotal)
+			}
+			dyn := advisor.SynthesizeOllamaCatalogItem(modelRef, weight)
+			all = append(all, advisor.EvaluateCatalogItem(dyn, profile, installedSet, adapters))
+		}
+	}
+
+	return all
+}
+
+// annotateCatalogInstallStates enriches each catalog entry with live job
+// progress ("installing", "failed", or "installed") so Software Center UI
+// updates live while downloads/installs run.
+func (s *Service) annotateCatalogInstallStates(items []advisor.CatalogFitResult) {
+	var recentJobs []struct {
+		typ      string
+		name     string
+		model    string
+		status   string
+		progress float64
+		message  string
+		errText  string
+	}
+	if s.Jobs != nil {
+		for _, j := range s.Jobs.List("", 50) {
+			if j.Type != "catalog.install" && j.Type != "model.install" {
+				continue
+			}
+			recentJobs = append(recentJobs, struct {
+				typ      string
+				name     string
+				model    string
+				status   string
+				progress float64
+				message  string
+				errText  string
+			}{
+				typ:      j.Type,
+				name:     strings.ToLower(strings.TrimSpace(j.Name)),
+				model:    strings.ToLower(strings.TrimSpace(j.Model)),
+				status:   strings.ToLower(strings.TrimSpace(j.Status)),
+				progress: j.Progress,
+				message:  strings.TrimSpace(j.Message),
+				errText:  strings.TrimSpace(j.Error),
+			})
+		}
+	}
+
+	for i := range items {
+		it := &items[i]
+		if it.AlreadyInstalled {
+			it.InstallState = "installed"
+			continue
+		}
+		idLow := strings.ToLower(strings.TrimSpace(it.Item.ID))
+		refLow := strings.ToLower(strings.TrimSpace(it.Item.InstallRef))
+		refCanon := canonicalModelRef(it.Item.InstallRef)
+		nameLow := strings.ToLower(strings.TrimSpace(it.Item.Name))
+
+		// s.Jobs.List returns newest jobs first; pick the most recent matching job.
+		for _, j := range recentJobs {
+			jCanon := canonicalModelRef(j.model)
+			matched := false
+			if j.model != "" && (j.model == idLow || j.model == refLow || (refCanon != "" && jCanon == refCanon)) {
+				matched = true
+			} else if idLow == "runtime:comfyui" && strings.Contains(j.name, "comfyui") {
+				matched = true
+			} else if nameLow != "" && strings.Contains(j.name, nameLow) {
+				matched = true
+			}
+			if !matched {
+				continue
+			}
+			switch j.status {
+			case "queued", "running":
+				it.InstallState = "installing"
+				it.InstallProgress = j.progress
+				it.InstallMessage = j.message
+			case "failed":
+				it.InstallState = "failed"
+				if j.errText != "" {
+					it.InstallMessage = j.errText
+				} else {
+					it.InstallMessage = j.message
+				}
+			}
+			break
+		}
 	}
 }
 
@@ -203,6 +366,11 @@ func (s *Service) availableAdapterMap() map[string]bool {
 // collectLivePipes inspects ONLY Romy-managed runtimes for live model inventory
 // and active workloads. External registrations receive zero network requests.
 func (s *Service) collectLivePipes(ctx context.Context) ([]advisor.LivePipe, map[string]bool) {
+	pipes, installedSet, _ := s.collectLivePipesWithMeta(ctx)
+	return pipes, installedSet
+}
+
+func (s *Service) collectLivePipesWithMeta(ctx context.Context) ([]advisor.LivePipe, map[string]bool, map[string]installedModelInfo) {
 	cfg := s.Config.Snapshot()
 	rtSnap := s.RuntimeSnapshot()
 	rtStateByID := make(map[string]string, len(rtSnap.Providers))
@@ -213,6 +381,7 @@ func (s *Service) collectLivePipes(ctx context.Context) ([]advisor.LivePipe, map
 	endpoints := connectors.BuiltinEndpointRegistry()
 	pipes := make([]advisor.LivePipe, 0, len(cfg.Backends))
 	installedSet := map[string]bool{}
+	installedMeta := map[string]installedModelInfo{}
 
 	for _, b := range cfg.Backends {
 		managed := hasManagedRuntime(cfg, b.ID)
@@ -268,7 +437,20 @@ func (s *Service) collectLivePipes(ctx context.Context) ([]advisor.LivePipe, map
 					}
 					if mid != "" {
 						lp.InstalledModels = append(lp.InstalledModels, mid)
-						installedSet[strings.ToLower(mid)] = true
+						lowMid := strings.ToLower(mid)
+						installedSet[lowMid] = true
+						canon := canonicalModelRef(mid)
+						if existing, exists := installedMeta[canon]; !exists || (existing.SizeBytes == 0 && m.Size > 0) {
+							var sz uint64
+							if m.Size > 0 {
+								sz = uint64(m.Size)
+							}
+							installedMeta[canon] = installedModelInfo{
+								Ref:       mid,
+								Provider:  b.Provider,
+								SizeBytes: sz,
+							}
+						}
 					}
 				}
 			}
@@ -312,5 +494,5 @@ func (s *Service) collectLivePipes(ctx context.Context) ([]advisor.LivePipe, map
 		}
 	}
 
-	return pipes, installedSet
+	return pipes, installedSet, installedMeta
 }

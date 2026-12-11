@@ -131,3 +131,33 @@ func TestWorkstationWithRTX4060AndIGPUAndWorkloadAwareCoach(t *testing.T) {
 		t.Fatalf("expected Coach to pick idle Vulkan pipe over busy CUDA pipe, got %s (%s)", advice.RecommendedBackendID, advice.RecommendedReason)
 	}
 }
+
+func TestSynthesizeAndEvaluateDynamicOllamaModel(t *testing.T) {
+	hw := hardware.Report{
+		OS:     "linux",
+		CPU:    hardware.CPU{Architecture: "amd64", Model: "AMD Ryzen 9 9950X", LogicalCPUs: 32},
+		Memory: hardware.Memory{TotalBytes: 64 * giB, AvailableBytes: 50 * giB},
+		GPUs: []hardware.Device{
+			{ID: "0000:01:00.0", Vendor: "NVIDIA", Role: "gpu", RuntimeName: "NVIDIA GeForce RTX 4060", VRAMTotalBytes: 8 * giB, VRAMFreeBytes: 7500 * miB},
+		},
+		Runtimes: []hardware.RuntimeCheck{
+			{Name: "NVIDIA management/driver interface", Status: "available"},
+		},
+	}
+	profile := BuildHardwareProfile(hw)
+
+	dolphin := SynthesizeOllamaCatalogItem("dolphin3:latest", 4683075271)
+	if dolphin.Name != "dolphin3" || dolphin.Category != "chat" || dolphin.WeightBytes != 4683075271 || !dolphin.AutoInstallable {
+		t.Fatalf("unexpected synthesized dolphin3 item: %+v", dolphin)
+	}
+
+	fit := EvaluateCatalogItem(dolphin, profile, map[string]bool{"dolphin3:latest": true}, map[string]bool{"ollama": true})
+	if !fit.AlreadyInstalled || !fit.Selectable || fit.TierColor != "green" {
+		t.Fatalf("expected installed dolphin3 to be selectable green on 8 GiB GPU + 60 GiB host, got %+v", fit)
+	}
+
+	coder := SynthesizeOllamaCatalogItem("deepseek-coder:33b", 0)
+	if coder.Category != "code" || coder.WeightBytes < 18*1024*1024*1024 {
+		t.Fatalf("expected 33b coder model category=code and estimated weight >=18 GiB, got %+v", coder)
+	}
+}

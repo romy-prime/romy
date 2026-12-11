@@ -36,6 +36,18 @@ func (s *Service) InstallCatalogItem(ctx context.Context, req CatalogInstallRequ
 		return jobs.Job{}, errors.New("approved=true is required before installing catalog items")
 	}
 	item, ok := advisor.LookupCatalogItem(req.ItemID)
+	dynamicLibraryModel := false
+	if !ok {
+		trimmed := strings.TrimSpace(req.ItemID)
+		if strings.HasPrefix(strings.ToLower(trimmed), "model:") {
+			ref := strings.TrimSpace(trimmed[len("model:"):])
+			if ref != "" {
+				item = advisor.SynthesizeOllamaCatalogItem(ref, 0)
+				dynamicLibraryModel = true
+				ok = true
+			}
+		}
+	}
 	if !ok {
 		return jobs.Job{}, fmt.Errorf("catalog item %q not found", req.ItemID)
 	}
@@ -45,18 +57,11 @@ func (s *Service) InstallCatalogItem(ctx context.Context, req CatalogInstallRequ
 	profile := advisor.BuildHardwareProfile(hwReport)
 	livePipes, installedSet := s.collectLivePipes(ctx)
 	adapters := s.availableAdapterMap()
-	graded := advisor.EvaluateCatalog(profile, installedSet, adapters)
-	var fit *advisor.CatalogFitResult
-	for i := range graded {
-		if graded[i].Item.ID == item.ID {
-			fit = &graded[i]
-			break
-		}
-	}
-	if fit == nil || !fit.Selectable {
+	fitVal := advisor.EvaluateCatalogItem(item, profile, installedSet, adapters)
+	if !dynamicLibraryModel && !fitVal.Selectable {
 		reason := "incompatible with this system's hardware"
-		if fit != nil && fit.Reason != "" {
-			reason = fit.Reason
+		if fitVal.Reason != "" {
+			reason = fitVal.Reason
 		}
 		return jobs.Job{}, fmt.Errorf("%s cannot be installed on this machine: %s", item.Name, reason)
 	}
@@ -133,6 +138,18 @@ func (s *Service) pickOrStartOllamaPipe(ctx context.Context, livePipes []advisor
 }
 
 func (s *Service) startComfyUIInstallJob(profile advisor.HardwareProfile) (jobs.Job, error) {
+	if s.Jobs != nil {
+		for _, existing := range s.Jobs.List("", 30) {
+			if existing.Type != "catalog.install" {
+				continue
+			}
+			if (existing.Status == "queued" || existing.Status == "running") &&
+				(existing.Model == "runtime:comfyui" || strings.Contains(strings.ToLower(existing.Name), "comfyui")) {
+				return existing, nil
+			}
+		}
+	}
+
 	cfg := s.Config.Snapshot()
 	layout := currentStorageLayout(cfg)
 	comfyRoot := layout.ComfyUI
@@ -151,6 +168,7 @@ func (s *Service) startComfyUIInstallJob(profile advisor.HardwareProfile) (jobs.
 	job, err := s.Jobs.Create(jobs.Job{
 		Type:    "catalog.install",
 		Name:    "Install ComfyUI Image Workflow Engine",
+		Model:   "runtime:comfyui",
 		Status:  "queued",
 		Message: "Preparing managed ComfyUI environment under " + comfyRoot,
 	})
@@ -245,9 +263,11 @@ func (s *Service) startComfyUIInstallJob(profile advisor.HardwareProfile) (jobs.
 			}
 		}
 
-		// 3. Install PyTorch matched to detected hardware (CUDA vs ROCm vs CPU).
+		// 3. Install PyTorch matched to detected hardware (CUDA vs ROCm vs CPU),
+		// falling back to default PyPI torch wheels if a specific CUDA wheel index
+		// doesn't publish builds for this host's Python version.
 		updateProgress(50, "Installing PyTorch inside Romy's managed ComfyUI venv (this may take a few minutes)…")
-		torchArgs := []string{"install", "--upgrade", "torch", "torchvision", "torchaudio"}
+		baseTorchArgs := []string{"install", "--upgrade", "torch", "torchvision", "torchaudio"}
 		hasCUDA := false
 		hasROCm := false
 		for _, p := range profile.DetectedPipes {
@@ -257,13 +277,34 @@ func (s *Service) startComfyUIInstallJob(profile advisor.HardwareProfile) (jobs.
 				hasROCm = true
 			}
 		}
+		var torchCandidates [][]string
 		if hasCUDA {
-			torchArgs = append(torchArgs, "--extra-index-url", "https://download.pytorch.org/whl/cu124")
+			torchCandidates = append(torchCandidates,
+				append(append([]string{}, baseTorchArgs...), "--extra-index-url", "https://download.pytorch.org/whl/cu128"),
+				append(append([]string{}, baseTorchArgs...), "--extra-index-url", "https://download.pytorch.org/whl/cu124"),
+				baseTorchArgs,
+			)
 		} else if hasROCm {
-			torchArgs = append(torchArgs, "--extra-index-url", "https://download.pytorch.org/whl/rocm6.2")
+			torchCandidates = append(torchCandidates,
+				append(append([]string{}, baseTorchArgs...), "--extra-index-url", "https://download.pytorch.org/whl/rocm6.2"),
+				baseTorchArgs,
+			)
+		} else {
+			torchCandidates = append(torchCandidates, baseTorchArgs)
 		}
-		if out, runErr := exec.CommandContext(ctx, venvPip, torchArgs...).CombinedOutput(); runErr != nil {
-			fail("PyTorch installation failed: "+tailString(string(out), 400), runErr)
+		var torchErr error
+		var torchOut string
+		for _, args := range torchCandidates {
+			out, runErr := exec.CommandContext(ctx, venvPip, args...).CombinedOutput()
+			if runErr == nil {
+				torchErr = nil
+				break
+			}
+			torchErr = runErr
+			torchOut = string(out)
+		}
+		if torchErr != nil {
+			fail("PyTorch installation failed: "+tailString(torchOut, 400), torchErr)
 			return
 		}
 

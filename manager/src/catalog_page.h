@@ -11,6 +11,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QTableWidget;
+class QTimer;
 
 class CatalogPage final : public QWidget
 {
@@ -53,4 +54,6 @@ private:
     QJsonArray visibleItems_;
     QJsonArray livePipes_;
     QJsonArray libraryResults_;
+    QTimer *installPollTimer_ = nullptr;
+    QString pendingHighlightId_;
 };

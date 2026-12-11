@@ -36,6 +36,9 @@ type CatalogFitResult struct {
 	TierColor            string      `json:"tier_color"`    // green (all pipes), orange (specific pipe(s)), red (won't run)
 	Selectable           bool        `json:"selectable"`
 	AlreadyInstalled     bool        `json:"already_installed"`
+	InstallState         string      `json:"install_state,omitempty"`    // installed, installing, failed
+	InstallProgress      float64     `json:"install_progress,omitempty"` // 0..100 when installing
+	InstallMessage       string      `json:"install_message,omitempty"`
 	CompatiblePipesCount int         `json:"compatible_pipes_count"`
 	TotalPipesCount      int         `json:"total_pipes_count"`
 	CompatiblePipeLabels []string    `json:"compatible_pipe_labels,omitempty"`
@@ -223,6 +226,109 @@ func EvaluateCatalog(
 		return tierSortRank(results[i].TierColor) < tierSortRank(results[j].TierColor)
 	})
 	return results
+}
+
+// EvaluateCatalogItem grades a single catalog entry (builtin or dynamically
+// synthesized from a local/library model) against the host hardware profile.
+func EvaluateCatalogItem(
+	item CatalogItem,
+	profile HardwareProfile,
+	installedModels map[string]bool,
+	availableAdapters map[string]bool,
+) CatalogFitResult {
+	return evaluateSingleCatalogItem(item, profile, installedModels, availableAdapters)
+}
+
+// SortCatalogResults orders evaluated catalog entries in Software-Center
+// traffic-light order: green (all pipes) -> orange (specific pipe(s)) -> red.
+func SortCatalogResults(results []CatalogFitResult) {
+	sort.SliceStable(results, func(i, j int) bool {
+		return tierSortRank(results[i].TierColor) < tierSortRank(results[j].TierColor)
+	})
+}
+
+// SynthesizeOllamaCatalogItem constructs a dynamic CatalogItem for an Ollama
+// Library or locally installed non-builtin model (e.g. "dolphin3") so it
+// appears in the Software Center with hardware grading and live status.
+func SynthesizeOllamaCatalogItem(modelRef string, weightBytes uint64) CatalogItem {
+	return SynthesizeCustomModelCatalogItem("ollama", modelRef, weightBytes)
+}
+
+// SynthesizeCustomModelCatalogItem builds a dynamic CatalogItem for any custom
+// or library-downloaded model so it renders cleanly in the top Software Center.
+func SynthesizeCustomModelCatalogItem(provider, modelRef string, weightBytes uint64) CatalogItem {
+	ref := strings.TrimSpace(modelRef)
+	prov := strings.ToLower(strings.TrimSpace(provider))
+	if prov == "" {
+		prov = "ollama"
+	}
+	low := strings.ToLower(ref)
+	category := "chat"
+	pipelines := []string{"chat.general", "text.complete", "text.proofread"}
+	maxCtx := 32768
+	switch {
+	case strings.Contains(low, "embed") || strings.Contains(low, "bge-") || strings.Contains(low, "minilm"):
+		category = "embeddings"
+		pipelines = []string{"embeddings.generate"}
+		maxCtx = 8192
+	case strings.Contains(low, "coder") || strings.Contains(low, "codellama") || strings.Contains(low, "starcoder") || strings.Contains(low, "codegemma"):
+		category = "code"
+		pipelines = []string{"code.assist", "text.complete"}
+	}
+
+	estWeight := weightBytes
+	if estWeight == 0 {
+		estWeight = estimateWeightFromModelRef(low)
+	}
+	overhead := estWeight / 5
+	if overhead < 512*miB {
+		overhead = 512 * miB
+	}
+	minMem := estWeight + overhead
+
+	displayName := ref
+	if strings.HasSuffix(strings.ToLower(displayName), ":latest") {
+		displayName = displayName[:len(displayName)-len(":latest")]
+	}
+
+	desc := fmt.Sprintf("Model from %s library / local managed store (%s).", prov, ref)
+	return CatalogItem{
+		ID:              "model:" + low,
+		Name:            displayName,
+		Kind:            "model",
+		Category:        category,
+		Provider:        prov,
+		InstallRef:      ref,
+		Pipelines:       pipelines,
+		MinMemoryBytes:  minMem,
+		WeightBytes:     estWeight,
+		MaxContext:      maxCtx,
+		AutoInstallable: prov == "ollama",
+		Description:     desc,
+	}
+}
+
+func estimateWeightFromModelRef(lowRef string) uint64 {
+	// Look for explicit parameter-count tags like ":0.5b", ":3b", ":7b", ":14b", ":32b", ":70b".
+	idx := strings.LastIndex(lowRef, ":")
+	if idx >= 0 && idx+1 < len(lowRef) {
+		tag := lowRef[idx+1:]
+		for _, tok := range strings.FieldsFunc(tag, func(r rune) bool { return r == '-' || r == '_' }) {
+			if strings.HasSuffix(tok, "b") && len(tok) > 1 {
+				numStr := tok[:len(tok)-1]
+				var billions float64
+				if n, err := fmt.Sscanf(numStr, "%f", &billions); err == nil && n == 1 && billions > 0 && billions <= 500 {
+					bytes := uint64(billions * 0.65 * float64(giB))
+					if bytes < 450*miB {
+						bytes = 450 * miB
+					}
+					return bytes
+				}
+			}
+		}
+	}
+	// Conservative default for untagged Ollama Library pulls (typical 7B–8B Q4).
+	return 4500 * miB
 }
 
 func tierSortRank(color string) int {
@@ -450,11 +556,12 @@ func isModelInstalled(ref string, installed map[string]bool) bool {
 		return false
 	}
 	low := strings.ToLower(strings.TrimSpace(ref))
-	if installed[low] || installed[low+":latest"] {
+	base := strings.TrimSuffix(low, ":latest")
+	if installed[low] || installed[base] || installed[base+":latest"] {
 		return true
 	}
 	for k := range installed {
-		if strings.Contains(k, low) {
+		if strings.Contains(k, base) {
 			return true
 		}
 	}
