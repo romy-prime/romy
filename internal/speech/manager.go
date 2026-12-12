@@ -580,8 +580,8 @@ func (m *Manager) InstallCinemaPro(ctx context.Context, onProgress func(pct floa
 		sepPkg = "audio-separator[gpu]"
 	}
 	installArgs := []string{
-		"install", "--upgrade", "--upgrade-strategy", "eager", "--prefer-binary",
-		"torch", "torchaudio", "qwen-tts", "transformers>=4.57.1,<5", sepPkg,
+		"install", "--upgrade", "--prefer-binary",
+		"torch", "torchaudio", "qwen-tts", "transformers==4.57.3", sepPkg,
 		"audioread", "librosa", "einops", "rotary-embedding-torch", "beartype",
 		"ml-collections", "pydub", "resampy", "pyyaml", "scipy",
 	}
@@ -669,7 +669,7 @@ func (m *Manager) InstallLipSync(ctx context.Context, engine string, onProgress 
 		pkgs = append(pkgs, "onnxruntime-gpu")
 	}
 	if wantMuseTalk {
-		pkgs = append(pkgs, "torch", "diffusers", "transformers>=4.57.1,<5", "accelerate", "huggingface-hub")
+		pkgs = append(pkgs, "torch", "diffusers", "transformers==4.57.3", "accelerate", "huggingface-hub")
 		if hasNVIDIAGPU() {
 			pkgs = append(pkgs, "nvidia-nccl-cu12")
 		}
