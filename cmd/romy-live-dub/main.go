@@ -35,8 +35,10 @@ type dubConfig struct {
 	Voice        string  `json:"voice"`
 	Speed        float64 `json:"speed"`
 	ChunkSec     float64 `json:"chunk_sec"`
-	Scrub        bool    `json:"scrub_vocals"`
-	Polish       bool    `json:"polish_dialogue"`
+	Scrub          bool    `json:"scrub_vocals"`
+	SeparatorMode  string  `json:"separator_mode,omitempty"`
+	VoiceCloneMode string  `json:"voice_clone_mode,omitempty"`
+	Polish         bool    `json:"polish_dialogue"`
 	VoiceGain    float64 `json:"voice_gain"`
 	BGGain       float64 `json:"bg_gain"`
 	DuckGain     float64 `json:"duck_gain"`
@@ -456,7 +458,7 @@ func runPipeWireSession(ctx context.Context, cfg dubConfig, origSink string, log
 		}
 	}()
 
-	client := &http.Client{Timeout: 60 * time.Second}
+	client := &http.Client{Timeout: 95 * time.Second}
 	buf := make([]byte, chunkBytes)
 
 	for ctx.Err() == nil {
@@ -556,6 +558,12 @@ func postDubChunk(ctx context.Context, client *http.Client, endpoint string, wav
 	_ = mw.WriteField("synthesize", "true")
 	if cfg.Scrub {
 		_ = mw.WriteField("scrub_vocals", "true")
+	}
+	if strings.TrimSpace(cfg.SeparatorMode) != "" {
+		_ = mw.WriteField("separator_mode", strings.TrimSpace(cfg.SeparatorMode))
+	}
+	if strings.TrimSpace(cfg.VoiceCloneMode) != "" {
+		_ = mw.WriteField("voice_clone_mode", strings.TrimSpace(cfg.VoiceCloneMode))
 	}
 	if cfg.Polish {
 		_ = mw.WriteField("polish_dialogue", "true")

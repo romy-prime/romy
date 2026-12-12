@@ -35,9 +35,11 @@ type CinemaConfig struct {
 	SeparatorMode   string  `json:"separator_mode,omitempty"`    // "cinema_roformer" (default), "cinema_dereverb", "fast"
 	VoiceCloneMode  string  `json:"voice_clone_mode,omitempty"`  // "acoustic_twin" (default), "neural_clone", "standard"
 	CinemaDSP       *bool   `json:"cinema_dsp,omitempty"`        // default true (multiband speech-pocket ducking + room-match EQ)
-	PolishDialogue  *bool   `json:"polish_dialogue,omitempty"`   // default true
-	IsoSync         *bool   `json:"iso_sync,omitempty"`          // default true (mouth-timed adaptation + atempo)
-	VoiceGain       float64 `json:"voice_gain,omitempty"`        // default 0.78
+	PolishDialogue    *bool   `json:"polish_dialogue,omitempty"`     // default true
+	IsoSync           *bool   `json:"iso_sync,omitempty"`            // default true (mouth-timed adaptation + atempo)
+	LipSyncMode       string  `json:"lip_sync_mode,omitempty"`       // "off" (default), "wav2lip_gan", "musetalk"
+	ActiveSpeakerOnly *bool   `json:"active_speaker_only,omitempty"` // default true (only lip-sync talking face, skip listeners/voiceovers)
+	VoiceGain         float64 `json:"voice_gain,omitempty"`          // default 0.78
 	BGGain          float64 `json:"bg_gain,omitempty"`           // default 1.25
 	DuckGain        float64 `json:"duck_gain,omitempty"`         // default 0.82
 	ChunkSec        float64 `json:"chunk_sec,omitempty"`         // default 10.0 (5..20s)
@@ -57,6 +59,9 @@ type CinemaSegment struct {
 	PolishedBy       string       `json:"polished_by,omitempty"`
 	SeparatorUsed    string       `json:"separator_used,omitempty"`
 	VoiceEngine      string       `json:"voice_engine,omitempty"`
+	LipSyncEngine    string       `json:"lip_sync_engine,omitempty"`
+	LipSyncFrames    int          `json:"lip_sync_frames,omitempty"`
+	LipSyncMs        int          `json:"lip_sync_ms,omitempty"`
 	DubMs            int          `json:"dub_ms"`
 	Lines            []DubSegment `json:"lines,omitempty"`
 	filePath         string
@@ -88,6 +93,8 @@ type CinemaSnapshot struct {
 	HasFFmpeg        bool            `json:"has_ffmpeg"`
 	HasMPV           bool            `json:"has_mpv"`
 	LipSyncMode      string          `json:"lip_sync_mode"`
+	LipSyncEngine    string          `json:"lip_sync_engine,omitempty"`
+	LipSyncFrames    int             `json:"lip_sync_frames,omitempty"`
 	PosterURL        string          `json:"poster_url,omitempty"`
 	DownloadURL      string          `json:"download_url"`
 	PlaylistURL      string          `json:"playlist_url"`
@@ -109,9 +116,13 @@ type cinemaSession struct {
 	playingIndex     int
 	sourceEOF        bool
 	detectedLang     string
+	lockedLang       string
+	langVotes        map[string]int
 	polishedBy       string
 	separatorUsed    string
 	voiceEngine      string
+	lipSyncEngine    string
+	lipSyncFrames    int
 	lastError        string
 	note             string
 	posterPath       string
@@ -136,6 +147,9 @@ type CinemaCapabilities struct {
 	HasTorchCUDA   bool   `json:"has_torch_cuda"`
 	HasRoFormer    bool   `json:"has_roformer"`
 	HasVoiceCloner bool   `json:"has_voice_cloner"`
+	HasOpenCV      bool   `json:"has_opencv"`
+	HasWav2Lip     bool   `json:"has_wav2lip"`
+	HasMuseTalk    bool   `json:"has_musetalk"`
 	CacheRoot      string `json:"cache_root"`
 }
 
@@ -162,6 +176,9 @@ func (m *Manager) CinemaCapabilities() CinemaCapabilities {
 		HasTorchCUDA:   st.HasTorchCUDA,
 		HasRoFormer:    st.HasRoFormer,
 		HasVoiceCloner: st.HasVoiceCloner,
+		HasOpenCV:      st.HasOpenCV,
+		HasWav2Lip:     st.HasWav2Lip,
+		HasMuseTalk:    st.HasMuseTalk,
 		CacheRoot:      m.cinemaCacheRoot(),
 	}
 }
@@ -182,6 +199,14 @@ func normalizeCinemaConfig(cfg CinemaConfig) CinemaConfig {
 	cfg.Voice = nonEmptyStr(cfg.Voice, "auto")
 	cfg.SeparatorMode = nonEmptyStr(strings.ToLower(cfg.SeparatorMode), "cinema_roformer")
 	cfg.VoiceCloneMode = nonEmptyStr(strings.ToLower(cfg.VoiceCloneMode), "acoustic_twin")
+	switch strings.ToLower(strings.TrimSpace(cfg.LipSyncMode)) {
+	case "wav2lip", "wav2lip_gan", "wav2lip-gan":
+		cfg.LipSyncMode = "wav2lip_gan"
+	case "musetalk", "musetalk_15", "musetalk15", "musetalk-1.5":
+		cfg.LipSyncMode = "musetalk"
+	default:
+		cfg.LipSyncMode = "off"
+	}
 	if cfg.Speed <= 0 {
 		cfg.Speed = 1.05
 	}
@@ -224,6 +249,9 @@ func normalizeCinemaConfig(cfg CinemaConfig) CinemaConfig {
 	}
 	if cfg.CinemaDSP == nil {
 		cfg.CinemaDSP = &t
+	}
+	if cfg.ActiveSpeakerOnly == nil {
+		cfg.ActiveSpeakerOnly = &t
 	}
 	return cfg
 }
@@ -686,7 +714,14 @@ func (m *Manager) snapshotCinema(sess *cinemaSession) CinemaSnapshot {
 		HasYTDLP:         caps.HasYTDLP,
 		HasFFmpeg:        caps.HasFFmpeg,
 		HasMPV:           caps.HasMPV,
-		LipSyncMode:      "isochronous_mouth_timed",
+		LipSyncMode:      func() string {
+			if sess.cfg.LipSyncMode != "" && sess.cfg.LipSyncMode != "off" {
+				return sess.cfg.LipSyncMode
+			}
+			return "isochronous_mouth_timed"
+		}(),
+		LipSyncEngine:    sess.lipSyncEngine,
+		LipSyncFrames:    sess.lipSyncFrames,
 		PosterURL:        posterURL,
 		DownloadURL:      fmt.Sprintf("/api/v1/speech/cinema/%s/download.mp4", sess.id),
 		PlaylistURL:      fmt.Sprintf("/api/v1/speech/cinema/%s/playlist.m3u", sess.id),
@@ -1062,10 +1097,14 @@ func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx 
 
 	origWav := filepath.Join(sess.dir, fmt.Sprintf("orig_%05d.wav", idx))
 	dubWav := filepath.Join(sess.dir, fmt.Sprintf("dub_%05d.wav", idx))
+	speechWav := filepath.Join(sess.dir, fmt.Sprintf("speech_%05d.wav", idx))
+	lipSyncMP4 := filepath.Join(sess.dir, fmt.Sprintf("lipsync_%05d.mp4", idx))
 	outMP4 := filepath.Join(sess.dir, fmt.Sprintf("seg_%05d.mp4", idx))
 	defer func() {
 		_ = os.Remove(origWav)
 		_ = os.Remove(dubWav)
+		_ = os.Remove(speechWav)
+		_ = os.Remove(lipSyncMP4)
 	}()
 
 	// 1. Extract clean 48 kHz stereo PCM audio from this video chunk.
@@ -1076,32 +1115,41 @@ func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx 
 	)
 	hasAudio := extCmd.Run() == nil
 
+	wantLipSync := sess.cfg.LipSyncMode == "wav2lip_gan" || sess.cfg.LipSyncMode == "musetalk"
 	var dubResp DubResponse
 	dubAudioReady := false
+	speechBusReady := false
 	if hasAudio {
 		if wavBytes, err := os.ReadFile(origWav); err == nil && len(wavBytes) > 1024 {
 			cinemaDSPVal := boolDefault(sess.cfg.CinemaDSP, true)
+			sess.mu.Lock()
+			effectiveLang := strings.TrimSpace(sess.cfg.SourceLanguage)
+			if effectiveLang == "" && sess.lockedLang != "" {
+				effectiveLang = sess.lockedLang
+			}
+			sess.mu.Unlock()
 			dReq := DubRequest{
-				AudioBytes:     wavBytes,
-				Filename:       fmt.Sprintf("cinema_%05d.wav", idx),
-				WhisperModel:   sess.cfg.WhisperModel,
-				Task:           sess.cfg.Task,
-				SourceLanguage: sess.cfg.SourceLanguage,
-				Voice:          sess.cfg.Voice,
-				Speed:          sess.cfg.Speed,
-				Synthesize:     true,
-				ScrubVocals:    boolDefault(sess.cfg.ScrubVocals, true),
-				SeparatorMode:  sess.cfg.SeparatorMode,
-				VoiceCloneMode: sess.cfg.VoiceCloneMode,
-				CinemaDSP:      &cinemaDSPVal,
-				VoiceGain:      sess.cfg.VoiceGain,
-				BGGain:         sess.cfg.BGGain,
-				DuckGain:       sess.cfg.DuckGain,
-				PolishDialogue: boolDefault(sess.cfg.PolishDialogue, true),
-				IsoSync:        boolDefault(sess.cfg.IsoSync, true),
-				PreserveLength: true,
-				OllamaURL:      sess.cfg.OllamaURL,
-				PolishModel:    sess.cfg.PolishModel,
+				AudioBytes:      wavBytes,
+				Filename:        fmt.Sprintf("cinema_%05d.wav", idx),
+				WhisperModel:    sess.cfg.WhisperModel,
+				Task:            sess.cfg.Task,
+				SourceLanguage:  effectiveLang,
+				Voice:           sess.cfg.Voice,
+				Speed:           sess.cfg.Speed,
+				Synthesize:      true,
+				ScrubVocals:     boolDefault(sess.cfg.ScrubVocals, true),
+				SeparatorMode:   sess.cfg.SeparatorMode,
+				VoiceCloneMode:  sess.cfg.VoiceCloneMode,
+				CinemaDSP:       &cinemaDSPVal,
+				VoiceGain:       sess.cfg.VoiceGain,
+				BGGain:          sess.cfg.BGGain,
+				DuckGain:        sess.cfg.DuckGain,
+				PolishDialogue:  boolDefault(sess.cfg.PolishDialogue, true),
+				IsoSync:         boolDefault(sess.cfg.IsoSync, true),
+				PreserveLength:  true,
+				ReturnSpeechBus: wantLipSync,
+				OllamaURL:       sess.cfg.OllamaURL,
+				PolishModel:     sess.cfg.PolishModel,
 			}
 			resp, dErr := m.Dub(ctx, dReq)
 			if dErr != nil {
@@ -1112,6 +1160,13 @@ func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx 
 				if decoded, bErr := base64.StdEncoding.DecodeString(resp.AudioWAVBase64); bErr == nil && len(decoded) > 256 {
 					if wErr := os.WriteFile(dubWav, decoded, 0o640); wErr == nil {
 						dubAudioReady = true
+					}
+				}
+			}
+			if wantLipSync && strings.TrimSpace(resp.SpeechWAVBase64) != "" {
+				if decoded, bErr := base64.StdEncoding.DecodeString(resp.SpeechWAVBase64); bErr == nil && len(decoded) > 256 {
+					if wErr := os.WriteFile(speechWav, decoded, 0o640); wErr == nil {
+						speechBusReady = true
 					}
 				}
 			}
@@ -1127,13 +1182,39 @@ func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx 
 		}
 	}
 
-	// 2. Mux original video + sample-locked dubbed English audio into a faststart MP4 segment.
+	// Stage 2: Optional Neural Lip-Sync (Active Speaker Detection + Wav2Lip-GAN / MuseTalk 1.5)
+	// Driven strictly by the clean isolated dubbed English dialogue bus so music/SFX never flap lips.
+	videoSource := rawPath
+	var lsResp LipSyncChunkResponse
+	if wantLipSync && dubAudioReady && len(dubResp.Segments) > 0 {
+		driveAudio := dubWav
+		if speechBusReady {
+			driveAudio = speechWav
+		}
+		if res, lsErr := m.LipSyncChunk(ctx, LipSyncChunkRequest{
+			VideoPath:         rawPath,
+			SpeechWAVPath:     driveAudio,
+			OutVideoPath:      lipSyncMP4,
+			Mode:              sess.cfg.LipSyncMode,
+			ActiveSpeakerOnly: boolDefault(sess.cfg.ActiveSpeakerOnly, true),
+			Segments:          dubResp.Segments,
+		}); lsErr == nil {
+			lsResp = res
+			if res.Applied {
+				if st, sErr := os.Stat(lipSyncMP4); sErr == nil && st.Size() > 1024 {
+					videoSource = lipSyncMP4
+				}
+			}
+		}
+	}
+
+	// 2. Mux video (original lossless or Stage 2 lip-synced) + sample-locked dubbed English audio into a faststart MP4 segment.
 	// Fast path tries lossless video copy (-c:v copy); universal fallback transcodes WebM/exotic codecs to H.264.
 	var muxErr error
 	if audioSource != "" {
 		fast := exec.CommandContext(ctx, "ffmpeg",
 			"-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-			"-i", rawPath, "-i", audioSource,
+			"-i", videoSource, "-i", audioSource,
 			"-map", "0:v:0", "-map", "1:a:0",
 			"-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
 			"-shortest", "-movflags", "+faststart", outMP4,
@@ -1141,7 +1222,7 @@ func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx 
 		if err := fast.Run(); err != nil {
 			fallback := exec.CommandContext(ctx, "ffmpeg",
 				"-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-				"-i", rawPath, "-i", audioSource,
+				"-i", videoSource, "-i", audioSource,
 				"-map", "0:v:0", "-map", "1:a:0",
 				"-c:v", "libx264", "-preset", "ultrafast", "-crf", "22", "-pix_fmt", "yuv420p",
 				"-c:a", "aac", "-b:a", "192k",
@@ -1154,7 +1235,7 @@ func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx 
 	} else {
 		noAudio := exec.CommandContext(ctx, "ffmpeg",
 			"-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-			"-i", rawPath,
+			"-i", videoSource,
 			"-map", "0:v:0", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "22", "-pix_fmt", "yuv420p",
 			"-movflags", "+faststart", outMP4,
 		)
@@ -1184,6 +1265,9 @@ func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx 
 		PolishedBy:       dubResp.PolishedBy,
 		SeparatorUsed:    dubResp.SeparatorUsed,
 		VoiceEngine:      dubResp.VoiceEngine,
+		LipSyncEngine:    lsResp.EngineUsed,
+		LipSyncFrames:    lsResp.EditedFrames,
+		LipSyncMs:        int(lsResp.DurationMS),
 		DubMs:            int(dubResp.DurationMS),
 		Lines:            dubResp.Segments,
 		filePath:         outMP4,
@@ -1193,6 +1277,20 @@ func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx 
 	sess.dubbedChunks++
 	if dubResp.DetectedLanguage != "" {
 		sess.detectedLang = dubResp.DetectedLanguage
+		// Pin the film's dominant spoken language once confirmed by real dialogue
+		// so quiet intro/music segments never drift into phantom languages (e.g. "nn").
+		if strings.TrimSpace(sess.cfg.SourceLanguage) == "" && sess.lockedLang == "" && len(dubResp.Segments) > 0 && len(strings.TrimSpace(dubResp.EnglishText)) >= 12 {
+			lang := strings.ToLower(strings.TrimSpace(dubResp.DetectedLanguage))
+			if lang != "" && dubResp.LanguageProbability >= 0.72 {
+				if sess.langVotes == nil {
+					sess.langVotes = make(map[string]int)
+				}
+				sess.langVotes[lang]++
+				if sess.langVotes[lang] >= 2 || (dubResp.LanguageProbability >= 0.88 && len(strings.TrimSpace(dubResp.EnglishText)) >= 24) {
+					sess.lockedLang = lang
+				}
+			}
+		}
 	}
 	if dubResp.PolishedBy != "" {
 		sess.polishedBy = dubResp.PolishedBy
@@ -1202,6 +1300,10 @@ func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx 
 	}
 	if dubResp.VoiceEngine != "" {
 		sess.voiceEngine = dubResp.VoiceEngine
+	}
+	if lsResp.Applied && lsResp.EngineUsed != "" {
+		sess.lipSyncEngine = lsResp.EngineUsed
+		sess.lipSyncFrames += lsResp.EditedFrames
 	}
 	if sess.state == "buffering" && sess.bufferedSec >= sess.cfg.BufferTargetSec {
 		sess.state = "ready"

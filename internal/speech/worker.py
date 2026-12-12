@@ -9,6 +9,7 @@ automatic speaker voice-change detection and dynamic English voice shifting.
 """
 
 import base64
+import gc
 import io
 import json
 import math
@@ -19,6 +20,7 @@ import sys
 import tempfile
 import time
 import traceback
+import unicodedata
 import urllib.request
 from pathlib import Path
 
@@ -631,13 +633,19 @@ def overlay_voice_onto_instrumental(
     duck_gain: float = 0.82,
     preserve_length: bool = False,
     cinema_dsp: bool = True,
-) -> np.ndarray:
+    orig_vocals_16k: np.ndarray = None,
+    return_voice_bus: bool = False,
+):
     """
     Mixes synthesized English actor voices seamlessly on top of the vocal-scrubbed
     48 kHz stereo instrumental/SFX bed.
     When cinema_dsp=True, applies:
       - Multiband Broadcast Speech-Pocket Ducking (bass & high SFX stay punchy
         while only the 260 Hz - 3.6 kHz speech pocket gently ducks under dialogue!)
+      - Original-Vocal-Activity Mid-Band Ghost Gate: wherever BS-RoFormer's isolated
+        original vocal stem shows residual speech/overlap energy (even brief foreign
+        mumbles Whisper didn't transcribe!), carves the mid vocal band so zero
+        foreign language bleeds through while music bass & SFX stay crisp!
       - Acoustic Room-Match EQ & early reflections per actor segment
       - Smooth soft-knee broadcast limiter (zero harsh clipping)
     When preserve_length=True (Cinema video-sync mode), locks output frame count
@@ -646,16 +654,43 @@ def overlay_voice_onto_instrumental(
     bg = (instrumental_48k.astype(np.float32) * float(bg_gain)).copy()
     sr_out = 48000
     total_frames = bg.shape[0]
-    if total_frames == 0 or not voice_segments:
+    if total_frames == 0:
+        if return_voice_bus:
+            return bg, np.zeros(0, dtype=np.float32)
+        return bg
+
+    # Build a smooth mid-band ghost-suppression envelope from the isolated original vocal stem
+    # so brief untranscribed foreign overlaps or whisper reverb never leak through!
+    orig_ghost_env = np.ones(total_frames, dtype=np.float32)
+    if cinema_dsp and orig_vocals_16k is not None and orig_vocals_16k.size >= 800:
+        win16 = 400  # 25ms RMS frames
+        n_fr = max(1, orig_vocals_16k.size // win16)
+        trimmed = orig_vocals_16k[: n_fr * win16].reshape(n_fr, win16)
+        fr_rms = np.sqrt(np.mean(trimmed * trimmed, axis=1) + 1e-10)
+        # Smooth attack/release over ~100ms (4 frames) so gating never clicks or pumps.
+        kernel = np.array([0.15, 0.22, 0.26, 0.22, 0.15], dtype=np.float32)
+        fr_smooth = np.convolve(fr_rms, kernel, mode="same")
+        # Carve mid vocal band down to 0.42 wherever original foreign vocal energy is strong.
+        activity = np.clip((fr_smooth - 0.014) / 0.045, 0.0, 1.0)
+        fr_gain = (1.0 - activity * 0.58).astype(np.float32)
+        x_old = np.linspace(0.0, 1.0, num=n_fr, endpoint=False)
+        x_new = np.linspace(0.0, 1.0, num=total_frames, endpoint=False)
+        orig_ghost_env = np.interp(x_new, x_old, fr_gain).astype(np.float32)
+
+    if not voice_segments:
+        if cinema_dsp and total_frames >= 512 and float(np.min(orig_ghost_env)) < 0.95:
+            low_b, mid_b, air_b = split_multiband_stereo_48k(bg)
+            bg = low_b + mid_b * orig_ghost_env[:, None] + air_b
         max_amp = float(np.max(np.abs(bg)) + 1e-8)
         if max_amp > 0.96:
             bg = bg * (0.96 / max_amp)
+        if return_voice_bus:
+            return bg, np.zeros(max(1, total_frames // 3), dtype=np.float32)
         return bg
 
     bed_rms = float(np.sqrt(np.mean(bg * bg)) + 1e-8)
     target_rms = max(0.055, min(0.22, max(orig_vocals_rms * 1.15, bed_rms * 1.35))) * float(voice_gain)
 
-    # First place all dubbed actor voices into a dedicated stereo dialogue bus and build a ducking envelope.
     placed_voices = []
     max_end = total_frames
     cursor = 0
@@ -695,7 +730,9 @@ def overlay_voice_onto_instrumental(
         cursor = end + int(sr_out * 0.04)
 
     if max_end > bg.shape[0]:
-        bg = np.vstack([bg, np.zeros((max_end - bg.shape[0], 2), dtype=np.float32)])
+        pad_n = max_end - bg.shape[0]
+        bg = np.vstack([bg, np.zeros((pad_n, 2), dtype=np.float32)])
+        orig_ghost_env = np.concatenate([orig_ghost_env, np.ones(pad_n, dtype=np.float32)])
 
     dg = max(0.25, min(1.0, float(duck_gain)))
     speech_env = np.ones(bg.shape[0], dtype=np.float32)
@@ -715,10 +752,11 @@ def overlay_voice_onto_instrumental(
         voice_bus[pos:end, 1] += v48
 
     if cinema_dsp and bg.shape[0] >= 512:
-        # Multiband Speech-Pocket Ducking: carve vocal mid-band cleanly while keeping bass & high SFX alive!
+        # Multiband Speech-Pocket Ducking + Original Vocal Ghost Gate:
+        # mid-band ducks under BOTH dubbed dialogue AND any residual foreign speech activity!
         low_b, mid_b, air_b = split_multiband_stereo_48k(bg)
-        mid_env = speech_env[:, None]
-        outer_env = (1.0 - (1.0 - speech_env) * 0.22)[:, None]  # gentle 22% touch on lows/highs
+        mid_env = np.minimum(speech_env, orig_ghost_env)[:, None]
+        outer_env = (1.0 - (1.0 - speech_env) * 0.20)[:, None]
         ducked_bg = low_b * outer_env + mid_b * mid_env + air_b * outer_env
         out = ducked_bg + voice_bus
     else:
@@ -728,7 +766,71 @@ def overlay_voice_onto_instrumental(
     max_amp = float(np.max(np.abs(out)) + 1e-8)
     if max_amp > 0.92:
         out = np.tanh(out * (0.95 / max(0.95, max_amp * 0.92))) * 0.96
+    if return_voice_bus:
+        speech_mono_16k = resample_mono(voice_bus[:, 0], sr_out, 16000)
+        return out.astype(np.float32), speech_mono_16k.astype(np.float32)
     return out.astype(np.float32)
+
+
+_WHISPER_PHANTOM_TEXTS = {
+    "you",
+    "you.",
+    "thank you",
+    "thank you.",
+    "thanks.",
+    "thanks for watching.",
+    "thanks for watching!",
+    "subscribe",
+    "mbc",
+    "...",
+    "bye.",
+    "bye",
+}
+
+
+def is_gibberish_transcript(text: str) -> bool:
+    """Rejects Whisper phonetic/diacritic noise hallucinations on quiet music stems."""
+    s = (text or "").strip()
+    if not s:
+        return True
+    non_space = [c for c in s if not c.isspace()]
+    if not non_space:
+        return True
+    letters = 0
+    weird = 0
+    for c in non_space:
+        cat = unicodedata.category(c)
+        if cat in ("Lu", "Ll", "Lt", "Lo"):
+            letters += 1
+        elif cat in ("Mn", "Mc", "Me", "Lm", "Sk", "So", "Cf"):
+            weird += 1
+    if letters < 2 and len(non_space) >= 2:
+        return True
+    if weird > 0 and (weird / float(len(non_space))) > 0.25:
+        return True
+    return False
+
+
+def is_hallucinated_segment(seg, raw_txt: str, seg_wave: np.ndarray, do_scrub: bool) -> bool:
+    """Filters out Whisper silence/music hallucinations before LLM polish and TTS."""
+    if is_gibberish_transcript(raw_txt):
+        return True
+    no_speech = float(getattr(seg, "no_speech_prob", 0.0) or 0.0)
+    avg_logprob = float(getattr(seg, "avg_logprob", 0.0) or 0.0)
+    comp_ratio = float(getattr(seg, "compression_ratio", 1.0) or 1.0)
+    if no_speech > 0.65:
+        return True
+    if avg_logprob < -1.15:
+        return True
+    if comp_ratio > 2.4:
+        return True
+    seg_rms = float(np.sqrt(np.mean(seg_wave.astype(np.float32) ** 2)) + 1e-8) if seg_wave is not None and seg_wave.size > 0 else 0.0
+    low_txt = raw_txt.strip().lower()
+    if low_txt in _WHISPER_PHANTOM_TEXTS and (seg_rms < 0.018 or no_speech > 0.35):
+        return True
+    if do_scrub and seg_rms < 0.006 and len(raw_txt) < 24:
+        return True
+    return False
 
 
 class SpeechWorker:
@@ -744,7 +846,37 @@ class SpeechWorker:
         self.qwen_tts = None
         self.qwen_tts_device = ""
         self.qwen_tts_failed = False
+        self.lipsync = None
         self.tracker = SpeakerTracker()
+
+    def ensure_lipsync(self):
+        if self.lipsync is not None:
+            return self.lipsync
+        script_dir = str(Path(__file__).resolve().parent)
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        from lipsync import LipSyncController
+        self.lipsync = LipSyncController(str(self.models_dir))
+        return self.lipsync
+
+    def release_vram_for_lipsync(self, heavy: bool = False):
+        """Frees CUDA VRAM before Stage 2 Neural Lip-Sync (essential for MuseTalk 1.5 on 8 GiB RTX 4060)."""
+        if heavy:
+            # Release heavy PyTorch CUDA models cleanly; they lazy-reload automatically on the next dub chunk.
+            self.qwen_tts = None
+            self.qwen_tts_device = ""
+            self.separator = None
+            self.separator_model_name = ""
+            self.dereverb_separator = None
+            for sp in self.tracker.speakers:
+                sp["clone_prompt"] = None
+            gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
 
     def _has_torch_available(self) -> bool:
         try:
@@ -1145,7 +1277,8 @@ class SpeechWorker:
                     "content": (
                         f"You are a professional film dubbing dialogue adapter. Translate the following spoken {lang_label} line "
                         "into completely natural, idiomatic, everyday spoken English that sounds like a real native "
-                        "English actor speaking in a movie (never stiff or word-for-word literal)."
+                        "English actor speaking in a movie (never stiff or word-for-word literal). "
+                        "Keep the exact meaning without inventing extra ideas or expanding a single word into a long sentence."
                         f"{timing_hint} Output ONLY the natural English line with no quotes, notes, or commentary."
                     ),
                 },
@@ -1184,6 +1317,7 @@ class SpeechWorker:
         polish_dialogue = bool(req.get("polish_dialogue", False))
         iso_sync = bool(req.get("iso_sync", False))
         preserve_length = bool(req.get("preserve_length", False))
+        return_speech_bus = bool(req.get("return_speech_bus", False))
         separator_mode = (req.get("separator_mode") or "fast").strip().lower()
         voice_clone_mode = (req.get("voice_clone_mode") or "acoustic_twin").strip().lower()
         cinema_dsp = bool(req.get("cinema_dsp", True))
@@ -1246,6 +1380,10 @@ class SpeechWorker:
                 task=whisper_task,
                 language=source_lang,
                 beam_size=2,
+                condition_on_previous_text=False,
+                no_speech_threshold=0.58,
+                log_prob_threshold=-0.85,
+                compression_ratio_threshold=2.2,
                 vad_filter=True,
                 vad_parameters={"min_silence_duration_ms": 350},
             )
@@ -1260,6 +1398,10 @@ class SpeechWorker:
                     task=whisper_task,
                     language=source_lang,
                     beam_size=2,
+                    condition_on_previous_text=False,
+                    no_speech_threshold=0.58,
+                    log_prob_threshold=-0.85,
+                    compression_ratio_threshold=2.2,
                     vad_filter=True,
                     vad_parameters={"min_silence_duration_ms": 350},
                 )
@@ -1285,6 +1427,11 @@ class SpeechWorker:
             raw_txt = (seg.text or "").strip()
             if not raw_txt:
                 continue
+            s_idx = max(0, int(seg.start * 16000))
+            e_idx = min(len(samples), int(seg.end * 16000))
+            seg_wave = samples[s_idx:e_idx] if e_idx > s_idx + 1600 else samples
+            if is_hallucinated_segment(seg, raw_txt, seg_wave, do_scrub):
+                continue
             seg_dur = max(0.45, float(seg.end) - float(seg.start))
             src_txt = raw_txt if use_llm_translate else ""
             txt = raw_txt
@@ -1303,9 +1450,6 @@ class SpeechWorker:
                         polished_by = polish_model
                 except Exception:
                     pass
-            s_idx = max(0, int(seg.start * 16000))
-            e_idx = min(len(samples), int(seg.end * 16000))
-            seg_wave = samples[s_idx:e_idx] if e_idx > s_idx + 1600 else samples
             sp_id, sp_voice, changed, f0 = self.tracker.assign(seg_wave, 16000, voice_mode)
             sp_obj = self.tracker.get_speaker(sp_id)
             if vocals_24k is not None and sp_obj is not None:
@@ -1381,21 +1525,29 @@ class SpeechWorker:
             out_segments.append(seg_entry)
 
         wav_b64 = ""
+        speech_wav_b64 = ""
         if do_scrub and instrumental_48k is not None:
-            if do_tts and overlay_segments:
-                orig_vox_rms = float(np.sqrt(np.mean(samples * samples)) + 1e-8)
-                mixed = overlay_voice_onto_instrumental(
-                    instrumental_48k,
-                    overlay_segments,
-                    orig_vocals_rms=orig_vox_rms,
-                    voice_gain=voice_gain,
-                    bg_gain=bg_gain,
-                    duck_gain=duck_gain,
-                    preserve_length=preserve_length,
-                    cinema_dsp=cinema_dsp,
-                )
+            orig_vox_rms = float(np.sqrt(np.mean(samples * samples)) + 1e-8)
+            segs_to_overlay = overlay_segments if (do_tts and overlay_segments) else []
+            mix_res = overlay_voice_onto_instrumental(
+                instrumental_48k,
+                segs_to_overlay,
+                orig_vocals_rms=orig_vox_rms,
+                voice_gain=voice_gain,
+                bg_gain=bg_gain,
+                duck_gain=duck_gain,
+                preserve_length=preserve_length,
+                cinema_dsp=cinema_dsp,
+                orig_vocals_16k=samples,
+                return_voice_bus=return_speech_bus,
+            )
+            if return_speech_bus:
+                mixed, speech_16k = mix_res
+                sbuf = io.BytesIO()
+                sf.write(sbuf, speech_16k, 16000, format="WAV", subtype="PCM_16")
+                speech_wav_b64 = base64.b64encode(sbuf.getvalue()).decode("ascii")
             else:
-                mixed = np.clip(instrumental_48k * bg_gain, -0.96, 0.96)
+                mixed = mix_res
             buf = io.BytesIO()
             sf.write(buf, mixed, 48000, format="WAV", subtype="PCM_16")
             wav_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
@@ -1404,6 +1556,11 @@ class SpeechWorker:
             buf = io.BytesIO()
             sf.write(buf, merged, tts_sr, format="WAV", subtype="PCM_16")
             wav_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            if return_speech_bus:
+                s16 = resample_mono(merged, tts_sr, 16000)
+                sbuf = io.BytesIO()
+                sf.write(sbuf, s16, 16000, format="WAV", subtype="PCM_16")
+                speech_wav_b64 = base64.b64encode(sbuf.getvalue()).decode("ascii")
 
         return {
             "ok": True,
@@ -1426,6 +1583,7 @@ class SpeechWorker:
             "audio_seconds": round(audio_sec, 2),
             "duration_ms": int((time.perf_counter() - t0) * 1000),
             "audio_wav_base64": wav_b64,
+            "speech_wav_base64": speech_wav_b64,
             "segments": out_segments,
         }
 
@@ -1494,6 +1652,17 @@ class SpeechWorker:
             }
         if action == "dub":
             return self.handle_dub(req)
+        if action == "lipsync_chunk":
+            ctrl = self.ensure_lipsync()
+            return ctrl.process_chunk(
+                video_path=str(req.get("video_path") or ""),
+                speech_wav_path=str(req.get("speech_wav_path") or ""),
+                out_video_path=str(req.get("out_video_path") or ""),
+                segments=list(req.get("segments") or []),
+                mode=str(req.get("mode") or "wav2lip_gan"),
+                active_speaker_only=bool(req.get("active_speaker_only", True)),
+                release_vram_cb=self.release_vram_for_lipsync,
+            )
         return {"ok": False, "error": f"unknown speech worker action {action!r}"}
 
 

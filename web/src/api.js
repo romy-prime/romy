@@ -566,6 +566,11 @@ export class RomyCoreClient {
     return this.request("POST", "/speech/install-pro", {});
   }
 
+  /** @param {string} [engine] @returns {Promise<{ ok: boolean, job: any }>} */
+  installLipSyncPack(engine = "wav2lip_gan") {
+    return this.request("POST", "/speech/install-lipsync", { engine });
+  }
+
   /** @param {object} payload @returns {Promise<{ ok: boolean, session: any }>} */
   startCinema(payload) {
     return this.request("POST", "/speech/cinema/start", payload);

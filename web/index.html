@@ -883,7 +883,10 @@
               <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
                 <span class="pill pill-info" id="cinema-caps-pill">checking tools…</span>
                 <span class="pill pill-muted hidden" id="cinema-pro-pill">Pro Audio</span>
+                <span class="pill pill-muted hidden" id="cinema-lipsync-pill">Lip-Sync</span>
                 <button type="button" class="btn btn-primary btn-sm hidden" id="cinema-install-pro-btn" title="Installs CUDA PyTorch, BS-RoFormer (12.98 SDR vocal scrubber) &amp; Qwen3-TTS-0.6B zero-shot cross-lingual actor voice cloner into Romy's managed speech venv">✨ Install Pro Cinema &amp; Actor Cloner</button>
+                <button type="button" class="btn btn-sm hidden" id="cinema-install-wav2lip-btn" title="Installs OpenCV YuNet Active Speaker Detector + Wav2Lip-GAN ONNX (~145 MB, 35-60 fps on RTX 4060)">👄 Install Wav2Lip-GAN</button>
+                <button type="button" class="btn btn-sm hidden" id="cinema-install-musetalk-btn" title="Installs MuseTalk 1.5 Cinema HD (256x256 latent mouth inpainting, ~3.4 GB, automatic RTX 4060 VRAM offloading)">🎬 + MuseTalk 1.5 HD</button>
               </div>
             </div>
             <div id="cinema-pro-install-bar" class="hidden" style="margin-bottom:10px;padding:8px 12px;border-radius:8px;background:rgba(56,189,248,0.1);border:1px solid rgba(56,189,248,0.3);">
@@ -942,6 +945,22 @@
               <label class="muted small" style="display:flex;align-items:center;gap:6px;padding-bottom:8px;" title="Multiband Speech-Pocket Dynamic Ducking (keeps bass &amp; high SFX punchy) + Acoustic Room-Match EQ &amp; early reflections">
                 <input type="checkbox" id="cinema-dsp-toggle" checked />
                 Cinema Mastering DSP (Speech-Pocket + Room Match)
+              </label>
+            </div>
+
+            <!-- Stage 2: Optional Neural Lip-Sync Controls -->
+            <div class="form-row" style="gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-top: 4px; margin-bottom: 6px;">
+              <div class="field" style="min-width: 260px;">
+                <label for="cinema-lipsync-mode">Stage 2 Neural Lip-Sync (Mouth Video Editing)</label>
+                <select id="cinema-lipsync-mode">
+                  <option value="off" selected>Off — Isochronous Audio Sync Only (Fastest, Lossless Video)</option>
+                  <option value="wav2lip_gan">⚡ Wav2Lip-GAN ONNX (~40 fps, 1.2 GiB VRAM)</option>
+                  <option value="musetalk">🎬 MuseTalk 1.5 Cinema HD (256×256, Auto VRAM Offload)</option>
+                </select>
+              </div>
+              <label class="muted small" style="display:flex;align-items:center;gap:6px;padding-bottom:8px;" title="Uses OpenCV YuNet 5-point landmarks + lip-motion scoring to edit ONLY the currently speaking actor, leaving listeners &amp; off-screen voiceovers untouched">
+                <input type="checkbox" id="cinema-asd-toggle" checked />
+                Active Speaker Detection (Skip Listeners &amp; Voiceovers)
               </label>
             </div>
 
@@ -1040,6 +1059,7 @@
                     <span class="cinema-step" data-step="2">2. Scrub Voices</span>
                     <span class="cinema-step" data-step="3">3. Natural English</span>
                     <span class="cinema-step" data-step="4">4. Background Mix</span>
+                    <span class="cinema-step hidden" id="cinema-step-lipsync" data-step="5">5. Lip-Sync</span>
                   </div>
                 </div>
 

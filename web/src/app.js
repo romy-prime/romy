@@ -4961,6 +4961,8 @@ function currentCinemaSharedOptions() {
     cinema_dsp: /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-dsp-toggle"))?.checked !== false,
     polish_dialogue: /** @type {HTMLInputElement | null} */ (document.getElementById("dub-polish-dialogue"))?.checked !== false,
     iso_sync: /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-iso-sync"))?.checked !== false,
+    lip_sync_mode: /** @type {HTMLSelectElement | null} */ (document.getElementById("cinema-lipsync-mode"))?.value || "off",
+    active_speaker_only: /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-asd-toggle"))?.checked !== false,
     voice_gain: Number(/** @type {HTMLInputElement | null} */ (document.getElementById("dub-voice-gain"))?.value || 0.78),
     bg_gain: Number(/** @type {HTMLInputElement | null} */ (document.getElementById("dub-bg-gain"))?.value || 1.25),
     duck_gain: Number(/** @type {HTMLInputElement | null} */ (document.getElementById("dub-duck-gain"))?.value || 0.82),
@@ -4997,10 +4999,11 @@ async function pollCinemaProInstall() {
   try {
     const st = await api.speechStatus();
     const job = st?.install_job;
-    if (job && job.type === "speech.install_pro" && (job.status === "queued" || job.status === "running")) {
+    const isCinemaInstall = job && (job.type === "speech.install_pro" || job.type === "speech.install_lipsync");
+    if (isCinemaInstall && (job.status === "queued" || job.status === "running")) {
       bar?.classList.remove("hidden");
       const p = Math.round(Number(job.progress || 0));
-      if (msgEl) msgEl.textContent = job.message || "Installing Pro Cinema Pack…";
+      if (msgEl) msgEl.textContent = job.message || "Installing Cinema AI Pack…";
       if (pctEl) pctEl.textContent = `${p}%`;
       if (fillEl) fillEl.style.width = `${Math.max(4, p)}%`;
       return;
@@ -5009,10 +5012,10 @@ async function pollCinemaProInstall() {
       window.clearInterval(cinemaProInstallPoll);
       cinemaProInstallPoll = null;
     }
-    if (job && job.type === "speech.install_pro") {
+    if (isCinemaInstall) {
       if (job.status === "succeeded") {
         bar?.classList.add("hidden");
-        showToast("Pro Cinema Pack (BS-RoFormer + Qwen3-TTS Actor Voice Cloner) is ready!", "ok");
+        showToast(job.message || "Cinema AI Pack installed and ready!", "ok");
       } else if (job.status === "failed") {
         bar?.classList.remove("hidden");
         if (msgEl) msgEl.textContent = `Install failed: ${job.error || job.message || "unknown error"}`;
@@ -5029,6 +5032,9 @@ async function loadCinemaCapabilities() {
   const pillEl = document.getElementById("cinema-caps-pill");
   const proPill = document.getElementById("cinema-pro-pill");
   const proBtn = document.getElementById("cinema-install-pro-btn");
+  const lsPill = document.getElementById("cinema-lipsync-pill");
+  const w2lBtn = document.getElementById("cinema-install-wav2lip-btn");
+  const mtBtn = document.getElementById("cinema-install-musetalk-btn");
   const cloneSelect = /** @type {HTMLSelectElement | null} */ (document.getElementById("cinema-voice-clone-mode"));
   if (!pillEl) return;
   try {
@@ -5059,6 +5065,26 @@ async function loadCinemaCapabilities() {
     if (proBtn) {
       proBtn.classList.toggle("hidden", proReady);
     }
+    const hasW2L = Boolean(caps.has_wav2lip);
+    const hasMT = Boolean(caps.has_musetalk);
+    if (lsPill) {
+      lsPill.classList.remove("hidden");
+      if (hasMT && hasW2L) {
+        lsPill.textContent = "👄 Lip-Sync Ready (Wav2Lip + MuseTalk 1.5)";
+        lsPill.className = "pill pill-ok";
+      } else if (hasW2L) {
+        lsPill.textContent = "👄 Wav2Lip-GAN Ready";
+        lsPill.className = "pill pill-ok";
+      } else if (hasMT) {
+        lsPill.textContent = "👄 MuseTalk 1.5 Ready";
+        lsPill.className = "pill pill-ok";
+      } else {
+        lsPill.textContent = "Stage 2 Lip-Sync Optional";
+        lsPill.className = "pill pill-muted";
+      }
+    }
+    w2lBtn?.classList.toggle("hidden", hasW2L);
+    mtBtn?.classList.toggle("hidden", hasMT);
     if (proReady && cloneSelect && !cloneSelect.dataset.userPicked) {
       cloneSelect.value = "neural_clone";
     }
@@ -5208,10 +5234,10 @@ function renderCinemaSegmentStrip() {
         {
           type: "button",
           className: isPlaying ? "btn btn-primary btn-sm" : "btn btn-sm",
-          title: `Segment ${sg.index + 1} (${formatCinemaClock(sg.start_sec)} – ${formatCinemaClock(sg.end_sec)}) · dubbed in ${sg.dub_ms || 0}ms`,
+          title: `Segment ${sg.index + 1} (${formatCinemaClock(sg.start_sec)} – ${formatCinemaClock(sg.end_sec)}) · dubbed in ${sg.dub_ms || 0}ms${sg.lip_sync_frames ? ` · 👄 ${sg.lip_sync_engine || "lip-sync"} (${sg.lip_sync_frames}f in ${sg.lip_sync_ms || 0}ms)` : ""}`,
           onClick: () => playCinemaSegment(sg.index),
         },
-        `${isPlaying ? "▶ " : ""}${formatCinemaClock(sg.start_sec)}`
+        `${isPlaying ? "▶ " : ""}${sg.lip_sync_frames ? "👄 " : ""}${formatCinemaClock(sg.start_sec)}`
       );
     })
   );
@@ -5295,10 +5321,13 @@ function renderCinemaSessionSnapshot(sess) {
   if (veilPct) veilPct.textContent = `${Math.round(pctNum)}%`;
   if (veilFill) veilFill.style.width = `${Math.max(pctNum, sess.state === "buffering" ? 6 : 0)}%`;
 
-  // Light up the 4 animated Cinema processing stages live as chunks arrive.
+  // Light up the animated Cinema processing stages live as chunks arrive.
   const stepsHost = document.getElementById("cinema-stage-steps");
+  const lsStepEl = document.getElementById("cinema-step-lipsync");
+  const hasNeuralLS = sess.lip_sync_mode === "wav2lip_gan" || sess.lip_sync_mode === "musetalk";
+  lsStepEl?.classList.toggle("hidden", !hasNeuralLS);
   if (stepsHost) {
-    const activeStep = sess.ready_to_play ? 5 : segs.length > 0 ? 4 : Number(sess.ingested_chunks || 0) > 0 ? 2 : 1;
+    const activeStep = sess.ready_to_play ? 6 : segs.length > 0 ? (hasNeuralLS ? 5 : 4) : Number(sess.ingested_chunks || 0) > 0 ? 2 : 1;
     stepsHost.querySelectorAll(".cinema-step").forEach((node) => {
       const n = Number(node.getAttribute("data-step") || 0);
       node.classList.toggle("done", n < activeStep);
@@ -5328,7 +5357,12 @@ function renderCinemaSessionSnapshot(sess) {
       : sess.voice_engine === "kokoro-acoustic-twin"
         ? " · 🎙 ACOUSTIC TWIN"
         : "";
-    if (readyMeta) readyMeta.textContent = `${langTag}${engineTag} · ${Number(sess.buffered_sec || 0).toFixed(1)}s PRE-BUFFERED · READY`;
+    const lsTag = sess.lip_sync_engine
+      ? ` · 👄 ${sess.lip_sync_engine.toUpperCase()}`
+      : hasNeuralLS
+        ? " · 👄 NEURAL LIP-SYNC"
+        : "";
+    if (readyMeta) readyMeta.textContent = `${langTag}${engineTag}${lsTag} · ${Number(sess.buffered_sec || 0).toFixed(1)}s PRE-BUFFERED · READY`;
     if (readyTitle) readyTitle.textContent = sess.title || "Dubbed Video Ready";
     if (readySub) {
       const sepTag = sess.separator_used ? ` · ${sess.separator_used.includes("roformer") ? "BS-RoFormer HQ" : "MDX-Net"}` : "";
@@ -5655,6 +5689,8 @@ function bindBufferedCinemaEvents() {
       fd.append("cinema_dsp", opts.cinema_dsp ? "true" : "false");
       fd.append("polish_dialogue", opts.polish_dialogue ? "true" : "false");
       fd.append("iso_sync", opts.iso_sync ? "true" : "false");
+      fd.append("lip_sync_mode", opts.lip_sync_mode || "off");
+      fd.append("active_speaker_only", opts.active_speaker_only ? "true" : "false");
       fd.append("voice_gain", String(opts.voice_gain));
       fd.append("bg_gain", String(opts.bg_gain));
       fd.append("duck_gain", String(opts.duck_gain));
@@ -5709,6 +5745,29 @@ function bindBufferedCinemaEvents() {
     } finally {
       if (btn) btn.disabled = false;
     }
+  });
+
+  const triggerLipSyncInstall = async (engine, btnId, label) => {
+    const btn = /** @type {HTMLButtonElement | null} */ (document.getElementById(btnId));
+    if (btn) btn.disabled = true;
+    try {
+      await api.installLipSyncPack(engine);
+      showToast(`Started installing ${label}…`, "info");
+      await pollCinemaProInstall();
+      if (cinemaProInstallPoll === null) {
+        cinemaProInstallPoll = window.setInterval(() => void pollCinemaProInstall(), 2500);
+      }
+    } catch (err) {
+      showToast(`Lip-Sync install failed: ${err?.message || err}`, "err");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+  document.getElementById("cinema-install-wav2lip-btn")?.addEventListener("click", () => {
+    void triggerLipSyncInstall("wav2lip_gan", "cinema-install-wav2lip-btn", "Stage 2 Neural Lip-Sync (YuNet ASD + Wav2Lip-GAN)");
+  });
+  document.getElementById("cinema-install-musetalk-btn")?.addEventListener("click", () => {
+    void triggerLipSyncInstall("musetalk", "cinema-install-musetalk-btn", "Stage 2 MuseTalk 1.5 Cinema HD Lip-Sync");
   });
 
   document.getElementById("cinema-play-btn")?.addEventListener("click", triggerCinemaPlay);

@@ -24,9 +24,14 @@ import (
 //go:embed worker.py
 var embeddedWorkerPy []byte
 
+//go:embed lipsync.py
+var embeddedLipSyncPy []byte
+
 const (
 	KokoroModelURL  = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx"
 	KokoroVoicesURL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
+	YuNetModelURL   = "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx"
+	Wav2LipGANURL   = "https://huggingface.co/crj/dl-ws/resolve/main/wav2lip_gan.onnx"
 	workerIdleTTL   = 10 * time.Minute
 )
 
@@ -48,6 +53,9 @@ type Status struct {
 	HasTorchCUDA     bool     `json:"has_torch_cuda"`
 	HasRoFormer      bool     `json:"has_roformer"`
 	HasVoiceCloner   bool     `json:"has_voice_cloner"`
+	HasOpenCV        bool     `json:"has_opencv"`
+	HasWav2Lip       bool     `json:"has_wav2lip"`
+	HasMuseTalk      bool     `json:"has_musetalk"`
 	PythonBinary     string   `json:"python_binary,omitempty"`
 	VenvDir          string   `json:"venv_dir,omitempty"`
 	ModelsDir        string   `json:"models_dir,omitempty"`
@@ -75,9 +83,34 @@ type DubRequest struct {
 	DuckGain       float64 `json:"duck_gain,omitempty"`       // default 0.82 (gentle background ducking under dialogue)
 	PolishDialogue bool    `json:"polish_dialogue,omitempty"` // translate via fast local CUDA LLM into natural spoken movie English
 	IsoSync        bool    `json:"iso_sync,omitempty"`        // isochronous mouth-duration matching (LLM target words + atempo/rubberband fit)
-	PreserveLength bool    `json:"preserve_length,omitempty"` // lock output WAV sample length to input chunk (zero A/V drift in Cinema mode)
-	OllamaURL      string  `json:"ollama_url,omitempty"`
-	PolishModel    string  `json:"polish_model,omitempty"`
+	PreserveLength  bool    `json:"preserve_length,omitempty"`   // lock output WAV sample length to input chunk (zero A/V drift in Cinema mode)
+	ReturnSpeechBus bool    `json:"return_speech_bus,omitempty"` // also return isolated 16k mono English speech track for Stage 2 Neural Lip-Sync
+	OllamaURL       string  `json:"ollama_url,omitempty"`
+	PolishModel     string  `json:"polish_model,omitempty"`
+}
+
+// LipSyncChunkRequest drives Stage 2 Neural Lip-Sync on one video chunk using clean dubbed dialogue audio.
+type LipSyncChunkRequest struct {
+	VideoPath         string       `json:"video_path"`
+	SpeechWAVPath     string       `json:"speech_wav_path"`
+	OutVideoPath      string       `json:"out_video_path"`
+	Mode              string       `json:"mode"`                // "wav2lip_gan" or "musetalk"
+	ActiveSpeakerOnly bool         `json:"active_speaker_only"` // only edit the currently speaking face
+	Segments          []DubSegment `json:"segments"`
+}
+
+// LipSyncChunkResponse reports Stage 2 Neural Lip-Sync processing outcome for one video chunk.
+type LipSyncChunkResponse struct {
+	OK               bool   `json:"ok"`
+	Applied          bool   `json:"applied"`
+	EngineUsed       string `json:"engine_used,omitempty"`
+	ActiveFaces      int    `json:"active_faces,omitempty"`
+	EditedFrames     int    `json:"edited_frames,omitempty"`
+	TotalFrames      int    `json:"total_frames,omitempty"`
+	SkippedVoiceover int    `json:"skipped_voiceover,omitempty"`
+	DurationMS       int64  `json:"duration_ms,omitempty"`
+	Warning          string `json:"warning,omitempty"`
+	Error            string `json:"error,omitempty"`
 }
 
 // VoiceBlendPart is one weighted Kokoro seed voice inside a custom blended voice.
@@ -142,6 +175,7 @@ type DubResponse struct {
 	AudioSeconds        float64      `json:"audio_seconds,omitempty"`
 	DurationMS          int64        `json:"duration_ms,omitempty"`
 	AudioWAVBase64      string       `json:"audio_wav_base64,omitempty"`
+	SpeechWAVBase64     string       `json:"speech_wav_base64,omitempty"`
 	Segments            []DubSegment `json:"segments,omitempty"`
 	Error               string       `json:"error,omitempty"`
 }
@@ -192,6 +226,10 @@ func (m *Manager) workerScriptPath() string {
 	return filepath.Join(m.runtimesRoot, "speech", "worker.py")
 }
 
+func (m *Manager) lipSyncScriptPath() string {
+	return filepath.Join(m.runtimesRoot, "speech", "lipsync.py")
+}
+
 func (m *Manager) installMarkerPath() string {
 	return filepath.Join(m.venvDir(), ".romy-speech-installed")
 }
@@ -228,6 +266,9 @@ func (m *Manager) Status() Status {
 	hasTorchCUDA := false
 	hasVoiceCloner := false
 	hasRoFormer := false
+	hasOpenCV := false
+	hasWav2Lip := false
+	hasMuseTalk := false
 	if installed {
 		if matches, _ := filepath.Glob(filepath.Join(m.venvDir(), "lib", "python*", "site-packages", "audio_separator")); len(matches) > 0 {
 			hasScrubber = true
@@ -238,8 +279,19 @@ func (m *Manager) Status() Status {
 		if matches, _ := filepath.Glob(filepath.Join(m.venvDir(), "lib", "python*", "site-packages", "qwen_tts")); len(matches) > 0 {
 			hasVoiceCloner = true
 		}
+		if matches, _ := filepath.Glob(filepath.Join(m.venvDir(), "lib", "python*", "site-packages", "cv2")); len(matches) > 0 {
+			hasOpenCV = true
+		}
 		if st, err := os.Stat(filepath.Join(m.modelsDir, "uvr", "model_bs_roformer_ep_317_sdr_12.9755.ckpt")); err == nil && st.Size() > 50_000_000 {
 			hasRoFormer = true
+		}
+		if hasOpenCV {
+			if st, err := os.Stat(filepath.Join(m.modelsDir, "lipsync", "wav2lip_gan.onnx")); err == nil && st.Size() > 20_000_000 {
+				hasWav2Lip = true
+			}
+			if st, err := os.Stat(filepath.Join(m.modelsDir, "lipsync", "musetalkV15", "unet.pth")); err == nil && st.Size() > 100_000_000 {
+				hasMuseTalk = true
+			}
 		}
 	}
 
@@ -261,6 +313,9 @@ func (m *Manager) Status() Status {
 		HasTorchCUDA:     hasTorchCUDA,
 		HasRoFormer:      hasRoFormer,
 		HasVoiceCloner:   hasVoiceCloner,
+		HasOpenCV:        hasOpenCV,
+		HasWav2Lip:       hasWav2Lip,
+		HasMuseTalk:      hasMuseTalk,
 		PythonBinary:     pyHost,
 		VenvDir:          m.venvDir(),
 		ModelsDir:        m.modelsDir,
@@ -306,6 +361,9 @@ func (m *Manager) Install(ctx context.Context, onProgress func(pct float64, msg 
 	}
 	if err := os.WriteFile(m.workerScriptPath(), embeddedWorkerPy, 0o750); err != nil {
 		return fmt.Errorf("write speech worker script: %w", err)
+	}
+	if err := os.WriteFile(m.lipSyncScriptPath(), embeddedLipSyncPy, 0o750); err != nil {
+		return fmt.Errorf("write lipsync helper script: %w", err)
 	}
 
 	if _, err := os.Stat(m.venvPython()); err != nil {
@@ -455,6 +513,140 @@ print("QWEN_TTS_OK")`, hfCache)
 	return nil
 }
 
+// InstallLipSync sets up Stage 2 Neural Lip-Sync inside Romy's managed speech venv:
+//   - "wav2lip_gan": opencv-python-headless + YuNet 5-point face detector + Wav2Lip-GAN ONNX (~145 MB)
+//   - "musetalk": also installs diffusers/accelerate/transformers + MuseTalk 1.5 weights + sd-vae-ft-mse + whisper-tiny
+func (m *Manager) InstallLipSync(ctx context.Context, engine string, onProgress func(pct float64, msg string)) error {
+	report := func(pct float64, msg string) {
+		if onProgress != nil {
+			onProgress(pct, msg)
+		}
+	}
+	engine = strings.ToLower(strings.TrimSpace(engine))
+	wantMuseTalk := engine == "musetalk" || engine == "musetalk_15" || engine == "all"
+
+	if _, err := os.Stat(m.venvPython()); err != nil {
+		if err := m.Install(ctx, func(pct float64, msg string) {
+			report(pct*0.20, msg)
+		}); err != nil {
+			return err
+		}
+	}
+	pipBin := filepath.Join(m.venvDir(), "bin", "pip")
+	lsDir := filepath.Join(m.modelsDir, "lipsync")
+	if err := os.MkdirAll(lsDir, 0o750); err != nil {
+		return fmt.Errorf("create lipsync models dir: %w", err)
+	}
+
+	pkgs := []string{"opencv-python-headless"}
+	if hasNVIDIAGPU() {
+		pkgs = append(pkgs, "onnxruntime-gpu")
+	}
+	if wantMuseTalk {
+		pkgs = append(pkgs, "torch", "diffusers", "transformers", "accelerate", "huggingface-hub")
+		if hasNVIDIAGPU() {
+			pkgs = append(pkgs, "nvidia-nccl-cu12")
+		}
+	}
+	report(24, "Installing OpenCV & Neural Lip-Sync runtime dependencies…")
+	pipArgs := append([]string{"install", "--upgrade", "--prefer-binary"}, pkgs...)
+	pipCmd := exec.CommandContext(ctx, pipBin, pipArgs...)
+	if out, err := pipCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("install lipsync Python packages: %w (%s)", err, tailLines(string(out), 8))
+	}
+
+	yunetDest := filepath.Join(lsDir, "face_detection_yunet_2023mar.onnx")
+	if st, err := os.Stat(yunetDest); err != nil || st.Size() < 50_000 {
+		report(42, "Downloading OpenCV YuNet 5-point Active Speaker face detector (~230 KB)…")
+		if err := downloadFileAtomic(ctx, YuNetModelURL, yunetDest); err != nil {
+			return fmt.Errorf("download YuNet face detector: %w", err)
+		}
+	}
+
+	wav2lipDest := filepath.Join(lsDir, "wav2lip_gan.onnx")
+	if st, err := os.Stat(wav2lipDest); err != nil || st.Size() < 20_000_000 {
+		report(55, "Downloading Wav2Lip-GAN ONNX (~145 MB, 35–60 fps on RTX 4060)…")
+		if err := downloadFileAtomic(ctx, Wav2LipGANURL, wav2lipDest); err != nil {
+			return fmt.Errorf("download Wav2Lip-GAN ONNX: %w", err)
+		}
+	}
+
+	if wantMuseTalk {
+		report(72, "Downloading MuseTalk 1.5 Cinema HD weights (~3.4 GB) + SD-VAE-FT-MSE + Whisper-Tiny…")
+		hfCache := filepath.Join(m.modelsDir, "hf-cache")
+		_ = os.MkdirAll(hfCache, 0o750)
+		mtScript := fmt.Sprintf(`import os
+os.environ["HF_HOME"] = %q
+from huggingface_hub import hf_hub_download, snapshot_download
+ls_dir = %q
+hf_hub_download("TMElyralab/MuseTalk", filename="musetalkV15/musetalk.json", local_dir=ls_dir)
+hf_hub_download("TMElyralab/MuseTalk", filename="musetalkV15/unet.pth", local_dir=ls_dir)
+snapshot_download("stabilityai/sd-vae-ft-mse", local_dir=os.path.join(ls_dir, "sd-vae-ft-mse"), allow_patterns=["*.json", "*.safetensors", "*.bin"])
+snapshot_download("openai/whisper-tiny", local_dir=os.path.join(ls_dir, "whisper-tiny"), allow_patterns=["*.json", "*.safetensors", "*.bin"])
+print("MUSETALK_OK")`, hfCache, lsDir)
+		mtCmd := exec.CommandContext(ctx, m.venvPython(), "-c", mtScript)
+		if ldPath := m.buildCUDALibraryPath(); ldPath != "" {
+			mtCmd.Env = setEnvVar(append([]string(nil), os.Environ()...), "LD_LIBRARY_PATH", ldPath)
+		}
+		if out, err := mtCmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("download MuseTalk 1.5 weights: %w (%s)", err, tailLines(string(out), 8))
+		}
+	}
+
+	report(94, "Verifying Neural Lip-Sync imports & weights…")
+	checkExpr := "import cv2, onnxruntime; print('LIPSYNC_OK', cv2.__version__)"
+	if wantMuseTalk {
+		checkExpr = "import cv2, torch, diffusers, transformers; print('MUSETALK_IMPORTS_OK', cv2.__version__, 'cuda=', torch.cuda.is_available())"
+	}
+	checkCmd := exec.CommandContext(ctx, m.venvPython(), "-c", checkExpr)
+	if ldPath := m.buildCUDALibraryPath(); ldPath != "" {
+		checkCmd.Env = setEnvVar(append([]string(nil), os.Environ()...), "LD_LIBRARY_PATH", ldPath)
+	}
+	if out, err := checkCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("verify lipsync imports: %w (%s)", err, tailLines(string(out), 6))
+	}
+
+	m.mu.Lock()
+	m.stopLocked()
+	m.mu.Unlock()
+
+	if wantMuseTalk {
+		report(100, "Stage 2 Neural Lip-Sync Pack (Wav2Lip-GAN + MuseTalk 1.5 Cinema HD) ready!")
+	} else {
+		report(100, "Stage 2 Neural Lip-Sync Pack (Active Speaker Detection + Wav2Lip-GAN) ready!")
+	}
+	return nil
+}
+
+// LipSyncChunk runs Stage 2 Neural Lip-Sync (Active Speaker Detection + Wav2Lip-GAN / MuseTalk 1.5)
+// on a single video chunk driven by clean dubbed English dialogue audio.
+func (m *Manager) LipSyncChunk(ctx context.Context, req LipSyncChunkRequest) (LipSyncChunkResponse, error) {
+	if strings.TrimSpace(req.VideoPath) == "" || strings.TrimSpace(req.SpeechWAVPath) == "" || strings.TrimSpace(req.OutVideoPath) == "" {
+		return LipSyncChunkResponse{}, errors.New("video_path, speech_wav_path, and out_video_path are required")
+	}
+	payload := map[string]any{
+		"action":              "lipsync_chunk",
+		"video_path":          req.VideoPath,
+		"speech_wav_path":     req.SpeechWAVPath,
+		"out_video_path":      req.OutVideoPath,
+		"mode":                nonEmptyStr(req.Mode, "wav2lip_gan"),
+		"active_speaker_only": req.ActiveSpeakerOnly,
+		"segments":            req.Segments,
+	}
+	raw, err := m.callWorker(ctx, payload)
+	if err != nil {
+		return LipSyncChunkResponse{}, err
+	}
+	var resp LipSyncChunkResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return LipSyncChunkResponse{}, fmt.Errorf("decode lipsync response: %w", err)
+	}
+	if !resp.OK {
+		return resp, errors.New(nonEmptyStr(resp.Error, "neural lip-sync chunk failed"))
+	}
+	return resp, nil
+}
+
 // Dub translates an audio chunk or file into English with speaker-change detection
 // and dynamic multi-voice Kokoro-82M English synthesis.
 func (m *Manager) Dub(ctx context.Context, req DubRequest) (DubResponse, error) {
@@ -486,10 +678,11 @@ func (m *Manager) Dub(ctx context.Context, req DubRequest) (DubResponse, error) 
 		"voice_gain":       req.VoiceGain,
 		"bg_gain":          req.BGGain,
 		"duck_gain":        req.DuckGain,
-		"polish_dialogue":  req.PolishDialogue,
-		"iso_sync":         req.IsoSync,
-		"preserve_length":  req.PreserveLength,
-		"ollama_url":       strings.TrimSpace(req.OllamaURL),
+		"polish_dialogue":   req.PolishDialogue,
+		"iso_sync":          req.IsoSync,
+		"preserve_length":   req.PreserveLength,
+		"return_speech_bus": req.ReturnSpeechBus,
+		"ollama_url":        strings.TrimSpace(req.OllamaURL),
 		"polish_model":     strings.TrimSpace(req.PolishModel),
 	}
 	raw, err := m.callWorker(ctx, payload)
@@ -766,9 +959,12 @@ func (m *Manager) ensureWorkerLocked(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Dir(m.workerScriptPath()), 0o750); err != nil {
 		return err
 	}
-	// Always refresh embedded worker.py so updates take effect immediately on restart.
+	// Always refresh embedded worker.py + lipsync.py so updates take effect immediately on restart.
 	if err := os.WriteFile(m.workerScriptPath(), embeddedWorkerPy, 0o750); err != nil {
 		return fmt.Errorf("write speech worker script: %w", err)
+	}
+	if err := os.WriteFile(m.lipSyncScriptPath(), embeddedLipSyncPy, 0o750); err != nil {
+		return fmt.Errorf("write lipsync helper script: %w", err)
 	}
 
 	cmd := exec.Command(m.venvPython(), "-u", m.workerScriptPath(), m.modelsDir)

@@ -50,6 +50,24 @@ func (s *Server) installCinemaProPack(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) installLipSyncPack(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Engine string `json:"engine"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body)
+	}
+	job, err := s.app.InstallLipSyncPack(body.Engine)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":  true,
+		"job": job,
+	})
+}
+
 func (s *Server) dubSpeechAudio(w http.ResponseWriter, r *http.Request) {
 	const maxAudioBytes = 64 << 20 // 64 MiB clip/chunk
 	r.Body = http.MaxBytesReader(w, r.Body, maxAudioBytes)
@@ -99,6 +117,18 @@ func (s *Server) dubSpeechAudio(w http.ResponseWriter, r *http.Request) {
 		if strings.EqualFold(strings.TrimSpace(r.FormValue("scrub_vocals")), "true") || strings.TrimSpace(r.FormValue("scrub_vocals")) == "1" {
 			req.ScrubVocals = true
 		}
+		req.SeparatorMode = strings.TrimSpace(r.FormValue("separator_mode"))
+		req.VoiceCloneMode = strings.TrimSpace(r.FormValue("voice_clone_mode"))
+		if rawDSP := strings.TrimSpace(r.FormValue("cinema_dsp")); rawDSP != "" {
+			dspVal := !strings.EqualFold(rawDSP, "false") && rawDSP != "0"
+			req.CinemaDSP = &dspVal
+		}
+		if strings.EqualFold(strings.TrimSpace(r.FormValue("iso_sync")), "true") || strings.TrimSpace(r.FormValue("iso_sync")) == "1" {
+			req.IsoSync = true
+		}
+		if strings.EqualFold(strings.TrimSpace(r.FormValue("preserve_length")), "true") || strings.TrimSpace(r.FormValue("preserve_length")) == "1" {
+			req.PreserveLength = true
+		}
 		// Natural English dialogue polish defaults ON unless explicitly disabled.
 		req.PolishDialogue = !strings.EqualFold(strings.TrimSpace(r.FormValue("polish_dialogue")), "false")
 		if v := strings.TrimSpace(r.FormValue("voice_gain")); v != "" {
@@ -127,6 +157,11 @@ func (s *Server) dubSpeechAudio(w http.ResponseWriter, r *http.Request) {
 			Speed          float64 `json:"speed"`
 			Synthesize     *bool   `json:"synthesize"`
 			ScrubVocals    bool    `json:"scrub_vocals"`
+			SeparatorMode  string  `json:"separator_mode"`
+			VoiceCloneMode string  `json:"voice_clone_mode"`
+			CinemaDSP      *bool   `json:"cinema_dsp"`
+			IsoSync        bool    `json:"iso_sync"`
+			PreserveLength bool    `json:"preserve_length"`
 			PolishDialogue *bool   `json:"polish_dialogue"`
 			VoiceGain      float64 `json:"voice_gain"`
 			BGGain         float64 `json:"bg_gain"`
@@ -149,6 +184,11 @@ func (s *Server) dubSpeechAudio(w http.ResponseWriter, r *http.Request) {
 		req.Voice = body.Voice
 		req.Speed = body.Speed
 		req.ScrubVocals = body.ScrubVocals
+		req.SeparatorMode = body.SeparatorMode
+		req.VoiceCloneMode = body.VoiceCloneMode
+		req.CinemaDSP = body.CinemaDSP
+		req.IsoSync = body.IsoSync
+		req.PreserveLength = body.PreserveLength
 		req.PolishDialogue = true
 		if body.PolishDialogue != nil {
 			req.PolishDialogue = *body.PolishDialogue
@@ -424,6 +464,9 @@ func (s *Server) startCinemaUpload(w http.ResponseWriter, r *http.Request) {
 	cfg.CinemaDSP = &cinemaDSP
 	cfg.SeparatorMode = strings.TrimSpace(r.FormValue("separator_mode"))
 	cfg.VoiceCloneMode = strings.TrimSpace(r.FormValue("voice_clone_mode"))
+	cfg.LipSyncMode = strings.TrimSpace(r.FormValue("lip_sync_mode"))
+	asd := !strings.EqualFold(strings.TrimSpace(r.FormValue("active_speaker_only")), "false")
+	cfg.ActiveSpeakerOnly = &asd
 
 	snap, sErr := s.app.StartCinemaUpload(r.Context(), f, fh.Filename, cfg)
 	if sErr != nil {

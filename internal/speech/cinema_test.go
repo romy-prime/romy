@@ -33,6 +33,18 @@ func TestNormalizeCinemaConfig(t *testing.T) {
 	if cfg.IsoSync == nil || !*cfg.IsoSync {
 		t.Fatalf("expected iso_sync default true")
 	}
+	if cfg.LipSyncMode != "off" {
+		t.Fatalf("expected lip_sync_mode default off, got %q", cfg.LipSyncMode)
+	}
+	if cfg.ActiveSpeakerOnly == nil || !*cfg.ActiveSpeakerOnly {
+		t.Fatalf("expected active_speaker_only default true")
+	}
+	if normalizeCinemaConfig(CinemaConfig{LipSyncMode: "Wav2Lip-GAN"}).LipSyncMode != "wav2lip_gan" {
+		t.Fatalf("expected wav2lip_gan normalization")
+	}
+	if normalizeCinemaConfig(CinemaConfig{LipSyncMode: "MuseTalk-1.5"}).LipSyncMode != "musetalk" {
+		t.Fatalf("expected musetalk normalization")
+	}
 }
 
 func TestCinemaHelpers(t *testing.T) {
