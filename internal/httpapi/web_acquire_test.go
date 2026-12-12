@@ -183,6 +183,12 @@ func TestCredentialsAndWebAcquireHTTPAPI(t *testing.T) {
 		t.Fatalf("expected web crawl job to succeed, finalStatus=%q", finalStatus)
 	}
 
+	// Verify GET /api/v1/knowledge/web/jobs lists the crawl job!
+	listJobsRes := doJSON(http.MethodGet, "/api/v1/knowledge/web/jobs", nil)
+	if listJobsRes.Code != http.StatusOK || !strings.Contains(listJobsRes.Body.String(), started.Job.ID) {
+		t.Fatalf("GET /api/v1/knowledge/web/jobs did not include crawl job %s: %d %s", started.Job.ID, listJobsRes.Code, listJobsRes.Body.String())
+	}
+
 	// 7. Confirm absorbed pages are searchable in romy-know under collection gentoo-handbook!
 	searchRes := doJSON(http.MethodGet, "/api/v1/knowledge/search?collection=gentoo-handbook&q=emerge+Portage+USE+flags", nil)
 	if searchRes.Code != http.StatusOK || !strings.Contains(searchRes.Body.String(), "Working with Portage") {

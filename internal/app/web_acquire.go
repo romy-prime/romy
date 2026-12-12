@@ -524,11 +524,14 @@ func (s *Service) ListWebCrawlJobs(limit int) []WebCrawlJobView {
 	if limit <= 0 {
 		limit = 20
 	}
-	all := s.Jobs.List("knowledge.crawl", limit)
+	all := s.Jobs.List("", 0)
 	s.webCrawlMu.RLock()
 	defer s.webCrawlMu.RUnlock()
-	out := make([]WebCrawlJobView, 0, len(all))
+	out := make([]WebCrawlJobView, 0, limit)
 	for _, j := range all {
+		if j.Type != "knowledge.crawl" {
+			continue
+		}
 		view := WebCrawlJobView{Job: j}
 		if p, ok := s.webCrawlLogs[j.ID]; ok {
 			cp := p
@@ -536,6 +539,9 @@ func (s *Service) ListWebCrawlJobs(limit int) []WebCrawlJobView {
 			view.Progress = &cp
 		}
 		out = append(out, view)
+		if len(out) >= limit {
+			break
+		}
 	}
 	return out
 }
