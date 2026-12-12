@@ -52,6 +52,7 @@ type Service struct {
 	memoryMu     sync.RWMutex
 	webCrawlMu   sync.RWMutex
 	webCrawlLogs map[string]webacquire.CrawlProgress
+	visionMu     sync.Mutex
 
 	pullsMu     sync.Mutex
 	pullCancels map[string]context.CancelFunc

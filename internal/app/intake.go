@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -117,7 +118,7 @@ func (s *Service) findVisionModel(ctx context.Context) (backendID, endpoint, mod
 				if !found || !bInfo.enabled || bInfo.endpoint == "" {
 					continue
 				}
-				score := visionModelScore(inst.ModelID, bInfo.target)
+				score := visionModelScore(inst.ModelID, inst.BackendID, bInfo.target)
 				if score > bestScore {
 					bestScore = score
 					backendID = inst.BackendID
@@ -131,7 +132,7 @@ func (s *Service) findVisionModel(ctx context.Context) (backendID, endpoint, mod
 	return backendID, endpoint, model, ok
 }
 
-func visionModelScore(modelID, execTarget string) int {
+func visionModelScore(modelID, backendID, execTarget string) int {
 	low := strings.ToLower(strings.TrimSpace(modelID))
 	score := -1
 	switch {
@@ -148,8 +149,16 @@ func visionModelScore(modelID, execTarget string) int {
 	default:
 		return -1
 	}
-	if strings.Contains(execTarget, "cuda") || strings.Contains(execTarget, "gpu") {
-		score += 10
+	t := strings.ToLower(execTarget + " " + backendID)
+	switch {
+	case strings.Contains(t, "cuda") || strings.Contains(t, "nvidia") || strings.Contains(t, "ollama-local"):
+		score += 25
+	case strings.Contains(t, "rocm") || strings.Contains(t, "discrete"):
+		score += 20
+	case strings.Contains(t, "igpu") || strings.Contains(t, "vulkan"):
+		score += 8
+	case strings.Contains(t, "gpu"):
+		score += 12
 	}
 	return score
 }
@@ -402,7 +411,7 @@ func (s *Service) startVisionEnrichmentJob(docID, collection string, processed i
 	category := processed.Category
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		s.pullsMu.Lock()
 		s.pullCancels[job.ID] = cancel
 		s.pullsMu.Unlock()
@@ -412,6 +421,22 @@ func (s *Service) startVisionEnrichmentJob(docID, collection string, processed i
 			delete(s.pullCancels, job.ID)
 			s.pullsMu.Unlock()
 		}()
+
+		// Serialize Vision 2nd-Pass jobs one at a time so multiple dropped PDFs
+		// never pile onto the same GPU pipe and time out waiting in Ollama's queue.
+		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+			j.Message = fmt.Sprintf("Waiting for GPU vision slot on %s (%s)…", backendID, model)
+		})
+		s.visionMu.Lock()
+		defer s.visionMu.Unlock()
+		if ctx.Err() != nil {
+			_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+				j.Status = "cancelled"
+				j.Message = "Vision pass cancelled before start"
+				j.FinishedAt = time.Now().UTC()
+			})
+			return
+		}
 
 		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
 			j.Status = "running"
@@ -482,7 +507,43 @@ func visionPromptForCategory(category string) string {
 	}
 }
 
+func prepareVisionImageBytes(ctx context.Context, raw []byte) []byte {
+	// Large extracted PDF schematics (e.g. 4000x3000 PNGs) slow down local
+	// multimodal encoders dramatically. Downscale cleanly to <= 1280px JPEG if
+	// ImageMagick is installed; otherwise keep original bytes untouched.
+	if len(raw) < 200*1024 {
+		return raw
+	}
+	bin, err := exec.LookPath("convert")
+	if err != nil {
+		bin, err = exec.LookPath("magick")
+		if err != nil {
+			return raw
+		}
+	}
+	dir, err := os.MkdirTemp("", "romy-vis-*")
+	if err != nil {
+		return raw
+	}
+	defer os.RemoveAll(dir)
+	inPath := filepath.Join(dir, "in.img")
+	outPath := filepath.Join(dir, "out.jpg")
+	if err := os.WriteFile(inPath, raw, 0o600); err != nil {
+		return raw
+	}
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if err := exec.CommandContext(cctx, bin, inPath, "-resize", "1280x1280>", "-background", "white", "-alpha", "remove", "-quality", "88", outPath).Run(); err != nil {
+		return raw
+	}
+	if scaled, err := os.ReadFile(outPath); err == nil && len(scaled) > 0 && len(scaled) < len(raw) {
+		return scaled
+	}
+	return raw
+}
+
 func callOllamaVision(ctx context.Context, endpoint, model, prompt string, imgBytes []byte) (string, error) {
+	imgBytes = prepareVisionImageBytes(ctx, imgBytes)
 	reqPayload := map[string]any{
 		"model":  model,
 		"stream": false,
@@ -502,14 +563,14 @@ func callOllamaVision(ctx context.Context, endpoint, model, prompt string, imgBy
 	if err != nil {
 		return "", err
 	}
-	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, 180*time.Second)
 	defer cancel()
 	httpReq, err := http.NewRequestWithContext(cctx, http.MethodPost, strings.TrimRight(endpoint, "/")+"/api/chat", bytes.NewReader(raw))
 	if err != nil {
 		return "", err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: 95 * time.Second}
+	client := &http.Client{Timeout: 185 * time.Second}
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		return "", err
