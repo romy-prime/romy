@@ -28,6 +28,7 @@
           <span class="sessions-title">Conversations</span>
           <span class="muted small" id="studio-sessions-count">0</span>
         </div>
+        <input id="sessions-filter" class="sidebar-filter-input" type="search" placeholder="Filter conversations…" aria-label="Filter conversations" />
         <div class="sessions-list" id="studio-sessions-list"></div>
       </div>
 
@@ -73,13 +74,34 @@
     </aside>
 
     <main class="main">
+      <div class="app-topbar" id="app-topbar">
+        <div class="app-topbar-left">
+          <button class="icon-btn hidden" id="sidebar-expand-btn" type="button" title="Show conversations" aria-label="Show conversations">☰</button>
+          <div class="workspace-switcher" id="workspace-switcher" role="tablist" aria-label="Workspace">
+            <button type="button" class="ws-tab active" data-view="studio" role="tab" aria-selected="true">✦ Chat</button>
+            <button type="button" class="ws-tab" data-view="kb" role="tab" aria-selected="false">
+              ◈ Knowledge Bases
+              <span class="ws-tab-count" id="topbar-kb-count">0</span>
+            </button>
+          </div>
+        </div>
+        <div class="app-topbar-right">
+          <button type="button" class="pill pill-info hidden" id="topbar-crawl-pill" title="View active polite web absorption">Absorbing web…</button>
+          <label class="topbar-focus-wrap" for="topbar-kb-focus">
+            <span class="muted small">KB Focus</span>
+            <select id="topbar-kb-focus" class="topbar-select" title="Focus Romy's recall on one curated Topic Knowledge Base">
+              <option value="">All Active</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
       <div id="toast-bar" class="toast-bar hidden" role="status" aria-live="polite"></div>
 
       <!-- STUDIO / CHAT VIEW -->
       <section class="view active view-chat" id="view-studio">
         <header class="studio-topbar">
           <div class="studio-topbar-left">
-            <button class="icon-btn hidden" id="sidebar-expand-btn" type="button" title="Show conversations" aria-label="Show conversations">☰</button>
             <h1 class="studio-chat-title" id="studio-chat-title">Romy</h1>
             <button type="button" class="mode-badge" id="studio-auto-badge" title="Click to adjust manual pipeline/model overrides">
               <span class="mode-badge-dot"></span>
@@ -183,6 +205,210 @@
               </div>
             </div>
           </form>
+        </div>
+      </section>
+
+      <!-- KNOWLEDGE BASE CONTROL CENTER (EVERYDAY WORKSPACE) -->
+      <section class="view" id="view-kb">
+        <header class="view-header">
+          <div>
+            <h1>Knowledge Base Control Center</h1>
+            <p class="muted">Curate Topic Knowledge Bases, absorb documentation politely from the web (optionally routed through your encrypted VPN proxy), and test instant recall.</p>
+          </div>
+          <div class="header-actions">
+            <button type="button" class="btn btn-secondary" id="kbcc-refresh-btn">Refresh</button>
+          </div>
+        </header>
+
+        <div class="kb-cc-grid">
+          <!-- LEFT COLUMN: Topics, Polite Web Absorption, Credential Vault -->
+          <div class="kb-cc-col">
+            <!-- 1. Topic Knowledge Bases -->
+            <div class="card">
+              <div class="card-header">
+                <h3>Topic Knowledge Bases</h3>
+                <span class="muted small" id="kbcc-topics-count">0 topics</span>
+              </div>
+              <form id="kbcc-topic-form" class="kb-inline-form">
+                <input id="kbcc-topic-name" type="text" placeholder="New topic (e.g. Gentoo Handbook, Home Lab)" required />
+                <input id="kbcc-topic-desc" type="text" placeholder="Short description (optional)" />
+                <button type="submit" class="btn btn-primary btn-sm">+ Create Topic</button>
+              </form>
+              <div id="kbcc-topics-list" class="kb-topics-stack"></div>
+            </div>
+
+            <!-- 2. Polite Web Absorption -->
+            <div class="card">
+              <div class="card-header">
+                <h3>Polite Web Absorption</h3>
+                <span class="pill pill-ok">robots.txt · jittered</span>
+              </div>
+              <p class="muted small" style="margin:0 0 10px 0;">
+                Drop a site or handbook link below. Romy honors <code>robots.txt</code>, keeps strict 1-at-a-time concurrency with randomized delays so it never hammers hosts, and skips auth/anti-bot walls cleanly.
+              </p>
+              <form id="kbcc-web-form">
+                <div class="field">
+                  <label for="kbcc-web-url">Web Link / Seed URL</label>
+                  <input id="kbcc-web-url" type="url" placeholder="https://wiki.gentoo.org/wiki/Handbook:AMD64" required />
+                </div>
+                <div class="inline-field">
+                  <div class="field">
+                    <label for="kbcc-web-collection">Target Topic KB</label>
+                    <input id="kbcc-web-collection" list="kbcc-collections-datalist" type="text" placeholder="gentoo-handbook" required />
+                    <datalist id="kbcc-collections-datalist"></datalist>
+                  </div>
+                  <div class="field">
+                    <label for="kbcc-web-scope">Crawl Scope</label>
+                    <select id="kbcc-web-scope">
+                      <option value="path_prefix" selected>Path Prefix (e.g. Handbook section)</option>
+                      <option value="single_page">This Page Only</option>
+                      <option value="same_host">Same Host (bounded)</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="param-grid">
+                  <div class="field">
+                    <label for="kbcc-web-max-pages">Max Pages</label>
+                    <input id="kbcc-web-max-pages" type="number" min="1" max="200" step="1" value="25" />
+                  </div>
+                  <div class="field">
+                    <label for="kbcc-web-min-sec">Min Delay (s)</label>
+                    <input id="kbcc-web-min-sec" type="number" min="1" max="30" step="0.2" value="1.8" />
+                  </div>
+                  <div class="field">
+                    <label for="kbcc-web-max-sec">Max Delay (s)</label>
+                    <input id="kbcc-web-max-sec" type="number" min="1" max="60" step="0.2" value="4.5" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="kbcc-web-cred">Network / VPN Proxy Route</label>
+                  <select id="kbcc-web-cred">
+                    <option value="">Direct (local host network)</option>
+                  </select>
+                </div>
+                <div class="form-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" id="kbcc-web-preview-btn">Preview Scope</button>
+                  <button type="submit" class="btn btn-primary btn-sm" id="kbcc-web-crawl-btn">Start Polite Absorb</button>
+                </div>
+              </form>
+
+              <div id="kbcc-web-preview-box" class="kb-preview-box hidden"></div>
+
+              <div class="kb-subsection">
+                <div class="status-row" style="margin-bottom:6px;">
+                  <strong class="small">Active &amp; Recent Web Absorptions</strong>
+                  <span class="muted small" id="kbcc-web-jobs-count">0 jobs</span>
+                </div>
+                <div id="kbcc-web-jobs-list"></div>
+              </div>
+            </div>
+
+            <!-- 3. Encrypted Credential Vault (hide.me VPN / Proxy Accounts) -->
+            <div class="card">
+              <div class="card-header">
+                <h3>Encrypted Credential Vault</h3>
+                <span class="pill pill-purple">AES-256-GCM · write-only</span>
+              </div>
+              <p class="muted small" style="margin:0 0 10px 0;">
+                Store your <strong>hide.me</strong> or custom SOCKS5/HTTP proxy credentials encrypted on disk (<code>0600</code>). Passwords are never written to plain <code>.conf</code> files or echoed back to the browser.
+              </p>
+              <form id="kbcc-cred-form">
+                <div class="inline-field">
+                  <div class="field">
+                    <label for="kbcc-cred-preset">Provider Preset</label>
+                    <select id="kbcc-cred-preset">
+                      <option value="hideme_socks5" selected>hide.me SOCKS5 Proxy</option>
+                      <option value="hideme_http">hide.me HTTP Proxy</option>
+                      <option value="custom_socks5">Custom SOCKS5 Proxy</option>
+                      <option value="custom_http">Custom HTTP Proxy</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="kbcc-cred-name">Profile Name</label>
+                    <input id="kbcc-cred-name" type="text" value="hide.me SOCKS5" placeholder="e.g. hide.me SOCKS5" required />
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="kbcc-cred-endpoint">Proxy Endpoint (host:port)</label>
+                  <input id="kbcc-cred-endpoint" type="text" value="socks.hide.me:1080" placeholder="socks.hide.me:1080" required />
+                </div>
+                <div class="inline-field">
+                  <div class="field">
+                    <label for="kbcc-cred-user">Account Username</label>
+                    <input id="kbcc-cred-user" type="text" autocomplete="off" placeholder="hide.me username" />
+                  </div>
+                  <div class="field">
+                    <label for="kbcc-cred-secret">Password / Token</label>
+                    <input id="kbcc-cred-secret" type="password" autocomplete="new-password" placeholder="Encrypted at rest" />
+                  </div>
+                </div>
+                <div class="form-actions">
+                  <span class="muted small">DNS resolves through SOCKS5 proxy automatically.</span>
+                  <button type="submit" class="btn btn-primary btn-sm" id="kbcc-cred-save-btn">Save Encrypted</button>
+                </div>
+              </form>
+              <div class="kb-subsection">
+                <div id="kbcc-cred-list"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- RIGHT COLUMN: Search, Quick Note, Curated Documents -->
+          <div class="kb-cc-col">
+            <!-- 1. Test / Search Knowledge Base -->
+            <div class="card">
+              <div class="card-header">
+                <h3>Search Knowledge Base</h3>
+                <span class="muted small" id="kbcc-active-topic-label">Scope: All Topics</span>
+              </div>
+              <form id="kbcc-search-form" class="kb-search-row">
+                <input id="kbcc-search-input" type="search" placeholder="Test recall (e.g. Portage USE flags, PCIe wireless adapter)…" />
+                <button type="submit" class="btn btn-primary btn-sm">Search</button>
+                <button type="button" class="btn btn-secondary btn-sm hidden" id="kbcc-search-clear-btn">Clear</button>
+              </form>
+              <div id="kbcc-search-results" class="kb-search-results hidden"></div>
+            </div>
+
+            <!-- 2. Quick Add Note / Excerpt -->
+            <details class="card kb-collapsible">
+              <summary class="kb-collapsible-summary">
+                <strong>+ Add Manual Note or Excerpt</strong>
+                <span class="muted small">Paste reference notes, hardware dumps, or guides into the selected Topic KB</span>
+              </summary>
+              <form id="kbcc-note-form" style="margin-top:12px;">
+                <div class="inline-field">
+                  <div class="field">
+                    <label for="kbcc-note-title">Title</label>
+                    <input id="kbcc-note-title" type="text" placeholder="e.g. Gentoo Kernel Config Notes" required />
+                  </div>
+                  <div class="field">
+                    <label for="kbcc-note-collection">Topic KB</label>
+                    <input id="kbcc-note-collection" list="kbcc-collections-datalist" type="text" value="general" placeholder="general" required />
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="kbcc-note-content">Content</label>
+                  <textarea id="kbcc-note-content" rows="4" placeholder="Paste documentation, command output, or curated reference text…" required></textarea>
+                </div>
+                <div class="form-actions">
+                  <span class="muted small">Line- &amp; heading-aware indexed automatically in <code>romy-know</code>.</span>
+                  <button type="submit" class="btn btn-primary btn-sm">Save to Knowledge Base</button>
+                </div>
+              </form>
+            </details>
+
+            <!-- 3. Curated Documents -->
+            <div class="card">
+              <div class="card-header">
+                <h3 id="kbcc-docs-title">Curated Documents</h3>
+                <div class="header-actions">
+                  <input id="kbcc-docs-filter" class="search-input" style="min-width:180px;" type="search" placeholder="Filter titles or URLs…" />
+                  <span class="muted small" id="kbcc-docs-count">0 docs</span>
+                </div>
+              </div>
+              <div id="kbcc-docs-body" class="table-wrap"></div>
+            </div>
+          </div>
         </div>
       </section>
 

@@ -1,0 +1,124 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"time"
+
+	"romy/internal/credentials"
+	"romy/internal/webacquire"
+)
+
+func (s *Server) listCredentials(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"credentials": s.app.ListCredentials(),
+	})
+}
+
+func (s *Server) putCredential(w http.ResponseWriter, r *http.Request) {
+	var in credentials.ProfileInput
+	if err := decodeBody(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	summary, err := s.app.PutCredential(in)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"ok":         true,
+		"credential": summary,
+	})
+}
+
+func (s *Server) deleteCredential(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.DeleteCredential(r.PathValue("id")); err != nil {
+		code := http.StatusInternalServerError
+		if strings.Contains(strings.ToLower(err.Error()), "not found") {
+			code = http.StatusNotFound
+		}
+		writeError(w, code, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) testCredential(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	msg, err := s.app.TestCredential(ctx, r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": msg,
+	})
+}
+
+func (s *Server) previewWebAcquire(w http.ResponseWriter, r *http.Request) {
+	var req webacquire.CrawlRequest
+	if err := decodeBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	preview, err := s.app.PreviewWebAcquire(ctx, req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"preview": preview,
+	})
+}
+
+func (s *Server) startWebCrawl(w http.ResponseWriter, r *http.Request) {
+	var req webacquire.CrawlRequest
+	if err := decodeBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	job, err := s.app.StartWebCrawl(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":  true,
+		"job": job,
+	})
+}
+
+func (s *Server) listWebCrawlJobs(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"jobs": s.app.ListWebCrawlJobs(25),
+	})
+}
+
+func (s *Server) getWebCrawlJob(w http.ResponseWriter, r *http.Request) {
+	view, ok := s.app.GetWebCrawlJob(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "web crawl job not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"view": view,
+	})
+}
+
+func (s *Server) cancelWebCrawlJob(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.CancelJob(r.PathValue("id")); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Web crawl cancellation requested"})
+}

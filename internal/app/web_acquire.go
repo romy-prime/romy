@@ -1,0 +1,249 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"romy/internal/credentials"
+	"romy/internal/jobs"
+	"romy/internal/memory"
+	"romy/internal/webacquire"
+)
+
+// WebCrawlJobView combines Romy's durable Job metadata with live acquisition
+// progress and the transparent URL audit log.
+type WebCrawlJobView struct {
+	Job      jobs.Job                  `json:"job"`
+	Progress *webacquire.CrawlProgress `json:"progress,omitempty"`
+}
+
+func (s *Service) ListCredentials() []credentials.ProfileSummary {
+	if s == nil || s.Credentials == nil {
+		return []credentials.ProfileSummary{}
+	}
+	return s.Credentials.List()
+}
+
+func (s *Service) PutCredential(in credentials.ProfileInput) (credentials.ProfileSummary, error) {
+	if s == nil || s.Credentials == nil {
+		return credentials.ProfileSummary{}, errors.New("credential store is not initialized")
+	}
+	return s.Credentials.Put(in)
+}
+
+func (s *Service) DeleteCredential(id string) error {
+	if s == nil || s.Credentials == nil {
+		return errors.New("credential store is not initialized")
+	}
+	return s.Credentials.Delete(id)
+}
+
+func (s *Service) TestCredential(ctx context.Context, id string) (string, error) {
+	if s == nil || s.Credentials == nil {
+		return "", errors.New("credential store is not initialized")
+	}
+	prof, ok := s.Credentials.Resolve(id)
+	if !ok {
+		return "", fmt.Errorf("credential profile %q not found", id)
+	}
+	return webacquire.TestProxyProfile(ctx, &prof)
+}
+
+func (s *Service) resolveProxyCredential(credentialID string) (*credentials.ResolvedProfile, error) {
+	id := strings.TrimSpace(credentialID)
+	if id == "" {
+		return nil, nil
+	}
+	if s.Credentials == nil {
+		return nil, errors.New("credential store is not initialized")
+	}
+	prof, ok := s.Credentials.Resolve(id)
+	if !ok {
+		return nil, fmt.Errorf("credential profile %q not found", id)
+	}
+	return &prof, nil
+}
+
+// PreviewWebAcquire checks robots.txt, scope, and sample links BEFORE starting a crawl.
+func (s *Service) PreviewWebAcquire(ctx context.Context, req webacquire.CrawlRequest) (webacquire.PreviewResult, error) {
+	prof, err := s.resolveProxyCredential(req.CredentialID)
+	if err != nil {
+		return webacquire.PreviewResult{}, err
+	}
+	return webacquire.Preview(ctx, req, prof)
+}
+
+// StartWebCrawl launches a polite, variable-paced, cancellable background job
+// that absorbs pages within scope into the selected Topic Knowledge Base.
+func (s *Service) StartWebCrawl(req webacquire.CrawlRequest) (jobs.Job, error) {
+	if s == nil || s.Jobs == nil {
+		return jobs.Job{}, errors.New("Romy Core job manager is not initialized")
+	}
+	eng := s.memoryEngine()
+	if eng == nil || eng.Know() == nil {
+		return jobs.Job{}, errors.New("knowledge subsystem is not initialized")
+	}
+	normReq, seedURL, err := webacquire.Normalize(req)
+	if err != nil {
+		return jobs.Job{}, err
+	}
+	prof, err := s.resolveProxyCredential(normReq.CredentialID)
+	if err != nil {
+		return jobs.Job{}, err
+	}
+
+	col := strings.TrimSpace(normReq.Collection)
+	if col == "" {
+		col = seedURL.Host
+	}
+	createdCol, cErr := eng.Know().UpsertCollection(memory.KnowledgeCollectionInput{
+		Name:        col,
+		DisplayName: col,
+	})
+	if cErr == nil && createdCol.Name != "" {
+		col = createdCol.Name
+	}
+
+	transportDesc := "direct"
+	if prof != nil {
+		transportDesc = fmt.Sprintf("%s (%s)", prof.Name, prof.Provider)
+	}
+	job, err := s.Jobs.Create(jobs.Job{
+		Type:    "knowledge.crawl",
+		Name:    fmt.Sprintf("Absorb %s -> %s", seedURL.Host, col),
+		Model:   col,
+		Status:  "queued",
+		Message: fmt.Sprintf("Preparing polite crawl (%s, max %d pages, %d–%dms jitter) via %s", normReq.Scope, normReq.MaxPages, normReq.MinDelayMS, normReq.MaxDelayMS, transportDesc),
+	})
+	if err != nil {
+		return jobs.Job{}, err
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+		s.pullsMu.Lock()
+		s.pullCancels[job.ID] = cancel
+		s.pullsMu.Unlock()
+		defer func() {
+			cancel()
+			s.pullsMu.Lock()
+			delete(s.pullCancels, job.ID)
+			s.pullsMu.Unlock()
+		}()
+
+		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+			j.Status = "running"
+			j.StartedAt = time.Now().UTC()
+		})
+
+		saveProgress := func(p webacquire.CrawlProgress) {
+			s.webCrawlMu.Lock()
+			if s.webCrawlLogs == nil {
+				s.webCrawlLogs = map[string]webacquire.CrawlProgress{}
+			}
+			cp := p
+			cp.Log = append([]webacquire.AcquisitionLogEntry(nil), p.Log...)
+			s.webCrawlLogs[job.ID] = cp
+			s.webCrawlMu.Unlock()
+
+			pct := 0.0
+			if p.MaxPages > 0 {
+				pct = float64(p.Fetched) / float64(p.MaxPages) * 100.0
+				if pct > 99 {
+					pct = 99
+				}
+			}
+			_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+				j.Progress = pct
+				j.Message = fmt.Sprintf("Absorbed %d page(s) (%d unchanged, %d skipped, %d queued) via %s",
+					p.Ingested, p.Unchanged, p.Skipped, p.Queued, p.Transport)
+			})
+		}
+
+		finalProg, crawlErr := webacquire.Crawl(
+			ctx,
+			normReq,
+			prof,
+			func(page webacquire.PagePayload) (bool, error) {
+				_, changed, iErr := eng.Know().Ingest(memory.KnowledgeIngestInput{
+					Collection: col,
+					Title:      page.Title,
+					Content:    page.Content,
+					SourceType: "web",
+					SourceRef:  page.URL,
+					Tags:       append([]string{"web", seedURL.Host}, normReq.Tags...),
+					ChangeNote: "Absorbed via polite web crawl (" + normReq.Scope + ")",
+					Provenance: "web-crawl:" + job.ID,
+				})
+				return changed, iErr
+			},
+			saveProgress,
+		)
+		saveProgress(finalProg)
+
+		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+			if errors.Is(crawlErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+				j.Status = "cancelled"
+				j.Error = ""
+				j.Message = fmt.Sprintf("Crawl stopped by user (%d page(s) absorbed into %s)", finalProg.Ingested, col)
+			} else if crawlErr != nil {
+				j.Status = "failed"
+				j.Error = crawlErr.Error()
+				j.Message = "Web crawl failed"
+			} else {
+				j.Status = "succeeded"
+				j.Progress = 100
+				j.Message = fmt.Sprintf("Completed: %d new/updated, %d unchanged, %d skipped into %s via %s",
+					finalProg.Ingested, finalProg.Unchanged, finalProg.Skipped, col, finalProg.Transport)
+			}
+			j.FinishedAt = time.Now().UTC()
+		})
+	}()
+
+	return job, nil
+}
+
+func (s *Service) ListWebCrawlJobs(limit int) []WebCrawlJobView {
+	if s == nil || s.Jobs == nil {
+		return []WebCrawlJobView{}
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	all := s.Jobs.List("knowledge.crawl", limit)
+	s.webCrawlMu.RLock()
+	defer s.webCrawlMu.RUnlock()
+	out := make([]WebCrawlJobView, 0, len(all))
+	for _, j := range all {
+		view := WebCrawlJobView{Job: j}
+		if p, ok := s.webCrawlLogs[j.ID]; ok {
+			cp := p
+			cp.Log = append([]webacquire.AcquisitionLogEntry(nil), p.Log...)
+			view.Progress = &cp
+		}
+		out = append(out, view)
+	}
+	return out
+}
+
+func (s *Service) GetWebCrawlJob(id string) (WebCrawlJobView, bool) {
+	if s == nil || s.Jobs == nil {
+		return WebCrawlJobView{}, false
+	}
+	j, ok := s.Jobs.Get(id)
+	if !ok || j.Type != "knowledge.crawl" {
+		return WebCrawlJobView{}, false
+	}
+	s.webCrawlMu.RLock()
+	defer s.webCrawlMu.RUnlock()
+	view := WebCrawlJobView{Job: j}
+	if p, found := s.webCrawlLogs[j.ID]; found {
+		cp := p
+		cp.Log = append([]webacquire.AcquisitionLogEntry(nil), p.Log...)
+		view.Progress = &cp
+	}
+	return view, true
+}

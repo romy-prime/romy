@@ -35,7 +35,7 @@ const api = new RomyCoreClient("/api/v1");
  */
 
 const state = {
-  /** @type {"studio"|"connectors"|"models"|"memory"|"router"|"system"} */
+  /** @type {"studio"|"kb"|"connectors"|"models"|"memory"|"router"|"system"} */
   view: "studio",
   /** @type {import("./types.js").ConnectorTypeProfile[]} */
   connectorTypes: [],
@@ -95,7 +95,26 @@ const state = {
   memorySearch: "",
   /** @type {string} */
   memoryTier: "all",
+  /** @type {string} */
+  sessionsFilter: "",
+  /** @type {string} */
+  kbActiveTopic: "",
+  /** @type {string} */
+  kbDocsFilter: "",
+  /** @type {string} */
+  kbSearchQuery: "",
+  /** @type {any[]} */
+  kbSearchHits: [],
+  /** @type {any[]} */
+  credentials: [],
+  /** @type {any[]} */
+  webCrawlJobs: [],
+  /** @type {any} */
+  webPreview: null,
 };
+
+/** @type {number | undefined} */
+let webCrawlPollTimer;
 
 /** @param {string} id @returns {HTMLElement} */
 function byId(id) {
@@ -122,13 +141,19 @@ function showToast(message, kind = "info") {
 }
 
 /**
- * @param {"studio"|"connectors"|"models"|"memory"|"router"|"system"} nextView
+ * @param {"studio"|"kb"|"connectors"|"models"|"memory"|"router"|"system"} nextView
  */
 function setView(nextView) {
   state.view = nextView;
   document.querySelectorAll(".nav-btn").forEach((btn) => {
     const v = btn.getAttribute("data-view");
     btn.classList.toggle("active", v === nextView);
+  });
+  document.querySelectorAll(".ws-tab").forEach((btn) => {
+    const v = btn.getAttribute("data-view");
+    const isActive = v === nextView;
+    btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-selected", isActive ? "true" : "false");
   });
   document.querySelectorAll(".view").forEach((section) => {
     section.classList.toggle("active", section.id === `view-${nextView}`);
@@ -138,6 +163,9 @@ function setView(nextView) {
   }
   if (nextView === "memory") {
     void loadMemoryData();
+  }
+  if (nextView === "kb") {
+    void loadKBControlCenterData();
   }
 }
 
@@ -250,14 +278,25 @@ async function loadSessions() {
 function renderSessionsList() {
   const listEl = byId("studio-sessions-list");
   const countEl = byId("studio-sessions-count");
-  countEl.textContent = String(state.sessions.length);
+  const filter = state.sessionsFilter.trim().toLowerCase();
+  const visible = filter
+    ? state.sessions.filter((s) =>
+        `${s.title || ""} ${s.pipeline_id || ""}`.toLowerCase().includes(filter)
+      )
+    : state.sessions;
+  countEl.textContent = filter
+    ? `${visible.length}/${state.sessions.length}`
+    : String(state.sessions.length);
 
-  if (state.sessions.length === 0) {
-    replaceChildren(listEl, el("div", { className: "muted small" }, "No saved sessions yet."));
+  if (visible.length === 0) {
+    replaceChildren(
+      listEl,
+      el("div", { className: "muted small" }, filter ? "No matching conversations." : "No saved sessions yet.")
+    );
     return;
   }
 
-  const nodes = state.sessions.map((s) => {
+  const nodes = visible.map((s) => {
     const active = s.id === state.activeSessionId;
     const renameBtn = el("button", { type: "button", className: "session-icon-btn", title: "Rename session" }, "✎");
     renameBtn.addEventListener("click", async (e) => {
@@ -388,12 +427,21 @@ async function persistSessionTurn(userContent, userMeta, assistantContent, assis
 
 async function refreshAll() {
   await loadCoreHealth();
-  await Promise.all([loadAvailability(), loadCatalogueAndPipelines(), loadSessions(), loadKnowledgeCollectionsForStudio()]);
+  await Promise.all([
+    loadAvailability(),
+    loadCatalogueAndPipelines(),
+    loadSessions(),
+    loadKnowledgeCollectionsForStudio(),
+    loadWebCrawlJobsQuiet(),
+  ]);
   if (state.view === "system") {
     await loadSystemData();
   }
   if (state.view === "memory") {
     await loadMemoryData();
+  }
+  if (state.view === "kb") {
+    await loadKBControlCenterData();
   }
 }
 
@@ -1367,10 +1415,36 @@ function bindEvents() {
   document.querySelectorAll(".nav-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = btn.getAttribute("data-view");
-      if (target === "studio" || target === "connectors" || target === "models" || target === "router" || target === "system") {
+      if (
+        target === "studio" ||
+        target === "kb" ||
+        target === "connectors" ||
+        target === "models" ||
+        target === "memory" ||
+        target === "router" ||
+        target === "system"
+      ) {
         setView(target);
       }
     });
+  });
+
+  document.querySelectorAll(".ws-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.getAttribute("data-view");
+      if (target === "studio" || target === "kb") {
+        setView(target);
+      }
+    });
+  });
+
+  byId("topbar-crawl-pill").addEventListener("click", () => {
+    setView("kb");
+  });
+
+  byId("sessions-filter").addEventListener("input", (e) => {
+    state.sessionsFilter = /** @type {HTMLInputElement} */ (e.target).value;
+    renderSessionsList();
   });
 
   byId("refresh-all-btn").addEventListener("click", () => {
@@ -1436,7 +1510,7 @@ function bindEvents() {
   const applyExpertMode = (enabled) => {
     state.expertMode = enabled;
     byId("expert-nav").classList.toggle("hidden", !enabled);
-    if (!enabled && state.view !== "studio") {
+    if (!enabled && state.view !== "studio" && state.view !== "kb") {
       setView("studio");
     }
     try { window.localStorage.setItem("romy_face_expert", enabled ? "1" : "0"); } catch {}
@@ -1511,14 +1585,221 @@ function bindEvents() {
     void loadMemoryRecordsOnly();
   });
 
-  byId("studio-kb-topic").addEventListener("change", (e) => {
-    state.selectedKBCollection = /** @type {HTMLSelectElement} */ (e.target).value;
+  const syncKBTopicFocus = (val) => {
+    state.selectedKBCollection = val;
+    /** @type {HTMLSelectElement} */ (byId("studio-kb-topic")).value = val;
+    /** @type {HTMLSelectElement} */ (byId("topbar-kb-focus")).value = val;
     const badge = byId("studio-auto-badge-text");
-    if (state.selectedKBCollection) {
-      badge.textContent = `Auto · Coach · KB: ${state.selectedKBCollection}`;
-    } else {
-      badge.textContent = "Auto · Coach";
+    if (state.selectedPipelineId === "auto") {
+      badge.textContent = val ? `Auto · Coach · KB: ${val}` : "Auto · Coach";
     }
+  };
+
+  byId("studio-kb-topic").addEventListener("change", (e) => {
+    syncKBTopicFocus(/** @type {HTMLSelectElement} */ (e.target).value);
+  });
+
+  byId("topbar-kb-focus").addEventListener("change", (e) => {
+    syncKBTopicFocus(/** @type {HTMLSelectElement} */ (e.target).value);
+  });
+
+  /* ---- Knowledge Base Control Center Events ---- */
+  byId("kbcc-refresh-btn").addEventListener("click", () => {
+    void loadKBControlCenterData().then(() => showToast("Knowledge Base Control Center refreshed.", "ok"));
+  });
+
+  byId("kbcc-topic-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const nameEl = /** @type {HTMLInputElement} */ (byId("kbcc-topic-name"));
+    const descEl = /** @type {HTMLInputElement} */ (byId("kbcc-topic-desc"));
+    const name = nameEl.value.trim();
+    if (!name) return;
+    try {
+      const res = await api.createKnowledgeCollection({
+        name,
+        display_name: name,
+        description: descEl.value.trim(),
+        enabled: true,
+      });
+      nameEl.value = "";
+      descEl.value = "";
+      const colName = res.collection?.name || name;
+      state.kbActiveTopic = colName;
+      /** @type {HTMLInputElement} */ (byId("kbcc-web-collection")).value = colName;
+      /** @type {HTMLInputElement} */ (byId("kbcc-note-collection")).value = colName;
+      showToast(`Created Topic Knowledge Base "${res.collection?.display_name || name}".`, "ok");
+      await loadKBControlCenterData();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not create topic KB", "err");
+    }
+  });
+
+  byId("kbcc-cred-preset").addEventListener("change", (e) => {
+    const preset = /** @type {HTMLSelectElement} */ (e.target).value;
+    const nameEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-name"));
+    const epEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-endpoint"));
+    if (preset === "hideme_socks5") {
+      nameEl.value = "hide.me SOCKS5";
+      epEl.value = "socks.hide.me:1080";
+    } else if (preset === "hideme_http") {
+      nameEl.value = "hide.me HTTP Proxy";
+      epEl.value = "proxy.hide.me:8080";
+    } else if (preset === "custom_socks5") {
+      nameEl.value = "Custom SOCKS5";
+      epEl.value = "";
+    } else {
+      nameEl.value = "Custom HTTP Proxy";
+      epEl.value = "";
+    }
+  });
+
+  byId("kbcc-cred-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const preset = /** @type {HTMLSelectElement} */ (byId("kbcc-cred-preset")).value;
+    const nameEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-name"));
+    const epEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-endpoint"));
+    const userEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-user"));
+    const secretEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-secret"));
+    const provider = preset.startsWith("hideme_") ? "hide.me" : "custom";
+    const kind = preset.endsWith("socks5") ? "socks5_proxy" : "http_proxy";
+    try {
+      const res = await api.putCredential({
+        name: nameEl.value.trim(),
+        provider,
+        kind,
+        endpoint: epEl.value.trim(),
+        username: userEl.value.trim(),
+        secret: secretEl.value,
+      });
+      secretEl.value = "";
+      showToast(`Saved encrypted credential "${res.credential?.name || nameEl.value.trim()}".`, "ok");
+      await loadKBControlCenterData();
+      if (res.credential?.id) {
+        /** @type {HTMLSelectElement} */ (byId("kbcc-web-cred")).value = res.credential.id;
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to save credential", "err");
+    }
+  });
+
+  const buildWebAcquirePayload = () => {
+    const urlEl = /** @type {HTMLInputElement} */ (byId("kbcc-web-url"));
+    const colEl = /** @type {HTMLInputElement} */ (byId("kbcc-web-collection"));
+    const scopeEl = /** @type {HTMLSelectElement} */ (byId("kbcc-web-scope"));
+    const maxPagesEl = /** @type {HTMLInputElement} */ (byId("kbcc-web-max-pages"));
+    const minSecEl = /** @type {HTMLInputElement} */ (byId("kbcc-web-min-sec"));
+    const maxSecEl = /** @type {HTMLInputElement} */ (byId("kbcc-web-max-sec"));
+    const credEl = /** @type {HTMLSelectElement} */ (byId("kbcc-web-cred"));
+    const minMS = Math.max(1000, Math.round((Number(minSecEl.value) || 1.8) * 1000));
+    const maxMS = Math.max(minMS + 200, Math.round((Number(maxSecEl.value) || 4.5) * 1000));
+    return {
+      seed_url: urlEl.value.trim(),
+      collection: colEl.value.trim() || state.kbActiveTopic || "web-research",
+      scope: scopeEl.value,
+      max_pages: Math.max(1, Math.min(200, Number.parseInt(maxPagesEl.value, 10) || 25)),
+      min_delay_ms: minMS,
+      max_delay_ms: maxMS,
+      credential_id: credEl.value || "",
+    };
+  };
+
+  byId("kbcc-web-preview-btn").addEventListener("click", async () => {
+    const payload = buildWebAcquirePayload();
+    if (!payload.seed_url) {
+      showToast("Enter a seed URL to preview first.", "err");
+      return;
+    }
+    const btn = /** @type {HTMLButtonElement} */ (byId("kbcc-web-preview-btn"));
+    btn.disabled = true;
+    btn.textContent = "Checking robots.txt…";
+    try {
+      const res = await api.previewWebAcquire(payload);
+      state.webPreview = res.preview || null;
+      renderKBWebPreview();
+    } catch (err) {
+      state.webPreview = null;
+      renderKBWebPreview();
+      showToast(err instanceof Error ? err.message : "Preview failed", "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Preview Scope";
+    }
+  });
+
+  byId("kbcc-web-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const payload = buildWebAcquirePayload();
+    if (!payload.seed_url) return;
+    const btn = /** @type {HTMLButtonElement} */ (byId("kbcc-web-crawl-btn"));
+    btn.disabled = true;
+    btn.textContent = "Starting…";
+    try {
+      const res = await api.startWebCrawl(payload);
+      state.webPreview = null;
+      renderKBWebPreview();
+      showToast(`Started polite absorption (${res.job?.name || payload.seed_url}).`, "ok");
+      await loadKBControlCenterData();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not start polite web crawl", "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Start Polite Absorb";
+    }
+  });
+
+  byId("kbcc-search-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const q = /** @type {HTMLInputElement} */ (byId("kbcc-search-input")).value.trim();
+    state.kbSearchQuery = q;
+    if (!q) {
+      state.kbSearchHits = [];
+      renderKBSearchResults();
+      return;
+    }
+    try {
+      const res = await api.searchKnowledge(q, state.kbActiveTopic, 10);
+      state.kbSearchHits = res.hits || [];
+      renderKBSearchResults();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Knowledge search failed", "err");
+    }
+  });
+
+  byId("kbcc-search-clear-btn").addEventListener("click", () => {
+    /** @type {HTMLInputElement} */ (byId("kbcc-search-input")).value = "";
+    state.kbSearchQuery = "";
+    state.kbSearchHits = [];
+    renderKBSearchResults();
+  });
+
+  byId("kbcc-note-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const titleEl = /** @type {HTMLInputElement} */ (byId("kbcc-note-title"));
+    const colEl = /** @type {HTMLInputElement} */ (byId("kbcc-note-collection"));
+    const contentEl = /** @type {HTMLTextAreaElement} */ (byId("kbcc-note-content"));
+    try {
+      const res = await api.ingestKnowledge({
+        title: titleEl.value.trim(),
+        collection: colEl.value.trim() || state.kbActiveTopic || "general",
+        content: contentEl.value.trim(),
+      });
+      titleEl.value = "";
+      contentEl.value = "";
+      showToast(
+        res.changed
+          ? `Saved "${res.document?.title}" (v${res.document?.current_version || 1}) to Knowledge Base.`
+          : `"${res.document?.title}" is already up to date.`,
+        "ok"
+      );
+      await loadKBControlCenterData();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not save note", "err");
+    }
+  });
+
+  byId("kbcc-docs-filter").addEventListener("input", (e) => {
+    state.kbDocsFilter = /** @type {HTMLInputElement} */ (e.target).value;
+    renderKBCCDocs();
   });
 
   byId("kb-topic-create-form").addEventListener("submit", async (e) => {
@@ -1583,20 +1864,604 @@ async function loadKnowledgeCollectionsForStudio() {
 
 function renderStudioKBTopicSelector() {
   const sel = /** @type {HTMLSelectElement} */ (byId("studio-kb-topic"));
+  const topSel = /** @type {HTMLSelectElement} */ (byId("topbar-kb-focus"));
   const prev = state.selectedKBCollection;
-  replaceChildren(
-    sel,
-    el("option", { value: "" }, "All Active Knowledge Bases"),
+  const buildOpts = (allLabel) => [
+    el("option", { value: "" }, allLabel),
     ...state.kbCollections.map((/** @type {any} */ c) =>
       el(
         "option",
         { value: c.name },
-        `${c.display_name || c.name} (${c.document_count || 0} docs${c.enabled === false ? " · paused" : ""})`
+        `${c.display_name || c.name} (${c.document_count || 0}${c.enabled === false ? " · paused" : ""})`
+      )
+    ),
+  ];
+  replaceChildren(sel, ...buildOpts("All Active Knowledge Bases"));
+  replaceChildren(topSel, ...buildOpts("All Active"));
+
+  const valid = state.kbCollections.some((c) => c.name === prev) ? prev : "";
+  sel.value = valid;
+  topSel.value = valid;
+  state.selectedKBCollection = valid;
+
+  const totalDocs = state.kbCollections.reduce((sum, c) => sum + (c.document_count || 0), 0);
+  byId("topbar-kb-count").textContent = String(totalDocs);
+
+  const datalist = byId("kbcc-collections-datalist");
+  replaceChildren(
+    datalist,
+    ...state.kbCollections.map((/** @type {any} */ c) => el("option", { value: c.name }))
+  );
+}
+
+/* ==================== KNOWLEDGE BASE CONTROL CENTER ==================== */
+
+async function loadWebCrawlJobsQuiet() {
+  try {
+    const res = await api.listWebCrawlJobs();
+    state.webCrawlJobs = res.jobs || [];
+    updateTopbarCrawlPill();
+    scheduleWebCrawlPollIfNeeded();
+  } catch {}
+}
+
+function updateTopbarCrawlPill() {
+  const pillEl = byId("topbar-crawl-pill");
+  const active = state.webCrawlJobs.filter(
+    (v) => v.job?.status === "queued" || v.job?.status === "running"
+  );
+  if (active.length === 0) {
+    pillEl.classList.add("hidden");
+    return;
+  }
+  const first = active[0];
+  const count = first.progress ? `${first.progress.ingested || 0}/${first.progress.max_pages || "?"}` : "active";
+  pillEl.textContent = `Absorbing (${count})…`;
+  pillEl.classList.remove("hidden");
+}
+
+function scheduleWebCrawlPollIfNeeded() {
+  const hasActive = state.webCrawlJobs.some(
+    (v) => v.job?.status === "queued" || v.job?.status === "running"
+  );
+  if (!hasActive) {
+    if (webCrawlPollTimer) {
+      window.clearTimeout(webCrawlPollTimer);
+      webCrawlPollTimer = undefined;
+    }
+    return;
+  }
+  if (webCrawlPollTimer) return;
+  webCrawlPollTimer = window.setTimeout(async () => {
+    webCrawlPollTimer = undefined;
+    const prevRunning = state.webCrawlJobs.some(
+      (v) => v.job?.status === "queued" || v.job?.status === "running"
+    );
+    try {
+      const res = await api.listWebCrawlJobs();
+      state.webCrawlJobs = res.jobs || [];
+      updateTopbarCrawlPill();
+      if (state.view === "kb") {
+        renderKBWebJobs();
+      }
+      const stillRunning = state.webCrawlJobs.some(
+        (v) => v.job?.status === "queued" || v.job?.status === "running"
+      );
+      if (prevRunning && !stillRunning) {
+        await loadKnowledgeCollectionsForStudio();
+        if (state.view === "kb") {
+          await loadKBControlCenterData();
+        }
+      } else if (stillRunning) {
+        scheduleWebCrawlPollIfNeeded();
+      }
+    } catch {
+      scheduleWebCrawlPollIfNeeded();
+    }
+  }, 2500);
+}
+
+async function loadKBControlCenterData() {
+  try {
+    const [colRes, docsRes, credRes, jobsRes] = await Promise.all([
+      api.knowledgeCollections(),
+      api.knowledgeDocuments(state.kbActiveTopic),
+      api.listCredentials(),
+      api.listWebCrawlJobs(),
+    ]);
+    state.kbCollections = colRes.collections || [];
+    state.kbDocs = docsRes.documents || [];
+    state.credentials = credRes.credentials || [];
+    state.webCrawlJobs = jobsRes.jobs || [];
+
+    if (state.kbActiveTopic && !state.kbCollections.some((c) => c.name === state.kbActiveTopic)) {
+      state.kbActiveTopic = "";
+    }
+    renderStudioKBTopicSelector();
+    updateTopbarCrawlPill();
+    scheduleWebCrawlPollIfNeeded();
+    renderKBControlCenter();
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "Failed to load Knowledge Base Control Center", "err");
+  }
+}
+
+function renderKBControlCenter() {
+  renderKBCCTopics();
+  renderKBCCCredentials();
+  renderKBWebPreview();
+  renderKBWebJobs();
+  renderKBSearchResults();
+  renderKBCCDocs();
+}
+
+function renderKBCCTopics() {
+  const wrap = byId("kbcc-topics-list");
+  byId("kbcc-topics-count").textContent = `${state.kbCollections.length} topic(s)`;
+  byId("kbcc-active-topic-label").textContent = state.kbActiveTopic
+    ? `Scope: ${state.kbActiveTopic}`
+    : "Scope: All Topics";
+
+  const totalDocs = state.kbCollections.reduce((sum, c) => sum + (c.document_count || 0), 0);
+  const allRow = el(
+    "div",
+    {
+      className: `kb-topic-row${state.kbActiveTopic === "" ? " active" : ""}`,
+      onClick: () => {
+        state.kbActiveTopic = "";
+        void loadKBControlCenterData();
+      },
+    },
+    el(
+      "div",
+      { className: "kb-topic-main" },
+      el("strong", null, "All Knowledge Bases"),
+      el("div", { className: "muted small" }, "Browse and search across every active topic")
+    ),
+    el("div", { className: "kb-topic-actions" }, pill(`${totalDocs} docs`, "info"))
+  );
+
+  const topicRows = state.kbCollections.map((/** @type {any} */ c) => {
+    const isActive = state.kbActiveTopic === c.name;
+    const toggleBtn = el(
+      "button",
+      {
+        type: "button",
+        className: "btn btn-secondary btn-sm",
+        onClick: async (e) => {
+          e.stopPropagation();
+          try {
+            await api.updateKnowledgeCollection(c.name, { enabled: !c.enabled });
+            await loadKBControlCenterData();
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : "Could not toggle topic", "err");
+          }
+        },
+      },
+      c.enabled === false ? "Paused" : "Active"
+    );
+    const delBtn = el(
+      "button",
+      {
+        type: "button",
+        className: "session-icon-btn",
+        title: "Delete topic",
+        onClick: async (e) => {
+          e.stopPropagation();
+          if (!window.confirm(`Delete Topic Knowledge Base "${c.display_name || c.name}"?`)) return;
+          try {
+            await api.deleteKnowledgeCollection(c.name);
+            if (state.kbActiveTopic === c.name) state.kbActiveTopic = "";
+            showToast(`Deleted topic "${c.display_name || c.name}".`, "ok");
+            await loadKBControlCenterData();
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : "Could not delete topic", "err");
+          }
+        },
+      },
+      "×"
+    );
+    return el(
+      "div",
+      {
+        className: `kb-topic-row${isActive ? " active" : ""}`,
+        onClick: () => {
+          state.kbActiveTopic = c.name;
+          /** @type {HTMLInputElement} */ (byId("kbcc-web-collection")).value = c.name;
+          /** @type {HTMLInputElement} */ (byId("kbcc-note-collection")).value = c.name;
+          void loadKBControlCenterData();
+        },
+      },
+      el(
+        "div",
+        { className: "kb-topic-main" },
+        el("strong", null, c.display_name || c.name),
+        c.description ? el("div", { className: "muted small" }, c.description) : null
+      ),
+      el(
+        "div",
+        { className: "kb-topic-actions" },
+        pill(`${c.document_count || 0} docs`, "purple"),
+        toggleBtn,
+        delBtn
+      )
+    );
+  });
+
+  replaceChildren(wrap, allRow, ...topicRows);
+}
+
+function renderKBCCCredentials() {
+  const selectEl = /** @type {HTMLSelectElement} */ (byId("kbcc-web-cred"));
+  const prevCred = selectEl.value;
+  replaceChildren(
+    selectEl,
+    el("option", { value: "" }, "Direct (local host network)"),
+    ...state.credentials
+      .filter((c) => c.kind === "socks5_proxy" || c.kind === "http_proxy")
+      .map((/** @type {any} */ c) =>
+        el(
+          "option",
+          { value: c.id },
+          `${c.name} (${c.provider} · ${c.endpoint || c.kind})`
+        )
+      )
+  );
+  if (state.credentials.some((c) => c.id === prevCred)) {
+    selectEl.value = prevCred;
+  }
+
+  const listWrap = byId("kbcc-cred-list");
+  if (state.credentials.length === 0) {
+    replaceChildren(
+      listWrap,
+      el("div", { className: "muted small" }, "No encrypted proxy/VPN accounts stored yet. Add your hide.me SOCKS5 account above to route web absorptions through it.")
+    );
+    return;
+  }
+
+  replaceChildren(
+    listWrap,
+    ...state.credentials.map((/** @type {any} */ c) =>
+      el(
+        "div",
+        { className: "profile-item" },
+        el(
+          "div",
+          { className: "status-row" },
+          el("strong", null, c.name),
+          el(
+            "div",
+            { className: "connector-pills" },
+            pill(c.provider || "custom", "purple"),
+            pill(c.kind === "socks5_proxy" ? "SOCKS5" : c.kind === "http_proxy" ? "HTTP Proxy" : c.kind, "info"),
+            c.has_secret ? pill("secret encrypted", "ok") : pill("no password", "unknown")
+          )
+        ),
+        el(
+          "div",
+          { className: "muted small", style: "margin-top:4px;" },
+          `${c.endpoint || "—"}` + (c.username ? ` · user: ${c.username}` : "")
+        ),
+        el(
+          "div",
+          { style: "display:flex;gap:8px;margin-top:8px;" },
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-secondary btn-sm",
+              onClick: async (e) => {
+                const btn = /** @type {HTMLButtonElement} */ (e.currentTarget);
+                btn.disabled = true;
+                btn.textContent = "Testing…";
+                try {
+                  const res = await api.testCredential(c.id);
+                  showToast(res.message || "Proxy handshake succeeded.", "ok");
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : "Proxy test failed", "err");
+                } finally {
+                  btn.disabled = false;
+                  btn.textContent = "Test Connection";
+                }
+              },
+            },
+            "Test Connection"
+          ),
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-danger btn-sm",
+              onClick: async () => {
+                if (!window.confirm(`Remove stored credential "${c.name}" from the encrypted vault?`)) return;
+                try {
+                  await api.deleteCredential(c.id);
+                  showToast(`Removed credential "${c.name}".`, "ok");
+                  await loadKBControlCenterData();
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : "Could not delete credential", "err");
+                }
+              },
+            },
+            "Remove"
+          )
+        )
       )
     )
   );
-  sel.value = state.kbCollections.some((c) => c.name === prev) ? prev : "";
-  state.selectedKBCollection = sel.value;
+}
+
+function renderKBWebPreview() {
+  const box = byId("kbcc-web-preview-box");
+  const p = state.webPreview;
+  if (!p) {
+    box.classList.add("hidden");
+    replaceChildren(box);
+    return;
+  }
+  box.classList.remove("hidden");
+  const sampleItems = (p.sample_links || []).map((/** @type {string} */ u) => el("li", null, u));
+  replaceChildren(
+    box,
+    el(
+      "div",
+      { className: "status-row" },
+      el("strong", null, p.seed_title || p.host),
+      el(
+        "div",
+        { className: "connector-pills" },
+        pill(p.robots_allowed ? "robots.txt: allowed" : "robots.txt: DISALLOWED", p.robots_allowed ? "ok" : "err"),
+        pill(`route: ${p.transport || "direct"}`, "info"),
+        pill(`jitter: ${(p.effective_min_delay_ms / 1000).toFixed(1)}–${(p.effective_max_delay_ms / 1000).toFixed(1)}s`, "purple")
+      )
+    ),
+    el(
+      "div",
+      { className: "muted small" },
+      `Scope: ${p.scope}` +
+        (p.path_prefix ? ` (${p.path_prefix})` : "") +
+        ` · Discovered ${p.in_scope_links || 0} in-scope link(s) on seed page` +
+        (p.robots_crawl_delay_sec > 0 ? ` · robots Crawl-delay: ${p.robots_crawl_delay_sec}s` : "")
+    ),
+    p.warning ? el("div", { className: "banner-warn" }, p.warning) : null,
+    sampleItems.length > 0 ? el("ul", { className: "kb-preview-links" }, ...sampleItems) : null
+  );
+}
+
+function renderKBWebJobs() {
+  const wrap = byId("kbcc-web-jobs-list");
+  byId("kbcc-web-jobs-count").textContent = `${state.webCrawlJobs.length} job(s)`;
+  if (state.webCrawlJobs.length === 0) {
+    replaceChildren(wrap, el("div", { className: "muted small" }, "No web absorptions run yet."));
+    return;
+  }
+
+  replaceChildren(
+    wrap,
+    ...state.webCrawlJobs.slice(0, 8).map((/** @type {any} */ v) => {
+      const j = v.job || {};
+      const prog = v.progress || null;
+      const running = j.status === "queued" || j.status === "running";
+      const statusVariant =
+        j.status === "succeeded" ? "ok" : j.status === "failed" ? "err" : j.status === "cancelled" ? "warn" : "info";
+
+      const logEntries = (prog?.log || []).slice(-30).reverse().map((/** @type {any} */ entry) => {
+        const dv =
+          entry.decision === "ingested"
+            ? "ok"
+            : entry.decision === "unchanged"
+            ? "info"
+            : entry.decision === "skipped_robots" || entry.decision === "skipped_blocked"
+            ? "warn"
+            : "err";
+        return el(
+          "div",
+          { className: "kb-audit-entry" },
+          pill(entry.decision, dv),
+          entry.status_code ? el("span", { className: "muted" }, String(entry.status_code)) : null,
+          el("span", null, entry.url),
+          entry.reason ? el("span", { className: "muted" }, `— ${entry.reason}`) : null
+        );
+      });
+
+      return el(
+        "div",
+        { className: "profile-item" },
+        el(
+          "div",
+          { className: "status-row" },
+          el("strong", { className: "small" }, j.name || "Web absorption"),
+          el(
+            "div",
+            { className: "connector-pills" },
+            pill(j.status || "unknown", statusVariant),
+            running
+              ? el(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn btn-danger btn-sm",
+                    onClick: async () => {
+                      try {
+                        await api.cancelWebCrawlJob(j.id);
+                        showToast("Stopping polite web absorption…", "info");
+                        await loadWebCrawlJobsQuiet();
+                        renderKBWebJobs();
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : "Could not cancel job", "err");
+                      }
+                    },
+                  },
+                  "Stop"
+                )
+              : null
+          )
+        ),
+        el("div", { className: "muted small", style: "margin-top:4px;" }, j.error ? `Error: ${j.error}` : j.message || ""),
+        prog && logEntries.length > 0
+          ? el(
+              "details",
+              { className: "kb-audit-log" },
+              el("summary", null, `Acquisition audit log (${prog.log.length} URL${prog.log.length === 1 ? "" : "s"})`),
+              el("div", { className: "kb-audit-list" }, ...logEntries)
+            )
+          : null
+      );
+    })
+  );
+}
+
+function renderKBSearchResults() {
+  const wrap = byId("kbcc-search-results");
+  const clearBtn = byId("kbcc-search-clear-btn");
+  if (!state.kbSearchQuery) {
+    wrap.classList.add("hidden");
+    clearBtn.classList.add("hidden");
+    replaceChildren(wrap);
+    return;
+  }
+  wrap.classList.remove("hidden");
+  clearBtn.classList.remove("hidden");
+
+  if (state.kbSearchHits.length === 0) {
+    replaceChildren(wrap, el("div", { className: "muted small" }, `No matching excerpts found for "${state.kbSearchQuery}".`));
+    return;
+  }
+  replaceChildren(
+    wrap,
+    ...state.kbSearchHits.map((/** @type {any} */ h) =>
+      el(
+        "div",
+        { className: "kb-hit-card" },
+        el(
+          "div",
+          { className: "status-row" },
+          el("strong", null, h.title || "Document"),
+          el(
+            "div",
+            { className: "connector-pills" },
+            pill(h.collection || "general", "purple"),
+            pill(`v${h.version || 1} · sec ${(h.chunk_index ?? 0) + 1}`, "info")
+          )
+        ),
+        h.citation ? el("div", { className: "muted small" }, h.citation) : null,
+        h.source_ref && /^https?:\/\//i.test(h.source_ref)
+          ? el("div", { className: "small" }, el("a", { href: h.source_ref, target: "_blank", rel: "noreferrer", className: "md-link" }, h.source_ref))
+          : null,
+        el("div", { className: "kb-hit-excerpt" }, h.excerpt || "")
+      )
+    )
+  );
+}
+
+function renderKBCCDocs() {
+  const wrap = byId("kbcc-docs-body");
+  const titleEl = byId("kbcc-docs-title");
+  const countEl = byId("kbcc-docs-count");
+  titleEl.textContent = state.kbActiveTopic
+    ? `Curated Documents — ${state.kbActiveTopic}`
+    : "Curated Documents — All Topics";
+
+  const filter = state.kbDocsFilter.trim().toLowerCase();
+  const visible = filter
+    ? state.kbDocs.filter((d) =>
+        `${d.title || ""} ${d.collection || ""} ${d.source_ref || ""} ${d.excerpt || ""}`
+          .toLowerCase()
+          .includes(filter)
+      )
+    : state.kbDocs;
+
+  countEl.textContent = filter ? `${visible.length}/${state.kbDocs.length} docs` : `${state.kbDocs.length} doc(s)`;
+
+  if (visible.length === 0) {
+    replaceChildren(
+      wrap,
+      el(
+        "div",
+        { className: "empty-state" },
+        filter
+          ? "No documents match your filter."
+          : "No documents in this Topic Knowledge Base yet. Drop a web link on the left or add a manual note above."
+      )
+    );
+    return;
+  }
+
+  replaceChildren(
+    wrap,
+    el(
+      "table",
+      null,
+      el(
+        "thead",
+        null,
+        el(
+          "tr",
+          null,
+          el("th", null, "Title & Source"),
+          el("th", null, "Topic"),
+          el("th", null, "Ver"),
+          el("th", null, "Excerpt"),
+          el("th", null, "")
+        )
+      ),
+      el(
+        "tbody",
+        null,
+        ...visible.map((/** @type {any} */ d) => {
+          const sourceNode =
+            d.source_type === "web" && d.source_ref
+              ? el(
+                  "div",
+                  { className: "small" },
+                  el(
+                    "a",
+                    {
+                      href: d.source_ref,
+                      target: "_blank",
+                      rel: "noreferrer",
+                      className: "md-link",
+                    },
+                    d.source_ref
+                  )
+                )
+              : el("div", { className: "muted small" }, d.source_ref || d.source_type || "note");
+
+          return el(
+            "tr",
+            null,
+            el("td", null, el("strong", null, d.title), sourceNode),
+            el("td", null, pill(d.collection || "general", "purple")),
+            el("td", { className: "small" }, `v${d.current_version || 1}`),
+            el("td", { className: "small muted" }, d.excerpt || ""),
+            el(
+              "td",
+              null,
+              el(
+                "button",
+                {
+                  type: "button",
+                  className: "btn btn-danger btn-sm",
+                  onClick: async () => {
+                    if (!window.confirm(`Remove "${d.title}" from Knowledge Base?`)) return;
+                    try {
+                      await api.deleteKnowledgeDocument(d.id);
+                      showToast(`Removed "${d.title}".`, "ok");
+                      await loadKBControlCenterData();
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : "Could not remove document", "err");
+                    }
+                  },
+                },
+                "Remove"
+              )
+            )
+          );
+        })
+      )
+    )
+  );
 }
 
 async function loadMemoryData() {

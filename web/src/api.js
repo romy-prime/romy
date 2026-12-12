@@ -337,4 +337,63 @@ export class RomyCoreClient {
   ingestKnowledge(payload) {
     return this.request("POST", "/knowledge/ingest", payload);
   }
+
+  /**
+   * @param {string} query
+   * @param {string} [collection]
+   * @param {number} [limit]
+   * @returns {Promise<{ ok: boolean, hits: any[] }>}
+   */
+  searchKnowledge(query, collection = "", limit = 10) {
+    const params = new URLSearchParams();
+    params.set("q", query);
+    if (collection) params.set("collection", collection);
+    params.set("limit", String(limit));
+    return this.request("GET", `/knowledge/search?${params.toString()}`);
+  }
+
+  /** @returns {Promise<{ ok: boolean, credentials: any[] }>} */
+  listCredentials() {
+    return this.request("GET", "/credentials");
+  }
+
+  /** @param {object} payload @returns {Promise<{ ok: boolean, credential: any }>} */
+  putCredential(payload) {
+    return this.request("POST", "/credentials", payload);
+  }
+
+  /** @param {string} id */
+  deleteCredential(id) {
+    return this.request("DELETE", `/credentials/${encodeURIComponent(id)}`);
+  }
+
+  /** @param {string} id @returns {Promise<{ ok: boolean, message: string }>} */
+  testCredential(id) {
+    return this.request("POST", `/credentials/${encodeURIComponent(id)}/test`, {});
+  }
+
+  /** @param {object} payload @returns {Promise<{ ok: boolean, preview: any }>} */
+  previewWebAcquire(payload) {
+    return this.request("POST", "/knowledge/web/preview", payload);
+  }
+
+  /** @param {object} payload @returns {Promise<{ ok: boolean, job: any }>} */
+  startWebCrawl(payload) {
+    return this.request("POST", "/knowledge/web/crawl", payload);
+  }
+
+  /** @returns {Promise<{ ok: boolean, jobs: any[] }>} */
+  listWebCrawlJobs() {
+    return this.request("GET", "/knowledge/web/jobs");
+  }
+
+  /** @param {string} id @returns {Promise<{ ok: boolean, view: any }>} */
+  getWebCrawlJob(id) {
+    return this.request("GET", `/knowledge/web/jobs/${encodeURIComponent(id)}`);
+  }
+
+  /** @param {string} id @returns {Promise<{ ok: boolean, message: string }>} */
+  cancelWebCrawlJob(id) {
+    return this.request("POST", `/knowledge/web/jobs/${encodeURIComponent(id)}/cancel`, {});
+  }
 }

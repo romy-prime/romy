@@ -21,6 +21,7 @@ import (
 	"romy/internal/config"
 	"romy/internal/connectors"
 	"romy/internal/connectors/native"
+	"romy/internal/credentials"
 	"romy/internal/hardware"
 	"romy/internal/jobs"
 	"romy/internal/memory"
@@ -30,6 +31,7 @@ import (
 	"romy/internal/runtimes"
 	"romy/internal/sessions"
 	"romy/internal/storage"
+	"romy/internal/webacquire"
 )
 
 type Service struct {
@@ -38,6 +40,7 @@ type Service struct {
 	Ownership             *ownership.Ledger
 	Sessions              *sessions.Store
 	Memory                *memory.Engine
+	Credentials           *credentials.Store
 	Providers             *providers.Registry
 	ConnectorExecution    *connectors.ExecutionRegistry
 	ConnectorObservations *connectors.ObservationStore
@@ -45,8 +48,10 @@ type Service struct {
 	ObserveExecution      func(context.Context, string) hardware.ExecutionObservation
 	StoreCoordinator      *storage.Coordinator
 
-	stateDir string
-	memoryMu sync.RWMutex
+	stateDir     string
+	memoryMu     sync.RWMutex
+	webCrawlMu   sync.RWMutex
+	webCrawlLogs map[string]webacquire.CrawlProgress
 
 	pullsMu     sync.Mutex
 	pullCancels map[string]context.CancelFunc
@@ -106,7 +111,12 @@ func NewServiceWithAdapters(configPath, jobsPath string, providerAdapters []prov
 	if err != nil {
 		return nil, fmt.Errorf("initialize SQLite session store: %w", err)
 	}
-	s := &Service{Config: store, Jobs: jm, Ownership: ledger, Sessions: sessionStore, Providers: providerRegistry, ConnectorExecution: connectorExecution, ConnectorObservations: connectors.NewObservationStore(), RuntimeManager: runtimes.NewManager(store), ObserveExecution: hardware.ObserveBackendExecution, StoreCoordinator: storage.NewCoordinator(lockDir), stateDir: stateDir, pullCancels: make(map[string]context.CancelFunc)}
+	credStore, err := credentials.Open(stateDir)
+	if err != nil {
+		_ = sessionStore.Close()
+		return nil, fmt.Errorf("initialize encrypted credential store: %w", err)
+	}
+	s := &Service{Config: store, Jobs: jm, Ownership: ledger, Sessions: sessionStore, Credentials: credStore, Providers: providerRegistry, ConnectorExecution: connectorExecution, ConnectorObservations: connectors.NewObservationStore(), RuntimeManager: runtimes.NewManager(store), ObserveExecution: hardware.ObserveBackendExecution, StoreCoordinator: storage.NewCoordinator(lockDir), stateDir: stateDir, webCrawlLogs: make(map[string]webacquire.CrawlProgress), pullCancels: make(map[string]context.CancelFunc)}
 	if err := s.ReloadMemoryEngine(); err != nil {
 		_ = sessionStore.Close()
 		return nil, fmt.Errorf("initialize 5-layer memory engine: %w", err)
@@ -908,7 +918,7 @@ func (s *Service) CancelJob(jobID string) error {
 	if !ok {
 		return fmt.Errorf("job %q not found", jobID)
 	}
-	if job.Type != "model.install" && job.Type != "model.import" && job.Type != "catalog.install" {
+	if job.Type != "model.install" && job.Type != "model.import" && job.Type != "catalog.install" && job.Type != "knowledge.crawl" {
 		return fmt.Errorf("cancellation is not yet supported for job type %q", job.Type)
 	}
 	if job.Status != "queued" && job.Status != "running" {
