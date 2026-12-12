@@ -278,14 +278,13 @@ async function loadCatalogueAndPipelines() {
 
 async function loadSystemData() {
   try {
-    const [hw, rt, jobs] = await Promise.all([
+    const [hw, rt] = await Promise.all([
       api.hardware(),
       api.runtime(),
-      api.jobs(),
+      loadUnifiedJobs(true),
     ]);
     state.hardware = hw.hardware;
     state.runtime = rt.runtime;
-    state.jobs = jobs.jobs || [];
     renderSystemView();
   } catch (err) {
     showToast(err instanceof Error ? err.message : "Failed to load activity data", "err");
@@ -461,14 +460,7 @@ async function refreshAll() {
     loadKnowledgeCollectionsForStudio(),
     loadWebCrawlJobsQuiet(),
     loadConnectionsQuiet(),
-    api.jobs(40).then((res) => {
-      state.jobs = res.jobs || [];
-      const jobsBadge = document.getElementById("sidebar-jobs-count");
-      if (jobsBadge) {
-        const running = state.jobs.filter((j) => j.status === "running" || j.status === "queued").length;
-        jobsBadge.textContent = running > 0 ? `${running} run` : String(state.jobs.length);
-      }
-    }).catch(() => {}),
+    loadUnifiedJobs(true).catch(() => {}),
   ]);
   if (state.view === "system") {
     await loadSystemData();
@@ -1444,49 +1436,418 @@ function renderSystemView() {
     }
   }
 
-  const jobsBadge = document.getElementById("sidebar-jobs-count");
-  if (jobsBadge) {
-    const running = (state.jobs || []).filter((j) => j.status === "running" || j.status === "queued").length;
-    jobsBadge.textContent = running > 0 ? `${running} run` : String((state.jobs || []).length);
+  renderUnifiedJobsPanel();
+}
+
+/* ==================== UNIFIED JOBS CONTROL CENTER ==================== */
+const unifiedJobsUI = {
+  filter: "all",
+  /** @type {any[]} */
+  items: [],
+  /** @type {number | null} */
+  pollTimer: null,
+};
+
+function isUnifiedJobActive(status) {
+  const s = String(status || "").toLowerCase();
+  return s === "running" || s === "queued" || s === "buffering" || s === "starting" || s === "active";
+}
+
+function normalizeUnifiedJobs(coreJobs, restoreJobs, webJobs, visionJobs, cinemaSessions) {
+  /** @type {any[]} */
+  const items = [];
+  const webIds = new Set();
+  const visionIds = new Set();
+  const hasRestoreEntries = Array.isArray(restoreJobs) && restoreJobs.length > 0;
+
+  for (const rj of restoreJobs || []) {
+    const active = isUnifiedJobActive(rj.status);
+    const eta = formatRestoreETA(rj.eta_sec);
+    const metaParts = [
+      `${rj.target_height || 1080}p`,
+      (rj.mode_requested || "auto").toUpperCase(),
+      rj.files_total > 1 ? `Batch ${rj.files_done || 0}/${rj.files_total}` : "",
+      active && rj.frames_total > 0 ? `${rj.frames_done || 0}/${rj.frames_total} frames` : "",
+      rj.fps > 0 ? `${Number(rj.fps).toFixed(1)} fps` : "",
+      active && eta ? `ETA ${eta}` : "",
+    ].filter(Boolean);
+    items.push({
+      uid: `restore:${rj.id}`,
+      id: rj.id,
+      category: "restore",
+      categoryLabel: "🎞 Video Restore",
+      title: `${rj.display_name || rj.input_path || rj.id}${rj.preview_sec > 0 ? ` (${rj.preview_sec}s Preview)` : ""}`,
+      status: rj.status || "running",
+      active,
+      progress: Number(rj.percent) || (rj.status === "completed" ? 100 : 0),
+      message: rj.message || "",
+      error: rj.error || "",
+      meta: metaParts.join(" · "),
+      updatedAt: rj.updated_at || rj.created_at || "",
+      canCancel: active,
+      canClear: !active,
+      openTarget: "restore",
+      openLabel: "Open Studio",
+      raw: rj,
+    });
   }
-  const jobsBody = byId("jobs-body");
-  if (!state.jobs || state.jobs.length === 0) {
-    replaceChildren(jobsBody, el("div", { className: "empty-state" }, "No jobs recorded yet."));
+
+  for (const v of webJobs || []) {
+    const j = v.job || {};
+    const prog = v.progress || null;
+    if (j.id) webIds.add(j.id);
+    const active = isUnifiedJobActive(j.status);
+    const metaParts = [];
+    if (prog) {
+      if (prog.pages_ingested || prog.pages_crawled) {
+        metaParts.push(`${prog.pages_ingested || 0} ingested / ${prog.pages_crawled || 0} crawled`);
+      }
+      if (prog.pages_skipped) metaParts.push(`${prog.pages_skipped} skipped`);
+    }
+    items.push({
+      uid: `web:${j.id}`,
+      id: j.id,
+      category: "web",
+      categoryLabel: "🌐 Web Absorb",
+      title: j.name || "Web Absorption",
+      status: j.status || "unknown",
+      active,
+      progress: Number(j.progress) || (j.status === "succeeded" ? 100 : 0),
+      message: j.message || "",
+      error: j.error || "",
+      meta: metaParts.join(" · "),
+      updatedAt: j.updated_at || j.created_at || "",
+      canCancel: active,
+      canClear: false,
+      openTarget: "kb-web",
+      openLabel: "Open Web Absorb",
+      auditLog: prog?.log || [],
+      raw: v,
+    });
+  }
+
+  for (const vj of visionJobs || []) {
+    if (vj.id) visionIds.add(vj.id);
+    const active = isUnifiedJobActive(vj.status);
+    items.push({
+      uid: `vision:${vj.id}`,
+      id: vj.id,
+      category: "vision",
+      categoryLabel: "👁 Vision Intake",
+      title: vj.name || "Vision 2nd Pass",
+      status: vj.status || "unknown",
+      active,
+      progress: Number(vj.progress) || (vj.status === "succeeded" ? 100 : 0),
+      message: vj.message || "",
+      error: vj.error || "",
+      meta: vj.type || "",
+      updatedAt: vj.updated_at || vj.created_at || "",
+      canCancel: active,
+      canClear: false,
+      openTarget: "kb-add",
+      openLabel: "Open KB Intake",
+      raw: vj,
+    });
+  }
+
+  for (const cs of cinemaSessions || []) {
+    const active = isUnifiedJobActive(cs.status);
+    const segs = Array.isArray(cs.segments) ? cs.segments.length : Number(cs.ready_segments || 0);
+    items.push({
+      uid: `cinema:${cs.id}`,
+      id: cs.id,
+      category: "cinema",
+      categoryLabel: "🎬 Live Cinema",
+      title: cs.title || cs.source_url || cs.id,
+      status: cs.status || "unknown",
+      active,
+      progress: Number(cs.buffer_percent) || (cs.status === "completed" ? 100 : 0),
+      message: cs.status_note || cs.message || `${segs} buffered segment(s)`,
+      error: cs.error || "",
+      meta: [cs.source_mode || "", `${segs} segment(s)`].filter(Boolean).join(" · "),
+      updatedAt: cs.updated_at || cs.created_at || "",
+      canCancel: active,
+      canClear: false,
+      openTarget: "dub-cinema",
+      openLabel: "Open Cinema",
+      raw: cs,
+    });
+  }
+
+  for (const cj of coreJobs || []) {
+    const t = String(cj.type || "").toLowerCase();
+    // Deduplicate specialized jobs already shown with richer controls above
+    if (webIds.has(cj.id) || visionIds.has(cj.id)) continue;
+    if (t === "video.restore" && hasRestoreEntries) continue;
+    const active = isUnifiedJobActive(cj.status);
+    items.push({
+      uid: `core:${cj.id}`,
+      id: cj.id,
+      category: "core",
+      categoryLabel: "⚙ Core",
+      title: cj.name || cj.type || cj.id,
+      status: cj.status || "unknown",
+      active,
+      progress: Number(cj.progress) || (cj.status === "succeeded" ? 100 : 0),
+      message: cj.message || "",
+      error: cj.error || "",
+      meta: cj.type || "",
+      updatedAt: cj.updated_at || cj.created_at || "",
+      canCancel: active,
+      canClear: false,
+      openTarget: "",
+      openLabel: "",
+      raw: cj,
+    });
+  }
+
+  items.sort((a, b) => {
+    if (a.active !== b.active) return a.active ? -1 : 1;
+    const ta = Date.parse(a.updatedAt || "") || 0;
+    const tb = Date.parse(b.updatedAt || "") || 0;
+    return tb - ta;
+  });
+  return items;
+}
+
+function updateUnifiedJobsBadge() {
+  const jobsBadge = document.getElementById("sidebar-jobs-count");
+  if (!jobsBadge) return;
+  const activeCount = unifiedJobsUI.items.filter((i) => i.active).length;
+  jobsBadge.textContent = activeCount > 0 ? `${activeCount} run` : String(unifiedJobsUI.items.length);
+}
+
+function ensureUnifiedJobsPolling(hasActive) {
+  const shouldPoll = hasActive || state.view === "system";
+  if (shouldPoll && unifiedJobsUI.pollTimer === null) {
+    unifiedJobsUI.pollTimer = window.setInterval(() => {
+      if (state.view === "system" || unifiedJobsUI.items.some((i) => i.active)) {
+        void loadUnifiedJobs(true);
+      } else {
+        ensureUnifiedJobsPolling(false);
+      }
+    }, 2500);
+  } else if (!shouldPoll && unifiedJobsUI.pollTimer !== null) {
+    window.clearInterval(unifiedJobsUI.pollTimer);
+    unifiedJobsUI.pollTimer = null;
+  }
+}
+
+async function loadUnifiedJobs(quiet = false) {
+  try {
+    const [coreRes, restoreRes, webRes, visionRes, cinemaRes] = await Promise.all([
+      api.jobs().catch(() => ({ jobs: [] })),
+      api.listRestoreJobs().catch(() => ({ jobs: [] })),
+      api.listWebCrawlJobs().catch(() => ({ jobs: [] })),
+      api.listVisionIntakeJobs().catch(() => ({ jobs: [] })),
+      api.listCinemaSessions().catch(() => ({ sessions: [] })),
+    ]);
+    state.jobs = coreRes.jobs || [];
+    state.webCrawlJobs = webRes.jobs || [];
+    state.visionJobs = visionRes.jobs || [];
+    unifiedJobsUI.items = normalizeUnifiedJobs(
+      state.jobs,
+      restoreRes.jobs || [],
+      state.webCrawlJobs,
+      state.visionJobs,
+      cinemaRes.sessions || []
+    );
+    updateUnifiedJobsBadge();
+    if (state.view === "system") {
+      renderUnifiedJobsPanel();
+    }
+    if (state.view === "restore") {
+      renderRestoreJobs(restoreRes.jobs || []);
+    }
+    ensureUnifiedJobsPolling(unifiedJobsUI.items.some((i) => i.active));
+  } catch (err) {
+    if (!quiet) {
+      showToast(err instanceof Error ? err.message : "Failed to load unified jobs", "err");
+    }
+  }
+}
+
+function openUnifiedJobs(filter = "all") {
+  unifiedJobsUI.filter = filter || "all";
+  setView("system");
+  renderUnifiedJobsPanel();
+  void loadUnifiedJobs(true);
+}
+
+function renderUnifiedJobsPanel() {
+  const wrap = document.getElementById("jobs-body");
+  const summaryEl = document.getElementById("unified-jobs-summary");
+  if (!wrap) return;
+
+  const all = unifiedJobsUI.items || [];
+  const counts = {
+    all: all.length,
+    active: all.filter((i) => i.active).length,
+    restore: all.filter((i) => i.category === "restore").length,
+    web: all.filter((i) => i.category === "web").length,
+    vision: all.filter((i) => i.category === "vision").length,
+    cinema: all.filter((i) => i.category === "cinema").length,
+    core: all.filter((i) => i.category === "core").length,
+  };
+
+  document.querySelectorAll("#unified-jobs-filters [data-jobs-filter]").forEach((btn) => {
+    const f = btn.getAttribute("data-jobs-filter") || "all";
+    btn.classList.toggle("active", f === unifiedJobsUI.filter);
+    const baseLabels = {
+      all: "All",
+      active: "Active",
+      restore: "🎞 Restore",
+      web: "🌐 Web",
+      vision: "👁 Vision",
+      cinema: "🎬 Cinema",
+      core: "⚙ Core",
+    };
+    const c = counts[f] ?? 0;
+    btn.textContent = c > 0 ? `${baseLabels[f] || f} (${c})` : (baseLabels[f] || f);
+  });
+
+  if (summaryEl) {
+    summaryEl.textContent = counts.active > 0
+      ? `${counts.active} active · ${counts.all} total job(s) across all Romy subsystems`
+      : `${counts.all} total job(s) across Video Restore, Web Absorb, Vision, Cinema & Core`;
+  }
+
+  const visible = all.filter((i) => {
+    if (unifiedJobsUI.filter === "all") return true;
+    if (unifiedJobsUI.filter === "active") return i.active;
+    return i.category === unifiedJobsUI.filter;
+  });
+
+  if (visible.length === 0) {
+    wrap.innerHTML = `<div class="empty-state">No jobs match this filter.</div>`;
     return;
   }
-  const jobRows = state.jobs.map((j) =>
-    el(
-      "tr",
-      null,
-      el("td", null, el("code", null, String(j.id || "").slice(0, 12))),
-      el("td", null, j.type || "—"),
-      el("td", null, pill(j.status || "unknown", j.status === "succeeded" ? "ok" : j.status === "failed" ? "err" : "info")),
-      el("td", { className: "small muted" }, j.message || "—"),
-      el("td", { className: "muted small" }, formatTime(j.updated_at || j.created_at))
-    )
-  );
 
-  replaceChildren(
-    jobsBody,
-    el(
-      "table",
-      null,
-      el(
-        "thead",
-        null,
-        el(
-          "tr",
-          null,
-          el("th", null, "Job"),
-          el("th", null, "Type"),
-          el("th", null, "Status"),
-          el("th", null, "Message"),
-          el("th", null, "Updated")
-        )
-      ),
-      el("tbody", null, ...jobRows)
-    )
-  );
+  wrap.innerHTML = visible.map((item) => {
+    const st = String(item.status || "unknown").toLowerCase();
+    const pillClass =
+      st === "succeeded" || st === "completed" ? "pill-ok" :
+      st === "failed" || st === "error" ? "pill-err" :
+      st === "cancelled" || st === "stopped" ? "pill-warn" : "pill-info";
+    const pct = Math.max(0, Math.min(100, Number(item.progress) || 0));
+
+    let extraHTML = "";
+    if (item.category === "restore" && Array.isArray(item.raw?.outputs) && item.raw.outputs.length > 0) {
+      const links = item.raw.outputs.map((o) => {
+        const idx = Number(o.index || 0);
+        const dlURL = `/api/v1/restore/jobs/${encodeURIComponent(item.id)}/files/${idx}/video?download=1`;
+        const cmpURL = `/api/v1/restore/jobs/${encodeURIComponent(item.id)}/files/${idx}/compare.jpg`;
+        return `<div class="ujob-meta" style="margin-top:4px;">
+          <strong>${escapeHtml(o.source_file || "Output")}</strong>
+          <span>${escapeHtml(`${o.target_width || 0}×${o.target_height || 0} · ${o.size_mb ?? 0} MB`)}</span>
+          <a class="btn btn-secondary btn-sm" href="${dlURL}" download>⬇ MP4</a>
+          ${o.has_compare ? `<a class="btn btn-secondary btn-sm" href="${cmpURL}" target="_blank" rel="noopener">🖼 Before/After</a>` : ""}
+        </div>`;
+      }).join("");
+      extraHTML = `<details><summary class="small muted" style="cursor:pointer;">Restored outputs (${item.raw.outputs.length})</summary>${links}</details>`;
+    } else if (item.category === "web" && Array.isArray(item.auditLog) && item.auditLog.length > 0) {
+      const entries = item.auditLog.slice(-25).reverse().map((e) =>
+        `<div class="kb-audit-entry"><span class="pill ${e.decision === "ingested" ? "pill-ok" : e.decision === "unchanged" ? "pill-info" : "pill-warn"}">${escapeHtml(e.decision || "")}</span><span>${escapeHtml(e.url || "")}</span>${e.reason ? `<span class="muted">— ${escapeHtml(e.reason)}</span>` : ""}</div>`
+      ).join("");
+      extraHTML = `<details class="kb-audit-log"><summary>Acquisition audit log (${item.auditLog.length} URL${item.auditLog.length === 1 ? "" : "s"})</summary><div class="kb-audit-list">${entries}</div></details>`;
+    }
+
+    return `
+      <div class="ujob-card ${item.active ? "ujob-running" : ""}" data-ujob-uid="${escapeHtml(item.uid)}">
+        <div class="ujob-head">
+          <div>
+            <div class="ujob-title-row">
+              <span class="pill pill-purple">${escapeHtml(item.categoryLabel)}</span>
+              <span class="pill ${pillClass}">${escapeHtml(item.status)}</span>
+              <span class="ujob-title">${escapeHtml(item.title)}</span>
+            </div>
+            <div class="ujob-meta" style="margin-top:4px;">
+              ${item.meta ? `<span>${escapeHtml(item.meta)}</span>` : ""}
+              ${item.updatedAt ? `<span>· ${escapeHtml(formatTime(item.updatedAt))}</span>` : ""}
+            </div>
+          </div>
+          <div class="ujob-actions">
+            ${item.openTarget ? `<button type="button" class="btn btn-secondary btn-sm" data-ujob-open="${escapeHtml(item.openTarget)}">↗ ${escapeHtml(item.openLabel || "Open")}</button>` : ""}
+            ${item.canCancel ? `<button type="button" class="btn btn-danger btn-sm" data-ujob-cancel="${escapeHtml(item.category)}" data-ujob-id="${escapeHtml(item.id)}">⏹ Stop</button>` : ""}
+            ${item.canClear ? `<button type="button" class="btn btn-secondary btn-sm" data-ujob-clear="${escapeHtml(item.category)}" data-ujob-id="${escapeHtml(item.id)}">✕ Clear</button>` : ""}
+          </div>
+        </div>
+        ${item.active ? `
+          <div class="restore-progress-track"><div class="restore-progress-fill" style="width:${pct.toFixed(1)}%;"></div></div>
+        ` : ""}
+        ${item.message ? `<div class="muted small">${escapeHtml(item.message)}</div>` : ""}
+        ${item.error ? `<div class="small" style="color:#f87171;word-break:break-word;">${escapeHtml(item.error)}</div>` : ""}
+        ${extraHTML}
+      </div>
+    `;
+  }).join("");
+}
+
+function bindUnifiedJobsEvents() {
+  document.getElementById("unified-jobs-filters")?.addEventListener("click", (ev) => {
+    const btn = /** @type {HTMLElement | null} */ (ev.target)?.closest("[data-jobs-filter]");
+    if (!btn) return;
+    unifiedJobsUI.filter = btn.getAttribute("data-jobs-filter") || "all";
+    renderUnifiedJobsPanel();
+  });
+
+  document.addEventListener("click", (ev) => {
+    const btn = /** @type {HTMLElement | null} */ (ev.target)?.closest("[data-open-jobs-filter]");
+    if (!btn) return;
+    openUnifiedJobs(btn.getAttribute("data-open-jobs-filter") || "all");
+  });
+
+  document.getElementById("jobs-body")?.addEventListener("click", async (ev) => {
+    const target = /** @type {HTMLElement | null} */ (ev.target);
+    const openBtn = target?.closest("[data-ujob-open]");
+    if (openBtn) {
+      const dest = openBtn.getAttribute("data-ujob-open") || "";
+      if (dest === "restore") {
+        setView("restore");
+      } else if (dest === "kb-web") {
+        setView("kb");
+        setKBSubTab("web");
+      } else if (dest === "kb-add") {
+        setView("kb");
+        setKBSubTab("add");
+      } else if (dest === "dub-cinema") {
+        setView("dub");
+        document.querySelector('.dub-subtab[data-dub-tab="cinema"]')?.dispatchEvent(new Event("click"));
+      }
+      return;
+    }
+
+    const cancelBtn = target?.closest("[data-ujob-cancel]");
+    if (cancelBtn) {
+      const cat = cancelBtn.getAttribute("data-ujob-cancel");
+      const id = cancelBtn.getAttribute("data-ujob-id");
+      if (!id) return;
+      try {
+        if (cat === "restore") await api.cancelRestoreJob(id);
+        else if (cat === "web") await api.cancelWebCrawlJob(id);
+        else if (cat === "cinema") await api.stopCinemaSession(id, false);
+        else await api.cancelJob(id);
+        showToast("Stopping job…", "info");
+        await loadUnifiedJobs(true);
+      } catch (err) {
+        showToast(`Could not stop job: ${err?.message || err}`, "err");
+      }
+      return;
+    }
+
+    const clearBtn = target?.closest("[data-ujob-clear]");
+    if (clearBtn) {
+      const cat = clearBtn.getAttribute("data-ujob-clear");
+      const id = clearBtn.getAttribute("data-ujob-id");
+      if (!id) return;
+      try {
+        if (cat === "restore") await api.deleteRestoreJob(id);
+        await loadUnifiedJobs(true);
+      } catch (err) {
+        showToast(`Could not clear job: ${err?.message || err}`, "err");
+      }
+    }
+  });
 }
 
 /* ==================== WIRING & BOOTSTRAP ==================== */
@@ -1539,8 +1900,7 @@ function bindEvents() {
   });
 
   byId("topbar-crawl-pill").addEventListener("click", () => {
-    setView("kb");
-    setKBSubTab("web");
+    openUnifiedJobs("web");
   });
 
   document.querySelectorAll(".kb-subtab").forEach((btn) => {
@@ -2763,22 +3123,16 @@ function renderKBIntakeCapabilitiesAndVisionJobs() {
     replaceChildren(jobsWrap, el("div", { className: "muted small" }, "No Vision 2nd-pass jobs yet. Drop an image, PDF, or 3D .stl file above."));
     return;
   }
+  const latestV = state.visionJobs[0];
   replaceChildren(
     jobsWrap,
-    ...state.visionJobs.slice(0, 8).map((/** @type {any} */ j) => {
-      const sv = j.status === "succeeded" ? "ok" : j.status === "failed" ? "err" : j.status === "cancelled" ? "warn" : "info";
-      return el(
-        "div",
-        { className: "profile-item" },
-        el(
-          "div",
-          { className: "status-row" },
-          el("strong", { className: "small" }, j.name || "Vision 2nd Pass"),
-          pill(j.status || "unknown", sv)
-        ),
-        el("div", { className: "muted small", style: "margin-top:3px;" }, j.error ? `Error: ${j.error}` : j.message || "")
-      );
-    })
+    el(
+      "div",
+      { className: "muted small" },
+      activeCnt > 0
+        ? `${activeCnt} Vision 2nd-pass job(s) running · Latest: ${latestV.name || "Vision"} (${latestV.status})`
+        : `${state.visionJobs.length} recorded · Latest: ${latestV.name || "Vision"} (${latestV.status})`
+    )
   );
 }
 
@@ -3252,82 +3606,20 @@ function renderKBWebJobs() {
     subJobsEl.textContent = activeCnt > 0 ? `${activeCnt} running` : String(state.webCrawlJobs.length);
   }
   if (state.webCrawlJobs.length === 0) {
-    replaceChildren(wrap, el("div", { className: "muted small" }, "No web absorptions run yet."));
+    replaceChildren(wrap, el("div", { className: "muted small" }, "No web absorptions run yet. Queue progress, logs, and cancel controls live in Settings & Jobs."));
     return;
   }
-
+  const activeWeb = state.webCrawlJobs.filter((v) => v.job?.status === "queued" || v.job?.status === "running");
+  const latestW = state.webCrawlJobs[0]?.job || {};
   replaceChildren(
     wrap,
-    ...state.webCrawlJobs.slice(0, 8).map((/** @type {any} */ v) => {
-      const j = v.job || {};
-      const prog = v.progress || null;
-      const running = j.status === "queued" || j.status === "running";
-      const statusVariant =
-        j.status === "succeeded" ? "ok" : j.status === "failed" ? "err" : j.status === "cancelled" ? "warn" : "info";
-
-      const logEntries = (prog?.log || []).slice(-30).reverse().map((/** @type {any} */ entry) => {
-        const dv =
-          entry.decision === "ingested"
-            ? "ok"
-            : entry.decision === "unchanged"
-            ? "info"
-            : entry.decision === "skipped_robots" || entry.decision === "skipped_blocked"
-            ? "warn"
-            : "err";
-        return el(
-          "div",
-          { className: "kb-audit-entry" },
-          pill(entry.decision, dv),
-          entry.status_code ? el("span", { className: "muted" }, String(entry.status_code)) : null,
-          el("span", null, entry.url),
-          entry.reason ? el("span", { className: "muted" }, `— ${entry.reason}`) : null
-        );
-      });
-
-      return el(
-        "div",
-        { className: "profile-item" },
-        el(
-          "div",
-          { className: "status-row" },
-          el("strong", { className: "small" }, j.name || "Web absorption"),
-          el(
-            "div",
-            { className: "connector-pills" },
-            pill(j.status || "unknown", statusVariant),
-            running
-              ? el(
-                  "button",
-                  {
-                    type: "button",
-                    className: "btn btn-danger btn-sm",
-                    onClick: async () => {
-                      try {
-                        await api.cancelWebCrawlJob(j.id);
-                        showToast("Stopping polite web absorption…", "info");
-                        await loadWebCrawlJobsQuiet();
-                        renderKBWebJobs();
-                      } catch (err) {
-                        showToast(err instanceof Error ? err.message : "Could not cancel job", "err");
-                      }
-                    },
-                  },
-                  "Stop"
-                )
-              : null
-          )
-        ),
-        el("div", { className: "muted small", style: "margin-top:4px;" }, j.error ? `Error: ${j.error}` : j.message || ""),
-        prog && logEntries.length > 0
-          ? el(
-              "details",
-              { className: "kb-audit-log" },
-              el("summary", null, `Acquisition audit log (${prog.log.length} URL${prog.log.length === 1 ? "" : "s"})`),
-              el("div", { className: "kb-audit-list" }, ...logEntries)
-            )
-          : null
-      );
-    })
+    el(
+      "div",
+      { className: "muted small" },
+      activeWeb.length > 0
+        ? `${activeWeb.length} active web absorption(s) running · Latest: ${latestW.name || "Web absorption"} — ${latestW.message || latestW.status}`
+        : `${state.webCrawlJobs.length} web absorption(s) recorded · Latest: ${latestW.name || "Web absorption"} (${latestW.status || "done"})`
+    )
   );
 }
 
@@ -6046,102 +6338,52 @@ function renderRestoreJobs(jobs) {
   restoreUI.jobs = Array.isArray(jobs) ? jobs : [];
   const countEl = document.getElementById("restore-jobs-count");
   const listEl = document.getElementById("restore-jobs-list");
+  const bannerEl = document.getElementById("restore-active-banner");
   if (!listEl) return;
+
+  const runningJobs = restoreUI.jobs.filter((j) => j.status === "running" || j.status === "queued");
+  const completedOutputsCount = restoreUI.jobs.reduce((acc, j) => acc + (Array.isArray(j.outputs) ? j.outputs.length : 0), 0);
+
   if (countEl) {
-    countEl.textContent = `${restoreUI.jobs.length} ${restoreUI.jobs.length === 1 ? "job" : "jobs"}`;
+    countEl.textContent = runningJobs.length > 0
+      ? `${runningJobs.length} running · ${completedOutputsCount} ready`
+      : `${completedOutputsCount} output${completedOutputsCount === 1 ? "" : "s"}`;
   }
 
-  if (restoreUI.jobs.length === 0) {
-    restoreUI.lastStructureSig = "empty";
-    listEl.innerHTML = `<div class="muted small">No restoration jobs yet. Upload a vintage clip or paste a server folder path on the left and click <strong>⚡ Quick Preview</strong> or <strong>🎞 Restore Full Video / Folder</strong>.</div>`;
-    return;
-  }
-
-  // Only rebuild the full DOM when the set of jobs, their statuses, or completed outputs change,
-  // so inline HTML5 <video> playback never interrupts during live progress polls.
-  const structSig = restoreUI.jobs
-    .map((j) => `${j.id}:${j.status}:${(j.outputs || []).length}`)
-    .join("|");
-
-  if (structSig === restoreUI.lastStructureSig) {
-    for (const job of restoreUI.jobs) {
-      const card = listEl.querySelector(`[data-restore-job-id="${CSS.escape(job.id)}"]`);
-      if (!card) continue;
-      const fill = card.querySelector(".restore-progress-fill");
-      if (fill) fill.style.width = `${Math.max(0, Math.min(100, Number(job.percent) || 0)).toFixed(1)}%`;
-      const msg = card.querySelector("[data-restore-msg]");
-      if (msg) msg.textContent = job.message || "";
-      const liveMeta = card.querySelector("[data-restore-live-meta]");
-      if (liveMeta && job.status === "running") {
-        const eta = formatRestoreETA(job.eta_sec);
-        const parts = [
-          `${Math.round(Number(job.percent) || 0)}%`,
-          job.files_total > 1 ? `File ${Math.min(job.files_total, (job.files_done || 0) + 1)}/${job.files_total}` : "",
-          job.frames_total > 0 ? `${job.frames_done || 0}/${job.frames_total} frames` : "",
-          job.fps > 0 ? `${Number(job.fps).toFixed(1)} fps` : "",
-          eta ? `ETA ${eta}` : "",
-          job.current_mode ? job.current_mode.toUpperCase() : "",
-          job.current_target || "",
-          job.current_codec || "",
-        ].filter(Boolean);
-        liveMeta.textContent = parts.join(" · ");
-      }
-    }
-    return;
-  }
-
-  restoreUI.lastStructureSig = structSig;
-  listEl.innerHTML = restoreUI.jobs.map((job) => {
-    const isRunning = job.status === "running" || job.status === "queued";
-    const pillClass =
-      job.status === "completed" ? "pill-ok" :
-      job.status === "failed" ? "pill-err" :
-      job.status === "cancelled" ? "pill-warn" : "pill-info";
-    const pct = Math.max(0, Math.min(100, Number(job.percent) || 0));
-    const eta = formatRestoreETA(job.eta_sec);
-    const liveParts = [
-      `${Math.round(pct)}%`,
-      job.files_total > 1 ? `File ${Math.min(job.files_total, (job.files_done || 0) + (isRunning ? 1 : 0))}/${job.files_total}` : "",
-      job.frames_total > 0 ? `${job.frames_done || 0}/${job.frames_total} frames` : "",
-      job.fps > 0 ? `${Number(job.fps).toFixed(1)} fps` : "",
-      eta ? `ETA ${eta}` : "",
-      job.current_mode ? job.current_mode.toUpperCase() : "",
-      job.current_target || "",
-      job.current_codec || "",
-    ].filter(Boolean);
-
-    return `
-      <div class="restore-job-card" data-restore-job-id="${escapeHtml(job.id)}">
-        <div class="restore-job-head">
-          <div>
-            <div class="restore-job-title">
-              ${escapeHtml(job.display_name || job.input_path || job.id)}
-              ${job.preview_sec > 0 ? `<span class="pill pill-info" style="margin-left:6px;">${escapeHtml(String(job.preview_sec))}s Preview</span>` : ""}
-            </div>
-            <div class="restore-job-meta">
-              <span class="pill ${pillClass}">${escapeHtml(job.status)}</span>
-              <span>${escapeHtml(`${job.target_height || 1080}p`)}</span>
-              <span>· ${escapeHtml((job.mode_requested || "auto").toUpperCase())}</span>
-              ${job.files_total > 1 ? `<span>· Batch (${job.files_done || 0}/${job.files_total})</span>` : ""}
-            </div>
-          </div>
-          <div style="display:flex;gap:6px;">
-            ${isRunning
-              ? `<button type="button" class="btn btn-secondary btn-sm" data-restore-cancel="${escapeHtml(job.id)}">⏹ Cancel</button>`
-              : `<button type="button" class="btn btn-secondary btn-sm" data-restore-delete="${escapeHtml(job.id)}">✕ Clear</button>`
-            }
-          </div>
+  if (bannerEl) {
+    if (runningJobs.length > 0) {
+      const r = runningJobs[0];
+      const pct = Math.max(0, Math.min(100, Number(r.percent) || 0));
+      const eta = formatRestoreETA(r.eta_sec);
+      bannerEl.classList.remove("hidden");
+      bannerEl.innerHTML = `
+        <div style="flex:1;min-width:200px;">
+          <div><strong>Restoring:</strong> ${escapeHtml(r.current_file || r.display_name || r.id)} (${Math.round(pct)}%${r.fps > 0 ? ` · ${Number(r.fps).toFixed(1)} fps` : ""}${eta ? ` · ETA ${eta}` : ""})</div>
+          <div class="restore-progress-track" style="margin-top:6px;"><div class="restore-progress-fill" style="width:${pct.toFixed(1)}%;"></div></div>
         </div>
-        ${isRunning ? `
-          <div class="restore-progress-track"><div class="restore-progress-fill" style="width:${pct.toFixed(1)}%;"></div></div>
-          <div class="muted small" data-restore-live-meta>${escapeHtml(liveParts.join(" · "))}</div>
-        ` : ""}
-        <div class="muted small" data-restore-msg>${escapeHtml(job.message || "")}</div>
-        ${job.error ? `<div class="small" style="color:#f87171;word-break:break-word;">${escapeHtml(job.error)}</div>` : ""}
-        ${buildRestoreJobOutputsHTML(job)}
-      </div>
-    `;
-  }).join("");
+        <button type="button" class="btn btn-secondary btn-sm" data-open-jobs-filter="restore">Manage / Stop in Jobs →</button>
+      `;
+    } else {
+      bannerEl.classList.add("hidden");
+      bannerEl.innerHTML = "";
+    }
+  }
+
+  const jobsWithOutputs = restoreUI.jobs.filter((j) => Array.isArray(j.outputs) && j.outputs.length > 0);
+  if (jobsWithOutputs.length === 0) {
+    restoreUI.lastStructureSig = "empty";
+    listEl.innerHTML = runningJobs.length > 0
+      ? `<div class="muted small">Rendering in progress — completed 1080p clips &amp; frame-exact Before/After comparisons will appear here automatically. Control the queue in <strong>⚙ Settings &amp; Jobs</strong>.</div>`
+      : `<div class="muted small">No restored outputs yet. Upload a vintage clip or paste a server folder path on the left and click <strong>⚡ Quick Preview</strong> or <strong>🎞 Restore Full Video / Folder</strong>. Queue progress &amp; cancel controls live in <strong>⚙ Settings &amp; Jobs</strong>.</div>`;
+    return;
+  }
+
+  const structSig = jobsWithOutputs.map((j) => `${j.id}:${(j.outputs || []).length}`).join("|");
+  if (structSig === restoreUI.lastStructureSig) {
+    return;
+  }
+  restoreUI.lastStructureSig = structSig;
+  listEl.innerHTML = jobsWithOutputs.map((job) => buildRestoreJobOutputsHTML(job)).join("");
 }
 
 function ensureRestorePolling(active) {
@@ -6252,6 +6494,7 @@ async function launchVideoRestore(isPreview) {
       showToast(isPreview ? `Started ${previewSec}s restoration preview…` : "Started CUDA FP16 video restoration job!", "ok");
     }
     await loadVideoRestoreView(true);
+    void loadUnifiedJobs(true);
     ensureRestorePolling(true);
   } catch (err) {
     showToast(`Restore failed to start: ${err?.message || err}`, "err");
@@ -6343,6 +6586,7 @@ function bindVideoRestoreEvents() {
 }
 
 bindEvents();
+bindUnifiedJobsEvents();
 bindPipeWireAndVoiceStudioEvents();
 bindBufferedCinemaEvents();
 bindVideoRestoreEvents();

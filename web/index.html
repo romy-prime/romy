@@ -382,10 +382,15 @@
             <div class="kb-cc-col">
               <div class="card">
                 <div class="card-header">
-                  <h3>Active &amp; Recent Web Absorptions</h3>
+                  <h3>Web Absorption Status</h3>
                   <span class="muted small" id="kbcc-web-jobs-count">0 jobs</span>
                 </div>
-                <div id="kbcc-web-jobs-list"></div>
+                <div id="kbcc-web-jobs-list">
+                  <div class="muted small">All active crawls, logs, and cancel controls are unified in <strong>⚙ Settings &amp; Jobs</strong>.</div>
+                </div>
+                <div style="margin-top:12px;">
+                  <button type="button" class="btn btn-secondary btn-sm" data-open-jobs-filter="web">⚙ Manage Web Absorb Jobs →</button>
+                </div>
               </div>
             </div>
           </div>
@@ -515,10 +520,13 @@
 
                 <div class="kb-subsection" id="kbcc-vision-jobs-wrap">
                   <div class="status-row" style="margin-bottom:6px;">
-                    <strong class="small">Vision 2nd-Pass Queue</strong>
+                    <strong class="small">Vision 2nd-Pass Status</strong>
                     <span class="muted small" id="kbcc-vision-jobs-count">0 jobs</span>
                   </div>
-                  <div id="kbcc-vision-jobs-list"></div>
+                  <div id="kbcc-vision-jobs-list" class="muted small">Tracked centrally in <strong>⚙ Settings &amp; Jobs</strong>.</div>
+                  <div style="margin-top:8px;">
+                    <button type="button" class="btn btn-secondary btn-sm" data-open-jobs-filter="vision">⚙ Manage Vision Jobs →</button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1328,16 +1336,20 @@
             </div>
           </div>
 
-          <!-- RIGHT COLUMN: LIVE QUEUE, BEFORE/AFTER COMPARE & 1080P PLAYER -->
+          <!-- RIGHT COLUMN: RESTORED PREVIEWS & COMPLETED OUTPUTS (QUEUE MANAGED IN SETTINGS & JOBS) -->
           <div class="kb-cc-col">
             <div class="card">
               <div class="card-header">
-                <h3>Restoration Queue &amp; Results</h3>
-                <span class="muted small" id="restore-jobs-count">0 jobs</span>
+                <h3>Restored Previews &amp; Outputs</h3>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span class="muted small" id="restore-jobs-count">0 jobs</span>
+                  <button type="button" class="btn btn-secondary btn-sm" data-open-jobs-filter="restore">⚙ Manage in Settings &amp; Jobs →</button>
+                </div>
               </div>
+              <div id="restore-active-banner" class="ujobs-inline-banner hidden"></div>
               <div id="restore-jobs-list" class="restore-jobs-list">
                 <div class="muted small">
-                  No restoration jobs yet. Upload a vintage clip or paste a server folder path on the left and click <strong>⚡ Quick Preview</strong> or <strong>🎞 Restore Full Video / Folder</strong>.
+                  No restored outputs yet. Upload a vintage clip or paste a server folder path on the left and click <strong>⚡ Quick Preview</strong> or <strong>🎞 Restore Full Video / Folder</strong>. Queue progress &amp; cancel controls live in <strong>⚙ Settings &amp; Jobs</strong>.
                 </div>
               </div>
             </div>
@@ -1528,12 +1540,31 @@
         <header class="view-header">
           <div>
             <h1>Settings, System &amp; Jobs</h1>
-            <p class="muted">Core settings, live Core status, detected Linux compute hardware, managed runtimes, and background job history.</p>
+            <p class="muted">Unified job control center across all Romy subsystems (Video Restore, Web Absorb, Vision Intake, Buffered Cinema, and Core installs), plus detected Linux hardware and managed runtimes.</p>
           </div>
           <div class="header-actions">
-            <button type="button" class="btn btn-secondary" id="refresh-system-btn">Refresh Settings &amp; Jobs</button>
+            <button type="button" class="btn btn-secondary" id="refresh-system-btn">↻ Refresh Settings &amp; Jobs</button>
           </div>
         </header>
+
+        <div class="card" style="margin-bottom:14px;">
+          <div class="card-header">
+            <div>
+              <h3>Unified Jobs Control Center</h3>
+              <span class="muted small" id="unified-jobs-summary">All background tasks across Romy in one place</span>
+            </div>
+            <div class="ujobs-filters" id="unified-jobs-filters" role="tablist" aria-label="Filter jobs">
+              <button type="button" class="ujobs-filter-btn active" data-jobs-filter="all">All</button>
+              <button type="button" class="ujobs-filter-btn" data-jobs-filter="active">Active</button>
+              <button type="button" class="ujobs-filter-btn" data-jobs-filter="restore">🎞 Restore</button>
+              <button type="button" class="ujobs-filter-btn" data-jobs-filter="web">🌐 Web</button>
+              <button type="button" class="ujobs-filter-btn" data-jobs-filter="vision">👁 Vision</button>
+              <button type="button" class="ujobs-filter-btn" data-jobs-filter="cinema">🎬 Cinema</button>
+              <button type="button" class="ujobs-filter-btn" data-jobs-filter="core">⚙ Core</button>
+            </div>
+          </div>
+          <div id="jobs-body" class="ujobs-list"></div>
+        </div>
 
         <div class="split-grid">
           <div class="card">
@@ -1551,14 +1582,6 @@
             </div>
             <div id="runtime-body"></div>
           </div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <h3>Recent Jobs</h3>
-            <span class="muted small">Persisted Core job history</span>
-          </div>
-          <div id="jobs-body" class="table-wrap"></div>
         </div>
       </section>
     </main>

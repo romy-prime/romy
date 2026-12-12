@@ -227,6 +227,11 @@ export class RomyCoreClient {
     return this.request("GET", "/jobs?limit=50");
   }
 
+  /** @param {string} id @returns {Promise<{ ok: boolean, job: any }>} */
+  cancelJob(id) {
+    return this.request("POST", `/jobs/${encodeURIComponent(id)}/cancel`, {});
+  }
+
   /** @returns {Promise<{ ok: boolean, sessions: any[] }>} */
   listSessions() {
     return this.request("GET", "/sessions?limit=100");
@@ -559,6 +564,11 @@ export class RomyCoreClient {
   /** @returns {Promise<any>} */
   cinemaCapabilities() {
     return this.request("GET", "/speech/cinema/capabilities");
+  }
+
+  /** @returns {Promise<{ ok: boolean, sessions: any[] }>} */
+  listCinemaSessions() {
+    return this.request("GET", "/speech/cinema/sessions");
   }
 
   /** @returns {Promise<{ ok: boolean, job: any }>} */
