@@ -257,6 +257,7 @@ type DubResponse struct {
 	ScrubWarning        string       `json:"scrub_warning,omitempty"`
 	SeparatorUsed       string       `json:"separator_used,omitempty"`
 	VoiceEngine         string       `json:"voice_engine,omitempty"`
+	QwenTTSError        string       `json:"qwen_tts_error,omitempty"`
 	DetectedLanguage    string       `json:"detected_language,omitempty"`
 	LanguageProbability float64      `json:"language_probability,omitempty"`
 	EnglishText         string       `json:"english_text,omitempty"`
@@ -280,6 +281,8 @@ type DubResponse struct {
 type SynthesizeResponse struct {
 	OK             bool   `json:"ok"`
 	SampleRate     int    `json:"sample_rate,omitempty"`
+	VoiceEngine    string `json:"voice_engine,omitempty"`
+	QwenTTSError   string `json:"qwen_tts_error,omitempty"`
 	DurationMS     int64  `json:"duration_ms,omitempty"`
 	AudioWAVBase64 string `json:"audio_wav_base64,omitempty"`
 	Error          string `json:"error,omitempty"`
@@ -1255,6 +1258,10 @@ func (m *Manager) ensureWorkerLocked(ctx context.Context) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	env := append([]string(nil), os.Environ()...)
 	env = append(env, "PYTHONUNBUFFERED=1")
+	hfCache := filepath.Join(m.modelsDir, "hf-cache")
+	_ = os.MkdirAll(hfCache, 0o750)
+	env = setEnvVar(env, "HF_HOME", hfCache)
+	env = setEnvVar(env, "HUGGINGFACE_HUB_CACHE", filepath.Join(hfCache, "hub"))
 	if ldPath := m.buildCUDALibraryPath(); ldPath != "" {
 		env = setEnvVar(env, "LD_LIBRARY_PATH", ldPath)
 	}

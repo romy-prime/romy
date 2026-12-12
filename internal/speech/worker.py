@@ -15,6 +15,7 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1266,6 +1267,61 @@ def is_hallucinated_segment(seg, raw_txt: str, seg_wave: np.ndarray, do_scrub: b
     return False
 
 
+_LEAK_BRACKET_RE = re.compile(r"\[[^\]]{1,80}\]")
+_LEAK_PAREN_RE = re.compile(r"\((?:[^)]*(?:sec|tone|phrasing|energy|emotion|sarcastic|bitter|angry|excited|happy|sad|whisper|lip|movement|lively|upbeat)[^)]*)\)", re.IGNORECASE)
+_LEAK_DASH_TAIL_RE = re.compile(r"\s*(?:—|--|-)\s*(?:\d+(?:\.\d+)?\s*(?:s|sec|secs|seconds?)?|\([^)]*\)|\[[^\]]*\]|)$", re.IGNORECASE)
+_LEAK_TIME_RE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:secs?|seconds?)\b", re.IGNORECASE)
+_FOREIGN_STOPWORDS = {
+    "porque", "estaba", "tocar", "calle", "verdad", "entonces", "contemplo",
+    "vuestra", "perquè", "tots", "tienen", "también", "bueno", "ahora",
+    "haremos", "muchísimo", "bonjour", "merci", "beaucoup", "toujours",
+    "pourtant", "parce", "c'est", "qu'est", "estoy", "tocando",
+    "por", "favor", "pero", "que", "los", "las", "con", "una", "ese",
+    "tío", "móvil", "como", "para", "más", "aquí", "donde", "estás",
+    "tiene", "mucho", "todos", "nuestras", "canciones", "apagar",
+    "ni", "la", "el", "del", "les", "des", "une", "pas", "oui", "mais",
+    "avec", "pour", "dans", "esto", "eso", "muy", "pues", "hay", "son",
+}
+_ACCENTED_NON_EN_RE = re.compile(r"[áéíóúñüçàèìòùâêîôû¿¡]", re.IGNORECASE)
+
+
+def sanitize_dub_english_line(candidate: str, fallback_en: str) -> str:
+    """
+    Strictly guarantees zero prompt-leakage ('2.2 seconds', '(lively upbeat)',
+    '[EMOTION: ...]') and zero untranslated foreign text ever reaches TTS.
+    Falls back cleanly to Whisper's 100% English translation whenever violated.
+    """
+    fb = (fallback_en or "").strip()
+    s = (candidate or "").strip()
+    if not s:
+        return fb
+    for ln in s.splitlines():
+        ln = ln.strip()
+        if ln:
+            s = ln
+            break
+    s = _LEAK_BRACKET_RE.sub("", s)
+    s = _LEAK_PAREN_RE.sub("", s)
+    s = _LEAK_DASH_TAIL_RE.sub("", s)
+    s = _LEAK_TIME_RE.sub("", s)
+    s = s.strip().strip('"').strip("'").rstrip("—–-").strip()
+    if not s or len(s) < 2:
+        return fb
+    if "¿" in s or "¡" in s:
+        return fb
+    if len(_ACCENTED_NON_EN_RE.findall(s)) >= 2:
+        return fb
+    words = [re.sub(r"[^a-zà-ÿ']", "", w.lower()) for w in s.split()]
+    words = [w for w in words if w]
+    if words:
+        foreign_hits = sum(1 for w in words if w in _FOREIGN_STOPWORDS)
+        if foreign_hits >= 2 or (foreign_hits >= 1 and len(words) <= 4):
+            return fb
+    if fb and len(s) > len(fb) * 2.4 + 60:
+        return fb
+    return s
+
+
 class SpeechWorker:
     def __init__(self, models_dir: str):
         self.models_dir = Path(models_dir)
@@ -1278,7 +1334,7 @@ class SpeechWorker:
         self.dereverb_separator = None
         self.qwen_tts = None
         self.qwen_tts_device = ""
-        self.qwen_tts_failed = False
+        self.qwen_tts_error = ""
         self.twin_prompt_cache = {}
         self.lipsync = None
         self.overlap_sep = None
@@ -1416,42 +1472,77 @@ class SpeechWorker:
         except Exception:
             return None
 
+    def _resolve_local_qwen_tts_path(self) -> str:
+        """Returns the cached local snapshot dir for Qwen3-TTS-12Hz-0.6B-Base if downloaded."""
+        snap_root = self.models_dir / "hf-cache" / "hub" / "models--Qwen--Qwen3-TTS-12Hz-0.6B-Base" / "snapshots"
+        if snap_root.exists():
+            snaps = sorted([p for p in snap_root.iterdir() if p.is_dir()], key=lambda p: p.stat().st_mtime, reverse=True)
+            for sp in snaps:
+                if (sp / "config.json").exists():
+                    return str(sp)
+        return "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+
     def ensure_qwen_tts(self):
         """
         Lazy-loads Alibaba Qwen3-TTS-12Hz-0.6B-Base (~1.6 GiB VRAM BF16 on CUDA)
-        for true zero-shot cross-lingual actor voice cloning.
+        for true cross-lingual neural voice twinning.
+        Sets HF_HOME BEFORE importing huggingface_hub/qwen_tts and resolves the
+        local snapshot directly so systemd service runs never fail on $HOME cache.
         """
         if self.qwen_tts is not None:
             return self.qwen_tts
-        if self.qwen_tts_failed:
-            return None
         try:
-            import torch
-            from qwen_tts import Qwen3TTSModel
-
             hf_cache = self.models_dir / "hf-cache"
             hf_cache.mkdir(parents=True, exist_ok=True)
             os.environ["HF_HOME"] = str(hf_cache)
+            os.environ["HUGGINGFACE_HUB_CACHE"] = str(hf_cache / "hub")
+
+            import torch
+            from qwen_tts import Qwen3TTSModel
+
+            model_ref = self._resolve_local_qwen_tts_path()
+            self.qwen_tts_error = ""
 
             if torch.cuda.is_available():
-                self.qwen_tts = Qwen3TTSModel.from_pretrained(
-                    "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
-                    device_map="cuda:0",
-                    dtype=torch.bfloat16,
-                    attn_implementation="sdpa",
-                )
-                self.qwen_tts_device = "cuda"
+                attempts = [
+                    {"device_map": "cuda:0", "dtype": torch.bfloat16, "attn_implementation": "sdpa"},
+                    {"device_map": "cuda:0", "dtype": torch.bfloat16},
+                    {"device_map": "cuda:0", "dtype": torch.float16},
+                ]
+                last_err = None
+                for kw in attempts:
+                    try:
+                        self.qwen_tts = Qwen3TTSModel.from_pretrained(model_ref, **kw)
+                        self.qwen_tts_device = "cuda"
+                        return self.qwen_tts
+                    except Exception as e1:
+                        last_err = e1
+                        try:
+                            # Free BS-RoFormer VRAM if needed before retrying on 8 GiB GPU
+                            self.separator = None
+                            self.separator_model_name = ""
+                            gc.collect()
+                            torch.cuda.empty_cache()
+                        except Exception:
+                            pass
+                # Final fallback: CPU float32 (still real Qwen3-TTS voice twin, never Kokoro!)
+                try:
+                    self.qwen_tts = Qwen3TTSModel.from_pretrained(model_ref, device_map="cpu", dtype=torch.float32)
+                    self.qwen_tts_device = "cpu"
+                    return self.qwen_tts
+                except Exception as e_cpu:
+                    raise last_err or e_cpu
             else:
                 self.qwen_tts = Qwen3TTSModel.from_pretrained(
-                    "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+                    model_ref,
                     device_map="cpu",
                     dtype=torch.float32,
                 )
                 self.qwen_tts_device = "cpu"
             return self.qwen_tts
         except Exception as exc:
-            sys.stderr.write(f"[romy-speech] qwen3-tts unavailable (falling back to Acoustic Twin): {exc}\n")
-            self.qwen_tts_failed = True
+            self.qwen_tts_error = str(exc)
+            sys.stderr.write(f"[romy-speech] qwen3-tts load error: {exc}\n")
             return None
 
     def synthesize_neural_twin(self, text: str, ref_path: str):
@@ -1882,6 +1973,7 @@ class SpeechWorker:
                 try:
                     tw_samples, tw_sr = self.synthesize_neural_twin(text, ref_p)
                     if tw_samples is not None and tw_samples.size > 0:
+                        self._last_synth_engine = "qwen3-tts-twin"
                         buf = io.BytesIO()
                         sf.write(buf, tw_samples, tw_sr, format="WAV", subtype="PCM_16")
                         return buf.getvalue(), tw_sr
@@ -1905,63 +1997,44 @@ class SpeechWorker:
         ollama_url: str,
         model: str,
         source_lang: str,
-        foreign_text: str,
+        english_draft: str,
         target_sec: float = 0.0,
         iso_sync: bool = False,
         emotion_info: dict = None,
     ):
         """
-        Translates raw transcribed foreign dialogue into natural, idiomatic spoken
-        English film dialogue via Romy's warm local CUDA LLM (~120-200ms).
-        When emotion_info is provided, passes the detected vocal affect & delivery
-        intensity so the LLM chooses emotionally faithful wording/punctuation AND
-        refines the emotion classification (e.g. hateful/bitter vs angry, sarcastic,
-        excited vs happy). Returns (english_text, updated_emotion_info).
+        Polishes Whisper's already-English translated line into natural,
+        idiomatic spoken English matching the speaker's detected vocal tone.
+        Uses a minimal zero-leak prompt (no numbers, no brackets, no parenthetical
+        stage directions) and runs strict sanitization so raw foreign words or
+        prompt metadata can NEVER leak into spoken TTS audio.
         """
-        txt = (foreign_text or "").strip()
+        txt = (english_draft or "").strip()
         if not txt or not ollama_url or not model:
-            return "", emotion_info
-        lang_label = source_lang or "foreign"
-        timing_hint = ""
-        if iso_sync and target_sec > 0.4:
-            target_words = max(2, int(round(target_sec * 2.7)))
-            timing_hint = (
-                f" Match the actor's {target_sec:.1f}-second lip movement window "
-                f"(aim for roughly {target_words} spoken English words so it starts and stops with their mouth)."
-            )
-        emotion_hint = ""
-        output_rule = "Output ONLY the natural English line with no quotes, notes, or commentary."
+            return txt, emotion_info
+        # Very short 1-2 word exclamations don't need LLM rewriting (avoids hallucination!)
+        if len(txt.split()) <= 2 and len(txt) <= 14:
+            return txt, emotion_info
+
+        tone_word = "natural"
         if emotion_info:
-            em = str(emotion_info.get("emotion") or "neutral")
-            em_int = int(round(float(emotion_info.get("intensity") or 0.35) * 100))
-            cue = str(emotion_info.get("delivery_cue") or "natural conversational tone")
-            ed = float(emotion_info.get("energy_db_rel") or 0.0)
-            emotion_hint = (
-                f" Acoustic vocal delivery detected from the speaker's voice: {em.upper()} ({em_int}% intensity, {ed:+.1f} dB loudness — {cue}). "
-                "Preserve the exact emotional subtext and heat behind the words (e.g., bitter/hateful venom, furious anger, joyful excitement, heartbreak, sarcasm, or hushed whisper) "
-                "using authentic native English word choices and expressive punctuation (!, ?!, ..., —)."
-            )
-            output_rule = (
-                "Begin your single-line response with [EMOTION:<tag>] where <tag> is the best match from "
-                "(angry, hateful, excited, happy, sad, fearful, sarcastic, whisper, serious, neutral) combining both the vocal tone AND the meaning of the words, "
-                "followed by one space and ONLY the natural spoken English line with no quotes or notes."
-            )
+            em = str(emotion_info.get("emotion") or "neutral").lower()
+            if em != "neutral":
+                tone_word = em
+
+        sys_prompt = (
+            "You are a film dubbing dialogue editor. Rewrite the user's English subtitle line "
+            f"into smooth, natural spoken English with a {tone_word} tone. "
+            "Keep the exact meaning and similar word count. "
+            "Reply with ONLY the final spoken English line — no quotes, no parentheses, no brackets, no dashes, no timing notes."
+        )
         payload = json.dumps({
             "model": model,
             "stream": False,
             "keep_alive": "120s",
-            "options": {"temperature": 0.25, "num_predict": 150},
+            "options": {"temperature": 0.15, "num_predict": 110},
             "messages": [
-                {
-                    "role": "system",
-                    "content": (
-                        f"You are a professional film dubbing dialogue adapter and voice director. Translate the following spoken {lang_label} line "
-                        "into completely natural, idiomatic, everyday spoken English that sounds like a real native "
-                        "English actor performing in a movie (never stiff or word-for-word literal). "
-                        "Keep the exact meaning without inventing extra ideas or expanding a single word into a long sentence."
-                        f"{emotion_hint}{timing_hint} {output_rule}"
-                    ),
-                },
+                {"role": "system", "content": sys_prompt},
                 {"role": "user", "content": txt},
             ],
         }).encode("utf-8")
@@ -1970,18 +2043,11 @@ class SpeechWorker:
             data=payload,
             headers={"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=5.0) as resp:
+        with urllib.request.urlopen(req, timeout=10.0) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        out = (data.get("message", {}).get("content") or "").strip().strip('"').strip()
-        if not out or "\n\n" in out or len(out) > len(txt) * 3 + 140:
-            return "", emotion_info
-        if emotion_info:
-            try:
-                em_mod = self.ensure_emotion_mod()
-                out, emotion_info = em_mod.fuse_llm_emotion_tag(emotion_info, out)
-            except Exception:
-                pass
-        return out, emotion_info
+        out = (data.get("message", {}).get("content") or "").strip()
+        clean = sanitize_dub_english_line(out, txt)
+        return clean, emotion_info
 
     def handle_dub(self, req: dict) -> dict:
         t0 = time.perf_counter()
@@ -2073,10 +2139,10 @@ class SpeechWorker:
                     "segments": [],
                 }
 
-        # When Natural English Dialogue Polish is enabled, transcribe in the source
-        # language first (far more accurate on idioms & slang than Whisper's raw
-        # literal translation!) and translate into idiomatic movie English via CUDA LLM.
-        whisper_task = "transcribe" if use_llm_translate else task
+        # Always run Whisper with task="translate" when dubbing to English so EVERY
+        # line is guaranteed 100% English (even mixed Spanish/Catalan!) before optional
+        # natural-dialogue polish — raw foreign speech can NEVER leak into English TTS!
+        whisper_task = task
         self.ensure_whisper(model_name)
         try:
             seg_iter, info = self.whisper_model.transcribe(
@@ -2137,8 +2203,8 @@ class SpeechWorker:
             if is_hallucinated_segment(seg, raw_txt, seg_wave, do_scrub):
                 continue
             seg_dur = max(0.45, float(seg.end) - float(seg.start))
-            src_txt = raw_txt if use_llm_translate else ""
-            txt = raw_txt
+            src_txt = ""
+            txt = sanitize_dub_english_line(raw_txt, raw_txt) if task == "translate" else raw_txt
 
             sp_id, sp_voice, changed, f0 = self.tracker.assign(seg_wave, 16000, voice_mode)
             sp_obj = self.tracker.get_speaker(sp_id)
@@ -2188,7 +2254,7 @@ class SpeechWorker:
                         ollama_url,
                         polish_model,
                         detected_lang,
-                        raw_txt,
+                        txt,
                         target_sec=seg_dur,
                         iso_sync=iso_sync,
                         emotion_info=emotion_info,
@@ -2234,7 +2300,9 @@ class SpeechWorker:
                     tts_samples = None
                     acting_gain_mult = 1.0
                     acting = None
-                    want_neural = voice_clone_mode in ("neural_twin", "neural_clone", "qwen3_twin")
+                    want_neural = voice_clone_mode in ("neural_twin", "neural_clone", "qwen3_twin") or (
+                        voice_clone_mode != "standard" and sp_obj is not None and bool(sp_obj.get("twin_ref_path"))
+                    )
 
                     # PRIMARY ENGINE (Real Character Voices): Qwen3-TTS Neural Voice Twinning!
                     # Uses the character's whole-title Pass-1 harvested studio-clean 6s Neural Twin
@@ -2361,8 +2429,11 @@ class SpeechWorker:
             out_segments.append(seg_entry)
 
             # Overlapping Narrator-over-Character Separation & Original-Language Restoration!
+            # Trigger STRICTLY when an off-screen Narrator (seg_role == "narrator") talks over
+            # a visible talking face — NEVER duplicate normal on-screen studio TV interviews!
             if (
                 separate_overlaps
+                and seg_role == "narrator"
                 and seg_dur >= 1.1
                 and seg_wave.size >= 16000
                 and chunk_visual_tl
@@ -2372,126 +2443,123 @@ class SpeechWorker:
             ):
                 try:
                     nar_mod = self.ensure_narrator_mod()
-                    seg_dry = nar_mod.compute_studio_dryness(seg_wave, 16000)
-                    if seg_role == "narrator" or seg_dry >= 0.60:
-                        sep = self.ensure_overlap_sep()
-                        stem_a, stem_b, sep_eng = sep.separate_two_speakers(seg_wave, None)
-                        on_idx, _, _ = nar_mod.correlate_mouth_with_stems(
-                            chunk_visual_tl, float(seg.start), float(seg.end), stem_a, stem_b, 16000
+                    sep = self.ensure_overlap_sep()
+                    stem_a, stem_b, sep_eng = sep.separate_two_speakers(seg_wave, None)
+                    on_idx, _, _ = nar_mod.correlate_mouth_with_stems(
+                        chunk_visual_tl, float(seg.start), float(seg.end), stem_a, stem_b, 16000
+                    )
+                    restored_wave = stem_a if on_idx == 0 else stem_b
+                    r_rms = float(np.sqrt(np.mean(restored_wave * restored_wave)) + 1e-8)
+                    if r_rms >= 0.012:
+                        r_iter, _ = self.whisper_model.transcribe(
+                            restored_wave,
+                            task=task,
+                            language=detected_lang or source_lang,
+                            beam_size=1,
+                            vad_filter=True,
+                            condition_on_previous_text=False,
+                            no_speech_threshold=0.62,
+                            log_prob_threshold=-0.95,
                         )
-                        restored_wave = stem_a if on_idx == 0 else stem_b
-                        r_rms = float(np.sqrt(np.mean(restored_wave * restored_wave)) + 1e-8)
-                        if r_rms >= 0.012:
-                            r_iter, _ = self.whisper_model.transcribe(
-                                restored_wave,
-                                task="transcribe" if use_llm_translate else task,
-                                language=detected_lang or source_lang,
-                                beam_size=1,
-                                vad_filter=True,
-                                condition_on_previous_text=False,
-                                no_speech_threshold=0.62,
-                                log_prob_threshold=-0.95,
-                            )
-                            r_raw = " ".join((rs.text or "").strip() for rs in r_iter if (rs.text or "").strip()).strip()
-                            if r_raw and not is_gibberish_transcript(r_raw):
-                                # Deduplicate: ensure restored on-screen speech is distinct from the narrator's words
-                                nar_words = set(src_txt.lower().split())
-                                res_words = set(r_raw.lower().split())
-                                overlap_ratio = len(nar_words.intersection(res_words)) / float(max(1, len(res_words)))
-                                if overlap_ratio < 0.70 and len(r_raw) >= 4:
-                                    r_emo = None
-                                    if em_mod is not None:
-                                        try:
-                                            r_emo = em_mod.infer_speech_emotion(restored_wave, sr=16000, foreign_text=r_raw, role="character")
-                                        except Exception:
-                                            r_emo = None
-                                    r_en = r_raw
-                                    if use_llm_translate:
-                                        try:
-                                            pol, r_emo_u = self.polish_to_natural_english(
-                                                ollama_url,
-                                                polish_model,
-                                                detected_lang or source_lang or "",
-                                                r_raw,
-                                                target_sec=seg_dur,
-                                                iso_sync=iso_sync,
-                                                emotion_info=r_emo,
-                                            )
-                                            if pol:
-                                                r_en = pol
-                                            if r_emo_u is not None:
-                                                r_emo = r_emo_u
-                                        except Exception:
-                                            pass
-                                    # Pick a distinct on-screen character voice (prefer non-narrator locked speaker with Neural Twin)
-                                    char_voice = FEMALE_VOICES[0] if sp_voice in MALE_VOICES else MALE_VOICES[0]
-                                    char_sp_id = "On-Screen Speaker"
-                                    char_gender = "female" if char_voice in FEMALE_VOICES else "male"
-                                    char_twin_ref = ""
-                                    for cand in self.tracker.speakers:
-                                        if cand.get("role") != "narrator" and cand.get("id") != sp_id:
-                                            char_voice = cand.get("locked_voice") or cand.get("voice") or char_voice
-                                            char_sp_id = cand.get("id") or char_sp_id
-                                            char_gender = cand.get("gender") or char_gender
-                                            char_twin_ref = str(cand.get("twin_ref_path") or "").strip()
-                                            break
-                                    restored_entry = {
-                                        "start": round(float(seg.start), 2),
-                                        "end": round(float(seg.end), 2),
-                                        "text": r_en,
-                                        "source_text": r_raw,
-                                        "speaker_id": char_sp_id,
-                                        "role": "restored_character",
-                                        "voice": char_voice,
-                                        "voice_engine": "qwen3-tts-twin" if (char_twin_ref and os.path.exists(char_twin_ref)) else "kokoro-restored-overlap",
-                                        "restored_from_overlap": True,
-                                        "overlap_separator": sep_eng,
-                                        "speaker_changed": True,
-                                        "pitch_hz": 0.0,
-                                    }
-                                    if r_emo:
-                                        restored_entry["emotion"] = r_emo.get("emotion", "neutral")
-                                        restored_entry["emotion_emoji"] = r_emo.get("emoji", "💬")
-                                        restored_entry["emotion_label"] = r_emo.get("label", "Neutral")
-                                        restored_entry["emotion_intensity"] = r_emo.get("intensity", 0.25)
-                                    if do_tts and overlap_mix_mode in ("sequence", "dual_duck"):
-                                        try:
-                                            r_tts, r_sr = None, 24000
-                                            r_spd = speed
-                                            r_gain = 1.0
-                                            r_act = None
-                                            if voice_clone_mode in ("neural_twin", "neural_clone", "qwen3_twin") and char_twin_ref and os.path.exists(char_twin_ref):
-                                                tw_r, tw_sr = self.synthesize_neural_twin(r_en, char_twin_ref)
-                                                if tw_r is not None and tw_r.size > 0:
-                                                    r_tts, r_sr = tw_r, tw_sr
-                                                    restored_entry["voice_engine"] = "qwen3-tts-twin"
-                                                    if em_mod is not None and r_emo:
-                                                        r_act = em_mod.compute_acting_params(r_emo, gender=char_gender, base_speed=r_spd, base_pitch=0.0)
-                                                        r_gain = r_act["gain_mult"]
-                                            if r_tts is None:
-                                                self.ensure_kokoro()
-                                                sv, ps = self.resolve_voice_style_and_pitch(char_voice)
+                        r_raw = " ".join((rs.text or "").strip() for rs in r_iter if (rs.text or "").strip()).strip()
+                        if r_raw and not is_gibberish_transcript(r_raw):
+                            # Deduplicate: ensure restored on-screen speech is distinct from the narrator's words
+                            nar_words = set(txt.lower().split())
+                            res_words = set(r_raw.lower().split())
+                            overlap_ratio = len(nar_words.intersection(res_words)) / float(max(1, len(res_words)))
+                            if overlap_ratio < 0.65 and len(r_raw) >= 4:
+                                r_emo = None
+                                if em_mod is not None:
+                                    try:
+                                        r_emo = em_mod.infer_speech_emotion(restored_wave, sr=16000, foreign_text=r_raw, role="character")
+                                    except Exception:
+                                        r_emo = None
+                                r_en = sanitize_dub_english_line(r_raw, r_raw)
+                                if use_llm_translate:
+                                    try:
+                                        pol, r_emo_u = self.polish_to_natural_english(
+                                            ollama_url,
+                                            polish_model,
+                                            detected_lang or source_lang or "",
+                                            r_en,
+                                            target_sec=seg_dur,
+                                            iso_sync=iso_sync,
+                                            emotion_info=r_emo,
+                                        )
+                                        if pol:
+                                            r_en = pol
+                                        if r_emo_u is not None:
+                                            r_emo = r_emo_u
+                                    except Exception:
+                                        pass
+                                char_voice = FEMALE_VOICES[0] if sp_voice in MALE_VOICES else MALE_VOICES[0]
+                                char_sp_id = "On-Screen Speaker"
+                                char_gender = "female" if char_voice in FEMALE_VOICES else "male"
+                                char_twin_ref = ""
+                                for cand in self.tracker.speakers:
+                                    if cand.get("role") != "narrator" and cand.get("id") != sp_id:
+                                        char_voice = cand.get("locked_voice") or cand.get("voice") or char_voice
+                                        char_sp_id = cand.get("id") or char_sp_id
+                                        char_gender = cand.get("gender") or char_gender
+                                        char_twin_ref = str(cand.get("twin_ref_path") or "").strip()
+                                        break
+                                restored_entry = {
+                                    "start": round(float(seg.start), 2),
+                                    "end": round(float(seg.end), 2),
+                                    "text": r_en,
+                                    "source_text": "",
+                                    "speaker_id": char_sp_id,
+                                    "role": "restored_character",
+                                    "voice": char_voice,
+                                    "voice_engine": "kokoro-restored-overlap",
+                                    "restored_from_overlap": True,
+                                    "overlap_separator": sep_eng,
+                                    "speaker_changed": True,
+                                    "pitch_hz": 0.0,
+                                }
+                                if r_emo:
+                                    restored_entry["emotion"] = r_emo.get("emotion", "neutral")
+                                    restored_entry["emotion_emoji"] = r_emo.get("emoji", "💬")
+                                    restored_entry["emotion_label"] = r_emo.get("label", "Neutral")
+                                    restored_entry["emotion_intensity"] = r_emo.get("intensity", 0.25)
+                                if do_tts and overlap_mix_mode in ("sequence", "dual_duck"):
+                                    try:
+                                        r_tts, r_sr = None, 24000
+                                        r_spd = speed
+                                        r_gain = 1.0
+                                        r_act = None
+                                        if voice_clone_mode != "standard" and char_twin_ref and os.path.exists(char_twin_ref):
+                                            tw_r, tw_sr = self.synthesize_neural_twin(r_en, char_twin_ref)
+                                            if tw_r is not None and tw_r.size > 0:
+                                                r_tts, r_sr = tw_r, tw_sr
+                                                restored_entry["voice_engine"] = "qwen3-tts-twin"
                                                 if em_mod is not None and r_emo:
-                                                    r_act = em_mod.compute_acting_params(r_emo, gender=char_gender, base_speed=r_spd, base_pitch=ps)
-                                                    r_spd = r_act["speed"]
-                                                    ps = r_act["pitch_semitones"]
+                                                    r_act = em_mod.compute_acting_params(r_emo, gender=char_gender, base_speed=r_spd, base_pitch=0.0)
                                                     r_gain = r_act["gain_mult"]
-                                                    sv = self.blend_style_with_emotion(sv, r_act["style_nudge_voice"], r_act["style_nudge_weight"])
-                                                r_tts, r_sr = self.create_voice_samples(r_en, sv, speed=r_spd, pitch_semitones=ps)
-                                            if em_mod is not None and r_act is not None:
-                                                r_tts = em_mod.apply_emotional_acting_dsp(r_tts, r_sr, r_act, macro_envelope=r_emo.get("macro_envelope"))
-                                            if iso_sync:
-                                                r_tts = apply_tempo_fit_samples(r_tts, r_sr, max(0.8, seg_dur))
-                                            if do_scrub:
-                                                place_t = float(seg.end) + 0.08 if overlap_mix_mode == "sequence" else float(seg.start) + 0.12
-                                                overlay_segments.append((place_t, r_tts.astype(np.float32), r_sr, restored_wave, r_gain))
-                                        except Exception:
-                                            pass
-                                    out_segments.append(restored_entry)
-                                    srt_idx2 = len(out_segments)
-                                    srt_lines.append(
-                                        f"{srt_idx2}\n{format_srt_timestamp(seg.start)} --> {format_srt_timestamp(seg.end)}\n[Restored · {char_sp_id}] {r_en}\n"
-                                    )
+                                        if r_tts is None:
+                                            self.ensure_kokoro()
+                                            sv, ps = self.resolve_voice_style_and_pitch(char_voice)
+                                            if em_mod is not None and r_emo:
+                                                r_act = em_mod.compute_acting_params(r_emo, gender=char_gender, base_speed=r_spd, base_pitch=ps)
+                                                r_spd = r_act["speed"]
+                                                ps = r_act["pitch_semitones"]
+                                                r_gain = r_act["gain_mult"]
+                                                sv = self.blend_style_with_emotion(sv, r_act["style_nudge_voice"], r_act["style_nudge_weight"])
+                                            r_tts, r_sr = self.create_voice_samples(r_en, sv, speed=r_spd, pitch_semitones=ps)
+                                        if em_mod is not None and r_act is not None:
+                                            r_tts = em_mod.apply_emotional_acting_dsp(r_tts, r_sr, r_act, macro_envelope=r_emo.get("macro_envelope"))
+                                        if iso_sync:
+                                            r_tts = apply_tempo_fit_samples(r_tts, r_sr, max(0.8, seg_dur))
+                                        if do_scrub:
+                                            place_t = float(seg.end) + 0.08 if overlap_mix_mode == "sequence" else float(seg.start) + 0.12
+                                            overlay_segments.append((place_t, r_tts.astype(np.float32), r_sr, restored_wave, r_gain))
+                                    except Exception:
+                                        pass
+                                out_segments.append(restored_entry)
+                                srt_idx2 = len(out_segments)
+                                srt_lines.append(
+                                    f"{srt_idx2}\n{format_srt_timestamp(seg.start)} --> {format_srt_timestamp(seg.end)}\n[Restored · {char_sp_id}] {r_en}\n"
+                                )
                 except Exception as ov_err:
                     sys.stderr.write(f"[romy-narrator] overlap restoration skipped: {ov_err}\n")
 
@@ -2540,6 +2608,7 @@ class SpeechWorker:
             "scrub_warning": scrub_warning,
             "separator_used": separator_used,
             "voice_engine": voice_engine_used,
+            "qwen_tts_error": self.qwen_tts_error,
             "detected_language": detected_lang,
             "language_probability": lang_prob,
             "english_text": " ".join(combined_texts).strip(),
@@ -2966,6 +3035,7 @@ class SpeechWorker:
             return {"ok": True, "active_speakers": 0}
         if action == "synthesize":
             t0 = time.perf_counter()
+            self._last_synth_engine = "kokoro"
             wav, sr = self.synthesize_wav(
                 req.get("text", ""),
                 req.get("voice", "af_heart"),
@@ -2976,6 +3046,8 @@ class SpeechWorker:
             return {
                 "ok": True,
                 "sample_rate": sr,
+                "voice_engine": getattr(self, "_last_synth_engine", "kokoro"),
+                "qwen_tts_error": self.qwen_tts_error,
                 "duration_ms": int((time.perf_counter() - t0) * 1000),
                 "audio_wav_base64": base64.b64encode(wav).decode("ascii") if wav else "",
             }

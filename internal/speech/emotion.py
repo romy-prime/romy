@@ -517,7 +517,8 @@ def infer_speech_emotion(
 
     best_emotion = max(scores.items(), key=lambda kv: kv[1])[0]
     best_score = scores[best_emotion]
-    if best_emotion != "neutral" and best_score < 0.52:
+    # Keep normal conversational studio speech cleanly neutral unless a distinct emotional shift stands out!
+    if best_emotion != "neutral" and best_score < 0.66:
         best_emotion = "neutral"
         best_score = scores["neutral"]
 

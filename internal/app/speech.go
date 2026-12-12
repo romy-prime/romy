@@ -370,16 +370,18 @@ func (s *Service) DubAudio(ctx context.Context, req speech.DubRequest) (speech.D
 }
 
 func (s *Service) findFastDialogueTranslator(ctx context.Context) (endpoint, model string, ok bool) {
+	// Prefer a strong multilingual 7B-14B model (e.g. qwen2.5:14b, gemma4, llama3.1:8b)
+	// over tiny 1B-3B models so dialogue polish never leaks prompt instructions or drops translation.
+	if _, ep, mdl, found := s.findMultilingualModel(ctx); found && ep != "" && mdl != "" {
+		return ep, mdl, true
+	}
 	cfg := s.Config.Snapshot()
-	// Prefer the already-warm Coach model on CUDA (qwen2.5:3b is 29-language fluent
-	// and translates a movie line into natural spoken English in ~120-180ms!).
 	if assign, exists := cfg.Assignments["coach.advise"]; exists && assign.BackendID != "" && assign.Model != "" {
 		if b, found := s.GetBackend(assign.BackendID); found && b.Enabled && b.Provider == "ollama" && !s.IsManagedRuntimeStopped(b.ID) {
 			return strings.TrimRight(b.BaseURL, "/"), assign.Model, true
 		}
 	}
-	_, ep, mdl, found := s.findMultilingualModel(ctx)
-	return ep, mdl, found
+	return "", "", false
 }
 
 // SynthesizeSpeech renders English text using Kokoro-82M (built-in, custom, or live blend recipe).
