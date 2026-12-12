@@ -119,7 +119,8 @@ type VoiceBlendPart struct {
 	Weight float64 `json:"weight"`
 }
 
-// CustomVoice represents a user-crafted blended & pitch-tuned Kokoro voice profile.
+// CustomVoice represents a 100% synthetic Kokoro multi-voice blend & DSP profile
+// stored permanently in Romy's Voice Creator Studio for reuse across titles.
 type CustomVoice struct {
 	ID             string           `json:"id"`
 	Slug           string           `json:"slug"`
@@ -127,7 +128,63 @@ type CustomVoice struct {
 	Recipe         []VoiceBlendPart `json:"recipe"`
 	PitchSemitones float64          `json:"pitch_semitones"`
 	Speed          float64          `json:"speed"`
+	Gender         string           `json:"gender,omitempty"`         // female, male, neutral
+	AgeGroup       string           `json:"age_group,omitempty"`      // young, average, old
+	Timbre         string           `json:"timbre,omitempty"`         // deep, warm, balanced, bright, crisp
+	Tags           []string         `json:"tags,omitempty"`           // searchable tags (gender, age, timbre, title)
+	Origin         string           `json:"origin,omitempty"`         // auto_cast, manual
+	SourceTitle    string           `json:"source_title,omitempty"`   // title where voice was first generated
+	SyntheticOnly  bool             `json:"synthetic_only,omitempty"` // always true: synthetic Kokoro blend, never a real person's voice
+	PitchHz        float64          `json:"pitch_hz,omitempty"`
+	BrightnessHz   float64          `json:"brightness_hz,omitempty"`
 	Notes          string           `json:"notes,omitempty"`
+	CreatedAt      string           `json:"created_at,omitempty"`
+}
+
+// CastMember describes one distinct character discovered during Pass 1 whole-title
+// voice analysis, mapped to a unique tagged synthetic Voice Maker profile.
+type CastMember struct {
+	SpeakerID      string    `json:"speaker_id"`
+	VoiceID        string    `json:"voice_id"`
+	VoiceSlug      string    `json:"voice_slug,omitempty"`
+	VoiceName      string    `json:"voice_name"`
+	Gender         string    `json:"gender"`
+	AgeGroup       string    `json:"age_group"`
+	Timbre         string    `json:"timbre"`
+	Tags           []string  `json:"tags,omitempty"`
+	PitchHz        float64   `json:"pitch_hz,omitempty"`
+	BrightnessHz   float64   `json:"brightness_hz,omitempty"`
+	F0Spread       float64   `json:"f0_spread,omitempty"`
+	PitchSemitones float64   `json:"pitch_semitones,omitempty"`
+	Speed          float64   `json:"speed,omitempty"`
+	UtteranceCount int       `json:"utterance_count"`
+	SpeechSec      float64   `json:"speech_sec"`
+	FirstSeenSec   float64   `json:"first_seen_sec"`
+	SampleQuote    string    `json:"sample_quote,omitempty"`
+	SyntheticOnly  bool      `json:"synthetic_only"`
+	Centroid       []float64 `json:"centroid,omitempty"`
+}
+
+// AnalyzeFullCastRequest runs Pass 1 whole-title voice discovery & synthetic cast generation.
+type AnalyzeFullCastRequest struct {
+	AudioPath        string
+	WhisperModel     string
+	SourceLanguage   string
+	Title            string
+	MaxSpeakers      int
+	SaveToVoiceMaker bool
+}
+
+// AnalyzeFullCastResponse returns the resolved whole-title cast and updated Voice Maker library.
+type AnalyzeFullCastResponse struct {
+	OK                 bool          `json:"ok"`
+	DetectedLanguage   string        `json:"detected_language,omitempty"`
+	TotalAudioSec      float64       `json:"total_audio_sec"`
+	TotalSpeechSec     float64       `json:"total_speech_sec"`
+	UtterancesAnalyzed int           `json:"utterances_analyzed"`
+	Cast               []CastMember  `json:"cast"`
+	CustomVoices       []CustomVoice `json:"custom_voices,omitempty"`
+	DurationMS         int64         `json:"duration_ms"`
 }
 
 // SynthesizeRequest renders English speech from either a named voice or a live blend recipe.
@@ -779,6 +836,46 @@ func (m *Manager) SaveCustomVoice(in CustomVoice) (CustomVoice, error) {
 	if in.Speed <= 0 {
 		in.Speed = 1.05
 	}
+	in.SyntheticOnly = true
+	if strings.TrimSpace(in.Gender) == "" {
+		in.Gender = "neutral"
+	} else {
+		in.Gender = strings.ToLower(strings.TrimSpace(in.Gender))
+	}
+	if strings.TrimSpace(in.AgeGroup) == "" {
+		in.AgeGroup = "average"
+	} else {
+		in.AgeGroup = strings.ToLower(strings.TrimSpace(in.AgeGroup))
+	}
+	if strings.TrimSpace(in.Timbre) == "" {
+		in.Timbre = "balanced"
+	} else {
+		in.Timbre = strings.ToLower(strings.TrimSpace(in.Timbre))
+	}
+	if strings.TrimSpace(in.Origin) == "" {
+		in.Origin = "manual"
+	}
+	if strings.TrimSpace(in.CreatedAt) == "" {
+		in.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	// Ensure core classification tags are always searchable
+	tagSet := map[string]bool{}
+	cleanTags := make([]string, 0, len(in.Tags)+4)
+	addTag := func(t string) {
+		t = strings.ToLower(strings.TrimSpace(t))
+		if t != "" && !tagSet[t] {
+			tagSet[t] = true
+			cleanTags = append(cleanTags, t)
+		}
+	}
+	addTag(in.Gender)
+	addTag(in.AgeGroup)
+	addTag(in.Timbre)
+	addTag("synthetic")
+	for _, t := range in.Tags {
+		addTag(t)
+	}
+	in.Tags = cleanTags
 	dir := filepath.Join(m.modelsDir, "custom-voices")
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return CustomVoice{}, err
@@ -837,6 +934,46 @@ func (m *Manager) ResetSpeakers(ctx context.Context) error {
 		return nil
 	}
 	_, err := m.callWorker(ctx, map[string]any{"action": "reset_speakers"})
+	return err
+}
+
+// AnalyzeFullCast runs Pass 1 whole-title cast discovery across an extracted
+// 16 kHz mono WAV audio track, permanently saving each discovered character's
+// unique tagged synthetic Kokoro voice into Voice Maker.
+func (m *Manager) AnalyzeFullCast(ctx context.Context, req AnalyzeFullCastRequest) (AnalyzeFullCastResponse, error) {
+	if strings.TrimSpace(req.AudioPath) == "" {
+		return AnalyzeFullCastResponse{}, errors.New("audio_path is required for full cast analysis")
+	}
+	maxSp := req.MaxSpeakers
+	if maxSp <= 0 {
+		maxSp = 8
+	}
+	raw, err := m.callWorker(ctx, map[string]any{
+		"action":              "analyze_full_cast",
+		"audio_path":          req.AudioPath,
+		"whisper_model":       nonEmptyStr(req.WhisperModel, "small"),
+		"source_language":     strings.TrimSpace(req.SourceLanguage),
+		"title":               strings.TrimSpace(req.Title),
+		"max_speakers":        maxSp,
+		"save_to_voice_maker": req.SaveToVoiceMaker,
+	})
+	if err != nil {
+		return AnalyzeFullCastResponse{}, err
+	}
+	var out AnalyzeFullCastResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return AnalyzeFullCastResponse{}, err
+	}
+	return out, nil
+}
+
+// LoadLockedCast pre-seeds the warm speech worker with finalized whole-title
+// character centroids & locked synthetic Voice Maker voices before Pass 2 begins at 00:00.
+func (m *Manager) LoadLockedCast(ctx context.Context, cast []CastMember) error {
+	_, err := m.callWorker(ctx, map[string]any{
+		"action": "load_locked_cast",
+		"cast":   cast,
+	})
 	return err
 }
 

@@ -426,6 +426,14 @@ func (s *Service) FinishCinemaIngest(id string) (speech.CinemaSnapshot, error) {
 	return mgr.FinishCinemaIngest(id)
 }
 
+func (s *Service) RenderCinemaPass2(id string, voiceOverrides map[string]string) (speech.CinemaSnapshot, error) {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return speech.CinemaSnapshot{}, errors.New("speech manager is unavailable")
+	}
+	return mgr.RenderCinemaPass2(id, voiceOverrides)
+}
+
 func (s *Service) GetCinemaStatus(id string, playingIndex int) (speech.CinemaSnapshot, error) {
 	mgr := s.speechManager()
 	if mgr == nil {

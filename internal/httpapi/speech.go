@@ -467,6 +467,20 @@ func (s *Server) startCinemaUpload(w http.ResponseWriter, r *http.Request) {
 	cfg.LipSyncMode = strings.TrimSpace(r.FormValue("lip_sync_mode"))
 	asd := !strings.EqualFold(strings.TrimSpace(r.FormValue("active_speaker_only")), "false")
 	cfg.ActiveSpeakerOnly = &asd
+	if rawPre := strings.TrimSpace(r.FormValue("pre_process_full")); rawPre != "" {
+		pre := strings.EqualFold(rawPre, "true") || rawPre == "1"
+		cfg.PreProcessFull = &pre
+	}
+	cfg.CastReviewFirst = strings.EqualFold(strings.TrimSpace(r.FormValue("cast_review_first")), "true") || strings.TrimSpace(r.FormValue("cast_review_first")) == "1"
+	if rawSave := strings.TrimSpace(r.FormValue("save_cast_voices")); rawSave != "" {
+		sv := !strings.EqualFold(rawSave, "false") && rawSave != "0"
+		cfg.SaveCastVoices = &sv
+	}
+	if rawMax := strings.TrimSpace(r.FormValue("max_speakers")); rawMax != "" {
+		if n, err := strconv.Atoi(rawMax); err == nil && n > 0 {
+			cfg.MaxSpeakers = n
+		}
+	}
 
 	snap, sErr := s.app.StartCinemaUpload(r.Context(), f, fh.Filename, cfg)
 	if sErr != nil {
@@ -487,6 +501,22 @@ func (s *Server) getCinemaSession(w http.ResponseWriter, r *http.Request) {
 	snap, err := s.app.GetCinemaStatus(id, playingIdx)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": snap})
+}
+
+func (s *Server) renderCinemaPass2(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	var body struct {
+		VoiceOverrides map[string]string `json:"voice_overrides"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body)
+	}
+	snap, err := s.app.RenderCinemaPass2(id, body.VoiceOverrides)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": snap})

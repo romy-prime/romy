@@ -1011,6 +1011,23 @@
               </label>
             </div>
 
+            <!-- Two-Pass Whole-Title Voice Resolution & Full Pre-Processing -->
+            <div class="cinema-twopass-bar">
+              <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;">
+                <label class="small" style="display:flex;align-items:center;gap:6px;font-weight:600;" title="Pass 1 scans the entire video so every character's voice is heard thoroughly and saved as a unique tagged synthetic Kokoro voice in Voice Maker (never anyone's real voice). Pass 2 loops back to 00:00 and renders the complete video ready to watch.">
+                  <input type="checkbox" id="cinema-preprocess-full" checked />
+                  🎭 Full 2-Pass Pre-Process (Scan Entire Cast → Save Synthetic Voices → Render Complete Video Before Playback)
+                </label>
+                <label class="muted small" style="display:flex;align-items:center;gap:6px;" title="Pause after Pass 1 so you can preview every discovered character's voice, inspect gender/age tags, or swap to any saved Voice Maker voice before Pass 2 renders from 00:00.">
+                  <input type="checkbox" id="cinema-cast-review" checked />
+                  Pause After Pass 1 to Review / Swap Cast Voices
+                </label>
+              </div>
+              <div class="muted small" style="margin-top:4px;">
+                Pass 1 hears all lines across the whole film first, classifies each character (<code>female/male</code> · <code>young/average/old</code> · timbre), and saves a <strong>100% synthetic Kokoro blend</strong> with a unique ID &amp; tags to your Voice Maker for reuse — never cloning or storing anyone's real voice. Pass 2 then renders start-to-finish from <code>00:00</code> until 100% ready to view.
+              </div>
+            </div>
+
             <!-- Source 3: Live Window / Tab Capture + Buffer Controls -->
             <div class="form-row" style="gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-top: 6px;">
               <div class="field" style="min-width: 140px;">
@@ -1044,6 +1061,20 @@
                 <button type="button" class="btn btn-danger btn-sm hidden" id="cinema-capture-stop-btn">⏹ Stop Capture</button>
               </div>
             </div>
+          </div>
+
+          <!-- Two-Pass Cast Discovery & Voice Assignment Review Board -->
+          <div class="card hidden" id="cinema-cast-review-card" style="margin-bottom: 14px;">
+            <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+              <div>
+                <h3 style="margin:0;">🎭 Discovered Cast &amp; Locked Synthetic Voice Maker Profiles</h3>
+                <span class="muted small" id="cinema-cast-summary">Scanning whole title…</span>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary btn-sm hidden" id="cinema-start-pass2-btn">🎬 Start Pass 2: Render Complete Film from 00:00</button>
+              </div>
+            </div>
+            <div id="cinema-cast-list" class="cinema-cast-grid"></div>
           </div>
 
           <!-- Synchronized Buffered Cinema Player -->
@@ -1198,6 +1229,40 @@
                   </div>
                 </div>
 
+                <div class="inline-field" style="grid-template-columns: repeat(3, minmax(0, 1fr));">
+                  <div class="field">
+                    <label for="vc-gender">Gender Tag</label>
+                    <select id="vc-gender">
+                      <option value="female">Female</option>
+                      <option value="male">Male</option>
+                      <option value="neutral" selected>Neutral</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="vc-age-group">Age Tag</label>
+                    <select id="vc-age-group">
+                      <option value="young">Young</option>
+                      <option value="average" selected>Average</option>
+                      <option value="old">Old</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="vc-timbre">Timbre</label>
+                    <select id="vc-timbre">
+                      <option value="deep">Deep</option>
+                      <option value="warm">Warm</option>
+                      <option value="balanced" selected>Balanced</option>
+                      <option value="bright">Bright</option>
+                      <option value="crisp">Crisp</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label for="vc-tags">Extra Tags (comma-separated, e.g. hero, narrator, calm)</label>
+                  <input id="vc-tags" type="text" placeholder="synthetic, narrator, warm" />
+                </div>
+
                 <div class="field">
                   <label for="vc-sample-text">Preview Line</label>
                   <textarea id="vc-sample-text" rows="2">The telephone rang across the quiet room, and she answered with a calm, steady voice.</textarea>
@@ -1218,10 +1283,35 @@
             <div class="kb-cc-col">
               <div class="card">
                 <div class="card-header">
-                  <h3>Saved Custom Voices</h3>
+                  <div>
+                    <h3>Saved Synthetic Voice Maker Library</h3>
+                    <span class="muted small">100% synthetic Kokoro blends — tagged &amp; reusable across all titles</span>
+                  </div>
                   <span class="muted small" id="vc-saved-count">0 saved</span>
                 </div>
-                <div id="vc-saved-list" style="display:flex;flex-direction:column;gap:8px;">
+                <div class="vc-filter-bar" id="vc-filter-bar">
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                    <select id="vc-filter-gender" style="width:auto;min-width:105px;">
+                      <option value="all" selected>Gender: All</option>
+                      <option value="female">Female</option>
+                      <option value="male">Male</option>
+                      <option value="neutral">Neutral</option>
+                    </select>
+                    <select id="vc-filter-age" style="width:auto;min-width:105px;">
+                      <option value="all" selected>Age: All</option>
+                      <option value="young">Young</option>
+                      <option value="average">Average</option>
+                      <option value="old">Old</option>
+                    </select>
+                    <select id="vc-filter-origin" style="width:auto;min-width:115px;">
+                      <option value="all" selected>Source: All</option>
+                      <option value="auto_cast">Auto-Cast</option>
+                      <option value="manual">Manual</option>
+                    </select>
+                    <input id="vc-filter-search" type="search" style="flex:1;min-width:140px;" placeholder="Filter name, ID, or tag…" />
+                  </div>
+                </div>
+                <div id="vc-saved-list" style="display:flex;flex-direction:column;gap:8px;max-height:540px;overflow-y:auto;">
                   <span class="muted small">No custom voices saved yet. Blend seed voices on the left and click Save Custom Voice!</span>
                 </div>
               </div>

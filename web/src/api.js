@@ -635,6 +635,11 @@ export class RomyCoreClient {
     return this.request("POST", `/speech/cinema/${encodeURIComponent(id)}/finish`, {});
   }
 
+  /** @param {string} id @param {Record<string,string>} [voiceOverrides] @returns {Promise<{ ok: boolean, session: any }>} */
+  renderCinemaPass2(id, voiceOverrides = {}) {
+    return this.request("POST", `/speech/cinema/${encodeURIComponent(id)}/render`, { voice_overrides: voiceOverrides });
+  }
+
   /** @param {string} id @param {boolean} [cleanup] @returns {Promise<any>} */
   stopCinemaSession(id, cleanup = false) {
     return this.request("POST", `/speech/cinema/${encodeURIComponent(id)}/stop${cleanup ? "?cleanup=true" : ""}`, {});

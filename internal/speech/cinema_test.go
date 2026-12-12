@@ -130,3 +130,73 @@ func TestProbeMediaDurationWithFFmpeg(t *testing.T) {
 		t.Fatalf("expected duration ~1.2s, got %.3f", dur)
 	}
 }
+
+func TestTaggedSyntheticVoiceMakerAndTwoPassReadiness(t *testing.T) {
+	dir := t.TempDir()
+	mgr := NewManager(dir, dir)
+
+	saved, err := mgr.SaveCustomVoice(CustomVoice{
+		Name:           "Clara-7F3A",
+		Recipe:         []VoiceBlendPart{{Voice: "af_heart", Weight: 0.6}, {Voice: "af_sky", Weight: 0.4}},
+		PitchSemitones: 0.4,
+		Speed:          1.05,
+		Gender:         "Female",
+		AgeGroup:       "Young",
+		Timbre:         "Bright",
+		Origin:         "auto_cast",
+		SourceTitle:    "Foreign Film",
+		Tags:           []string{"lead"},
+	})
+	if err != nil {
+		t.Fatalf("SaveCustomVoice failed: %v", err)
+	}
+	if !saved.SyntheticOnly || saved.Gender != "female" || saved.AgeGroup != "young" || saved.Timbre != "bright" {
+		t.Fatalf("expected normalized synthetic tagged voice, got %+v", saved)
+	}
+	hasTag := func(want string) bool {
+		for _, tg := range saved.Tags {
+			if tg == want {
+				return true
+			}
+		}
+		return false
+	}
+	for _, want := range []string{"female", "young", "bright", "synthetic", "lead"} {
+		if !hasTag(want) {
+			t.Fatalf("expected tag %q in %+v", want, saved.Tags)
+		}
+	}
+
+	// Verify PreProcessFull never marks session ready_to_play until state == "completed"
+	pre := true
+	sess := &cinemaSession{
+		id:               "cin-pretest",
+		cfg:              CinemaConfig{SourceType: "file", PreProcessFull: &pre, BufferTargetSec: 12},
+		state:            "rendering",
+		castPhase:        "rendering",
+		totalDurationSec: 100,
+		bufferedSec:      60,
+		segments:         []CinemaSegment{{Index: 0, DurationSec: 10}},
+		cast:             []CastMember{{SpeakerID: "Speaker 1", VoiceID: "custom:old", VoiceName: "Old", Centroid: []float64{0.5, 0.5}}},
+	}
+	snap := mgr.snapshotCinema(sess)
+	if snap.ReadyToPlay {
+		t.Fatalf("PreProcessFull session must NOT be ready_to_play while still rendering")
+	}
+	if len(snap.Cast) != 1 || len(snap.Cast[0].Centroid) != 0 {
+		t.Fatalf("expected snapshot cast without heavy centroid vector, got %+v", snap.Cast)
+	}
+
+	// Apply Voice Maker override for Speaker 1
+	applyCastVoiceOverrides(sess.cast, map[string]string{"Speaker 1": saved.ID}, mgr.ListCustomVoices())
+	if sess.cast[0].VoiceID != saved.ID || sess.cast[0].VoiceName != "Clara-7F3A" || sess.cast[0].AgeGroup != "young" {
+		t.Fatalf("voice override did not update cast member cleanly: %+v", sess.cast[0])
+	}
+
+	sess.state = "completed"
+	sess.castPhase = "completed"
+	snapDone := mgr.snapshotCinema(sess)
+	if !snapDone.ReadyToPlay || snapDone.RenderPct != 100 {
+		t.Fatalf("expected completed PreProcessFull session ready_to_play=true render_pct=100, got %+v", snapDone)
+	}
+}

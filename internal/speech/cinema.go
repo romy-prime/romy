@@ -42,10 +42,15 @@ type CinemaConfig struct {
 	VoiceGain         float64 `json:"voice_gain,omitempty"`          // default 0.78
 	BGGain          float64 `json:"bg_gain,omitempty"`           // default 1.25
 	DuckGain        float64 `json:"duck_gain,omitempty"`         // default 0.82
-	ChunkSec        float64 `json:"chunk_sec,omitempty"`         // default 10.0 (5..20s)
-	BufferTargetSec float64 `json:"buffer_target_sec,omitempty"` // default 20.0 (8..90s)
-	OllamaURL       string  `json:"-"`                           // populated by app.Service
-	PolishModel     string  `json:"-"`                           // populated by app.Service
+	ChunkSec          float64           `json:"chunk_sec,omitempty"`           // default 10.0 (5..20s)
+	BufferTargetSec   float64           `json:"buffer_target_sec,omitempty"`   // default 20.0 (8..90s)
+	PreProcessFull    *bool             `json:"pre_process_full,omitempty"`    // Two-pass whole-title voice resolution + full render before playback
+	CastReviewFirst   bool              `json:"cast_review_first,omitempty"`   // Pause after Pass 1 in state="cast_ready" so user can review/swap voices before Pass 2
+	MaxSpeakers       int               `json:"max_speakers,omitempty"`        // Max distinct cast members to discover in Pass 1 (default 8)
+	SaveCastVoices    *bool             `json:"save_cast_voices,omitempty"`    // Permanently save generated synthetic voices to Voice Maker (default true)
+	VoiceOverrides    map[string]string `json:"voice_overrides,omitempty"`     // Optional speaker_id -> custom:<slug> overrides
+	OllamaURL         string            `json:"-"`                             // populated by app.Service
+	PolishModel       string            `json:"-"`                             // populated by app.Service
 }
 
 // CinemaSegment represents one synchronized dubbed MP4 segment ready for playback.
@@ -93,48 +98,58 @@ type CinemaSnapshot struct {
 	HasFFmpeg        bool            `json:"has_ffmpeg"`
 	HasMPV           bool            `json:"has_mpv"`
 	LipSyncMode      string          `json:"lip_sync_mode"`
-	LipSyncEngine    string          `json:"lip_sync_engine,omitempty"`
-	LipSyncFrames    int             `json:"lip_sync_frames,omitempty"`
-	PosterURL        string          `json:"poster_url,omitempty"`
-	DownloadURL      string          `json:"download_url"`
-	PlaylistURL      string          `json:"playlist_url"`
-	Segments         []CinemaSegment `json:"segments"`
-	CreatedAt        time.Time       `json:"created_at"`
-	UpdatedAt        time.Time       `json:"updated_at"`
+	LipSyncEngine      string          `json:"lip_sync_engine,omitempty"`
+	LipSyncFrames      int             `json:"lip_sync_frames,omitempty"`
+	PreProcessFull     bool            `json:"pre_process_full,omitempty"`
+	CastReviewFirst    bool            `json:"cast_review_first,omitempty"`
+	CastPhase          string          `json:"cast_phase,omitempty"` // downloading, analyzing_cast, cast_ready, rendering, completed
+	UtterancesAnalyzed int             `json:"utterances_analyzed,omitempty"`
+	RenderPct          float64         `json:"render_pct,omitempty"`
+	Cast               []CastMember    `json:"cast,omitempty"`
+	PosterURL          string          `json:"poster_url,omitempty"`
+	DownloadURL        string          `json:"download_url"`
+	PlaylistURL        string          `json:"playlist_url"`
+	Segments           []CinemaSegment `json:"segments"`
+	CreatedAt          time.Time       `json:"created_at"`
+	UpdatedAt          time.Time       `json:"updated_at"`
 }
 
 type cinemaSession struct {
-	mu               sync.Mutex
-	id               string
-	cfg              CinemaConfig
-	dir              string
-	state            string
-	totalDurationSec float64
-	bufferedSec      float64
-	ingestedChunks   int
-	dubbedChunks     int
-	playingIndex     int
-	sourceEOF        bool
-	detectedLang     string
-	lockedLang       string
-	langVotes        map[string]int
-	polishedBy       string
-	separatorUsed    string
-	voiceEngine      string
-	lipSyncEngine    string
-	lipSyncFrames    int
-	lastError        string
-	note             string
-	posterPath       string
-	segments         []CinemaSegment
-	createdAt        time.Time
-	updatedAt        time.Time
+	mu                 sync.Mutex
+	id                 string
+	cfg                CinemaConfig
+	dir                string
+	state              string
+	castPhase          string
+	cast               []CastMember
+	utterancesAnalyzed int
+	totalDurationSec   float64
+	bufferedSec        float64
+	ingestedChunks     int
+	dubbedChunks       int
+	playingIndex       int
+	sourceEOF          bool
+	detectedLang       string
+	lockedLang         string
+	langVotes          map[string]int
+	polishedBy         string
+	separatorUsed      string
+	voiceEngine        string
+	lipSyncEngine      string
+	lipSyncFrames      int
+	lastError          string
+	note               string
+	posterPath         string
+	segments           []CinemaSegment
+	createdAt          time.Time
+	updatedAt          time.Time
 
-	ctx       context.Context
-	cancel    context.CancelFunc
-	ingestCh  chan string
-	ingestEnd bool
-	doneCh    chan struct{}
+	ctx             context.Context
+	cancel          context.CancelFunc
+	ingestCh        chan string
+	ingestEnd       bool
+	renderTriggerCh chan map[string]string
+	doneCh          chan struct{}
 }
 
 // CinemaCapabilities reports installed host tools and Pro Cinema AI engines.
@@ -308,18 +323,29 @@ func (m *Manager) StartCinema(cfg CinemaConfig) (CinemaSnapshot, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	now := time.Now().UTC()
+	preFull := boolDefault(cfg.PreProcessFull, false) && cfg.SourceType != "capture"
+	initState := "buffering"
+	initNote := fmt.Sprintf("Filling %.0fs time-shifted buffer (%.0fs chunks) with vocal scrubbing + mouth-timed English dubbing…", cfg.BufferTargetSec, cfg.ChunkSec)
+	initPhase := ""
+	if preFull {
+		initState = "analyzing_cast"
+		initPhase = "analyzing_cast"
+		initNote = "Pass 1/2: Preparing whole-title audio for character voice discovery & synthetic Voice Maker profiling…"
+	}
 	sess := &cinemaSession{
-		id:        id,
-		cfg:       cfg,
-		dir:       sessDir,
-		state:     "buffering",
-		note:      fmt.Sprintf("Filling %.0fs time-shifted buffer (%.0fs chunks) with vocal scrubbing + mouth-timed English dubbing…", cfg.BufferTargetSec, cfg.ChunkSec),
-		createdAt: now,
-		updatedAt: now,
-		ctx:       ctx,
-		cancel:    cancel,
-		ingestCh:  make(chan string, 64),
-		doneCh:    make(chan struct{}),
+		id:              id,
+		cfg:             cfg,
+		dir:             sessDir,
+		state:           initState,
+		castPhase:       initPhase,
+		note:            initNote,
+		createdAt:       now,
+		updatedAt:       now,
+		ctx:             ctx,
+		cancel:          cancel,
+		ingestCh:        make(chan string, 64),
+		renderTriggerCh: make(chan map[string]string, 1),
+		doneCh:          make(chan struct{}),
 	}
 
 	m.cinemaMu.Lock()
@@ -380,18 +406,29 @@ func (m *Manager) StartCinemaUpload(r io.Reader, filename string, cfg CinemaConf
 
 	ctx, cancel := context.WithCancel(context.Background())
 	now := time.Now().UTC()
+	preFull := boolDefault(cfg.PreProcessFull, false)
+	initState := "buffering"
+	initNote := fmt.Sprintf("Uploaded %s — filling %.0fs time-shifted buffer…", cfg.Title, cfg.BufferTargetSec)
+	initPhase := ""
+	if preFull {
+		initState = "analyzing_cast"
+		initPhase = "analyzing_cast"
+		initNote = fmt.Sprintf("Uploaded %s — Pass 1/2: scanning whole title to discover & profile every character voice…", cfg.Title)
+	}
 	sess := &cinemaSession{
-		id:        id,
-		cfg:       cfg,
-		dir:       sessDir,
-		state:     "buffering",
-		note:      fmt.Sprintf("Uploaded %s — filling %.0fs time-shifted buffer…", cfg.Title, cfg.BufferTargetSec),
-		createdAt: now,
-		updatedAt: now,
-		ctx:       ctx,
-		cancel:    cancel,
-		ingestCh:  make(chan string, 64),
-		doneCh:    make(chan struct{}),
+		id:              id,
+		cfg:             cfg,
+		dir:             sessDir,
+		state:           initState,
+		castPhase:       initPhase,
+		note:            initNote,
+		createdAt:       now,
+		updatedAt:       now,
+		ctx:             ctx,
+		cancel:          cancel,
+		ingestCh:        make(chan string, 64),
+		renderTriggerCh: make(chan map[string]string, 1),
+		doneCh:          make(chan struct{}),
 	}
 
 	m.cinemaMu.Lock()
@@ -672,62 +709,125 @@ func (m *Manager) getCinemaSession(id string) *cinemaSession {
 	return m.cinemaSessions[id]
 }
 
+// RenderCinemaPass2 unlocks Pass 2 full rendering on a session currently paused
+// in state="cast_ready", optionally applying user Voice Maker overrides per speaker.
+func (m *Manager) RenderCinemaPass2(id string, voiceOverrides map[string]string) (CinemaSnapshot, error) {
+	sess := m.getCinemaSession(id)
+	if sess == nil {
+		return CinemaSnapshot{}, fmt.Errorf("cinema session %q not found", id)
+	}
+	sess.mu.Lock()
+	if sess.state != "cast_ready" {
+		st := sess.state
+		sess.mu.Unlock()
+		return CinemaSnapshot{}, fmt.Errorf("cinema session %q is in state %q (expected cast_ready)", id, st)
+	}
+	sess.state = "rendering"
+	sess.castPhase = "rendering"
+	sess.note = "Pass 2/2: Starting complete film render from 00:00 with locked synthetic Voice Maker cast…"
+	sess.updatedAt = time.Now().UTC()
+	ch := sess.renderTriggerCh
+	sess.mu.Unlock()
+
+	select {
+	case ch <- voiceOverrides:
+	default:
+	}
+	return m.snapshotCinema(sess), nil
+}
+
 func (m *Manager) snapshotCinema(sess *cinemaSession) CinemaSnapshot {
 	caps := m.CinemaCapabilities()
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	segs := make([]CinemaSegment, len(sess.segments))
 	copy(segs, sess.segments)
+	preFull := boolDefault(sess.cfg.PreProcessFull, false) && sess.cfg.SourceType != "capture"
 	pct := 0.0
-	if sess.cfg.BufferTargetSec > 0 {
+	renderPct := 0.0
+	if preFull {
+		switch sess.state {
+		case "analyzing_cast":
+			renderPct = 10.0
+		case "cast_ready":
+			renderPct = 20.0
+		case "rendering":
+			if sess.totalDurationSec > 0 {
+				renderPct = 20.0 + (sess.bufferedSec/sess.totalDurationSec)*78.0
+				if renderPct > 98.0 {
+					renderPct = 98.0
+				}
+			} else {
+				renderPct = 35.0
+			}
+		case "completed":
+			renderPct = 100.0
+		}
+		pct = renderPct
+	} else if sess.cfg.BufferTargetSec > 0 {
 		pct = (sess.bufferedSec / sess.cfg.BufferTargetSec) * 100.0
 		if pct > 100.0 {
 			pct = 100.0
 		}
 	}
 	ready := sess.bufferedSec >= sess.cfg.BufferTargetSec || (sess.sourceEOF && len(segs) > 0)
+	if preFull {
+		// In Two-Pass Full Pre-Processing mode, NEVER mark ready to view until 100% completely rendered!
+		ready = sess.state == "completed" && len(segs) > 0
+	}
+	castCopy := make([]CastMember, 0, len(sess.cast))
+	for _, cm := range sess.cast {
+		cm.Centroid = nil // omit heavy embedding vectors from UI poll payloads
+		castCopy = append(castCopy, cm)
+	}
 	posterURL := ""
 	if sess.posterPath != "" {
 		posterURL = fmt.Sprintf("/api/v1/speech/cinema/%s/poster", sess.id)
 	}
 	return CinemaSnapshot{
-		ID:               sess.id,
-		SourceType:       sess.cfg.SourceType,
-		Source:           sess.cfg.Source,
-		Title:            sess.cfg.Title,
-		State:            sess.state,
-		ReadyToPlay:      ready,
-		BufferTargetSec:  sess.cfg.BufferTargetSec,
-		BufferedSec:      round2(sess.bufferedSec),
-		BufferPct:        round2(pct),
-		ChunkSec:         sess.cfg.ChunkSec,
-		TotalDurationSec: round2(sess.totalDurationSec),
-		IngestedChunks:   sess.ingestedChunks,
-		DubbedChunks:     sess.dubbedChunks,
-		SourceEOF:        sess.sourceEOF,
-		DetectedLanguage: sess.detectedLang,
-		PolishedBy:       sess.polishedBy,
-		SeparatorUsed:    sess.separatorUsed,
-		VoiceEngine:      sess.voiceEngine,
-		LastError:        sess.lastError,
-		Note:             sess.note,
-		HasYTDLP:         caps.HasYTDLP,
-		HasFFmpeg:        caps.HasFFmpeg,
-		HasMPV:           caps.HasMPV,
-		LipSyncMode:      func() string {
+		ID:                 sess.id,
+		SourceType:         sess.cfg.SourceType,
+		Source:             sess.cfg.Source,
+		Title:              sess.cfg.Title,
+		State:              sess.state,
+		ReadyToPlay:        ready,
+		BufferTargetSec:    sess.cfg.BufferTargetSec,
+		BufferedSec:        round2(sess.bufferedSec),
+		BufferPct:          round2(pct),
+		ChunkSec:           sess.cfg.ChunkSec,
+		TotalDurationSec:   round2(sess.totalDurationSec),
+		IngestedChunks:     sess.ingestedChunks,
+		DubbedChunks:       sess.dubbedChunks,
+		SourceEOF:          sess.sourceEOF,
+		DetectedLanguage:   sess.detectedLang,
+		PolishedBy:         sess.polishedBy,
+		SeparatorUsed:      sess.separatorUsed,
+		VoiceEngine:        sess.voiceEngine,
+		LastError:          sess.lastError,
+		Note:               sess.note,
+		HasYTDLP:           caps.HasYTDLP,
+		HasFFmpeg:          caps.HasFFmpeg,
+		HasMPV:             caps.HasMPV,
+		LipSyncMode: func() string {
 			if sess.cfg.LipSyncMode != "" && sess.cfg.LipSyncMode != "off" {
 				return sess.cfg.LipSyncMode
 			}
 			return "isochronous_mouth_timed"
 		}(),
-		LipSyncEngine:    sess.lipSyncEngine,
-		LipSyncFrames:    sess.lipSyncFrames,
-		PosterURL:        posterURL,
-		DownloadURL:      fmt.Sprintf("/api/v1/speech/cinema/%s/download.mp4", sess.id),
-		PlaylistURL:      fmt.Sprintf("/api/v1/speech/cinema/%s/playlist.m3u", sess.id),
-		Segments:         segs,
-		CreatedAt:        sess.createdAt,
-		UpdatedAt:        sess.updatedAt,
+		LipSyncEngine:      sess.lipSyncEngine,
+		LipSyncFrames:      sess.lipSyncFrames,
+		PreProcessFull:     preFull,
+		CastReviewFirst:    sess.cfg.CastReviewFirst,
+		CastPhase:          sess.castPhase,
+		UtterancesAnalyzed: sess.utterancesAnalyzed,
+		RenderPct:          round2(renderPct),
+		Cast:               castCopy,
+		PosterURL:          posterURL,
+		DownloadURL:        fmt.Sprintf("/api/v1/speech/cinema/%s/download.mp4", sess.id),
+		PlaylistURL:        fmt.Sprintf("/api/v1/speech/cinema/%s/playlist.m3u", sess.id),
+		Segments:           segs,
+		CreatedAt:          sess.createdAt,
+		UpdatedAt:          sess.updatedAt,
 	}
 }
 
@@ -768,10 +868,33 @@ func (m *Manager) runCinemaCaptureWorker(sess *cinemaSession) {
 func (m *Manager) runCinemaFileOrURL(sess *cinemaSession) {
 	defer close(sess.doneCh)
 	ctx := sess.ctx
+	preFull := boolDefault(sess.cfg.PreProcessFull, false)
 
-	resetCtx, resetCancel := context.WithTimeout(ctx, 3*time.Second)
-	_ = m.ResetSpeakers(resetCtx)
-	resetCancel()
+	// In Two-Pass Full Pre-Processing mode:
+	//   Pass 1: Acquire full media locally (if URL), extract full audio track, scan ALL dialogue across
+	//           the whole title to build & permanently save unique tagged synthetic Voice Maker profiles,
+	//           and optionally pause in "cast_ready" for user Cast Review / voice swaps.
+	//   Pass 2: Lock all resolved voices from frame 1 (00:00), render the ENTIRE dubbed video cleanly
+	//           at full speed without viewer backpressure, and mark playable only when 100% complete!
+	if preFull {
+		localPath, ok := m.runCinemaPass1CastDiscovery(sess)
+		if !ok || ctx.Err() != nil {
+			return
+		}
+		// Pass 2 always reads cleanly from the complete local media file starting back at 00:00!
+		sess.mu.Lock()
+		sess.cfg.SourceType = "file"
+		sess.cfg.Source = localPath
+		sess.state = "rendering"
+		sess.castPhase = "rendering"
+		sess.note = fmt.Sprintf("Pass 2/2: Rendering complete film from 00:00 with %d locked synthetic Voice Maker character(s)…", len(sess.cast))
+		sess.updatedAt = time.Now().UTC()
+		sess.mu.Unlock()
+	} else {
+		resetCtx, resetCancel := context.WithTimeout(ctx, 3*time.Second)
+		_ = m.ResetSpeakers(resetCtx)
+		resetCancel()
+	}
 
 	if sess.cfg.SourceType == "file" {
 		if dur := probeMediaDuration(ctx, sess.cfg.Source); dur > 0 {
@@ -1008,8 +1131,9 @@ func (m *Manager) runCinemaFileOrURL(sess *cinemaSession) {
 			if ctx.Err() != nil {
 				return
 			}
-			// Wait gently if we're already far ahead of viewer on a long local file.
-			for sess.cfg.SourceType == "file" && !eof {
+			// Wait gently if we're already far ahead of viewer on a long local file (stream mode only;
+			// Two-Pass Full Pre-Processing always renders start-to-finish at full speed!).
+			for !preFull && sess.cfg.SourceType == "file" && !eof {
 				sess.mu.Lock()
 				ahead := sess.dubbedChunks - sess.playingIndex
 				minAhead := int(sess.cfg.BufferTargetSec/sess.cfg.ChunkSec) + 5
@@ -1081,9 +1205,198 @@ func (m *Manager) runCinemaFileOrURL(sess *cinemaSession) {
 		sess.note = "Failed to ingest source: " + msg
 	} else {
 		sess.state = "completed"
-		sess.note = fmt.Sprintf("Complete — %d synchronized dubbed segments (%.1fs) ready for playback or MP4 download.", len(sess.segments), sess.bufferedSec)
+		if preFull {
+			sess.castPhase = "completed"
+			sess.note = fmt.Sprintf("Pre-processing complete — all %d segments (%.1fs) rendered with %d locked synthetic cast voice(s). Ready to watch!", len(sess.segments), sess.bufferedSec, len(sess.cast))
+		} else {
+			sess.note = fmt.Sprintf("Complete — %d synchronized dubbed segments (%.1fs) ready for playback or MP4 download.", len(sess.segments), sess.bufferedSec)
+		}
 	}
 	sess.updatedAt = time.Now().UTC()
+}
+
+// runCinemaPass1CastDiscovery downloads a URL source if needed, extracts the full audio
+// track, clusters EVERY speaker across the whole title, saves unique tagged synthetic
+// Voice Maker voices, optionally pauses for Cast Review, and locks the final cast into
+// worker.py before Pass 2 begins at 00:00.
+func (m *Manager) runCinemaPass1CastDiscovery(sess *cinemaSession) (string, bool) {
+	ctx := sess.ctx
+	localSource := sess.cfg.Source
+
+	if sess.cfg.SourceType == "url" {
+		sess.mu.Lock()
+		sess.state = "analyzing_cast"
+		sess.castPhase = "downloading"
+		sess.note = "Pass 1/2: Downloading complete source video so full-title voice analysis can hear every character…"
+		sess.updatedAt = time.Now().UTC()
+		sess.mu.Unlock()
+
+		dlPath := filepath.Join(sess.dir, "full_source.mp4")
+		if !isDirectMediaURL(sess.cfg.Source) {
+			if _, err := exec.LookPath("yt-dlp"); err != nil {
+				m.failCinemaSession(sess, "yt-dlp is required to pre-process web/YouTube URLs")
+				return "", false
+			}
+			// Grab metadata/poster opportunistically
+			if resolved, rErr := resolveYTDLPStreams(ctx, sess.cfg.Source); rErr == nil {
+				if resolved.Thumbnail != "" {
+					go m.fetchRemotePoster(sess, resolved.Thumbnail, resolved.UserAgent)
+				}
+				if resolved.Title != "" {
+					sess.mu.Lock()
+					if sess.cfg.Title == "" || strings.HasPrefix(strings.ToLower(sess.cfg.Title), "http://") || strings.HasPrefix(strings.ToLower(sess.cfg.Title), "https://") {
+						sess.cfg.Title = resolved.Title
+					}
+					sess.mu.Unlock()
+				}
+			}
+			cmd := exec.CommandContext(ctx, "yt-dlp",
+				"--no-playlist",
+				"--no-part",
+				"-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b[height<=1080]/b",
+				"--merge-output-format", "mp4",
+				"-o", dlPath,
+				sess.cfg.Source,
+			)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				m.failCinemaSession(sess, "download source video failed: "+strings.TrimSpace(string(out)))
+				return "", false
+			}
+		} else {
+			cmd := exec.CommandContext(ctx, "ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+				"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+				"-i", sess.cfg.Source, "-c", "copy", dlPath,
+			)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				m.failCinemaSession(sess, "download direct video URL failed: "+strings.TrimSpace(string(out)))
+				return "", false
+			}
+		}
+		localSource = dlPath
+	}
+
+	if dur := probeMediaDuration(ctx, localSource); dur > 0 {
+		sess.mu.Lock()
+		sess.totalDurationSec = dur
+		sess.mu.Unlock()
+	}
+	go m.extractLocalPoster(sess, localSource)
+
+	sess.mu.Lock()
+	sess.state = "analyzing_cast"
+	sess.castPhase = "analyzing_cast"
+	sess.note = "Pass 1/2: Extracting full audio track & analyzing all character voices across the entire title…"
+	sess.updatedAt = time.Now().UTC()
+	sess.mu.Unlock()
+
+	fullWav := filepath.Join(sess.dir, "full_audio_16k.wav")
+	ff := exec.CommandContext(ctx, "ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+		"-i", localSource, "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", fullWav,
+	)
+	if out, err := ff.CombinedOutput(); err != nil {
+		m.failCinemaSession(sess, "extract full audio for cast analysis failed: "+strings.TrimSpace(string(out)))
+		return "", false
+	}
+	defer os.Remove(fullWav)
+
+	castRes, err := m.AnalyzeFullCast(ctx, AnalyzeFullCastRequest{
+		AudioPath:        fullWav,
+		WhisperModel:     sess.cfg.WhisperModel,
+		SourceLanguage:   sess.cfg.SourceLanguage,
+		Title:            sess.cfg.Title,
+		MaxSpeakers:      sess.cfg.MaxSpeakers,
+		SaveToVoiceMaker: boolDefault(sess.cfg.SaveCastVoices, true),
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", false
+		}
+		m.failCinemaSession(sess, "Pass 1 whole-title cast analysis failed: "+err.Error())
+		return "", false
+	}
+
+	cast := castRes.Cast
+	// Apply any initial voice overrides passed at start time
+	applyCastVoiceOverrides(cast, sess.cfg.VoiceOverrides, m.ListCustomVoices())
+
+	sess.mu.Lock()
+	sess.cast = cast
+	sess.utterancesAnalyzed = castRes.UtterancesAnalyzed
+	if castRes.DetectedLanguage != "" {
+		sess.detectedLang = castRes.DetectedLanguage
+		if strings.TrimSpace(sess.cfg.SourceLanguage) == "" {
+			sess.lockedLang = strings.ToLower(strings.TrimSpace(castRes.DetectedLanguage))
+		}
+	}
+	sess.updatedAt = time.Now().UTC()
+	reviewFirst := sess.cfg.CastReviewFirst
+	if reviewFirst {
+		sess.state = "cast_ready"
+		sess.castPhase = "cast_ready"
+		sess.note = fmt.Sprintf("Pass 1 complete — discovered %d character(s) from %d lines (%.0fs speech) and saved unique tagged synthetic voices to Voice Maker. Review or swap any voice, then click Start Pass 2 Render.", len(cast), castRes.UtterancesAnalyzed, castRes.TotalSpeechSec)
+	} else {
+		sess.note = fmt.Sprintf("Pass 1 complete — resolved %d synthetic cast voice(s) from %d lines; starting Pass 2 full render from 00:00…", len(cast), castRes.UtterancesAnalyzed)
+	}
+	sess.mu.Unlock()
+
+	if reviewFirst {
+		select {
+		case overrides := <-sess.renderTriggerCh:
+			if len(overrides) > 0 {
+				sess.mu.Lock()
+				applyCastVoiceOverrides(sess.cast, overrides, m.ListCustomVoices())
+				sess.mu.Unlock()
+			}
+		case <-ctx.Done():
+			return "", false
+		}
+	}
+
+	// Lock the finalized cast into worker.py right before Pass 2 starts at 00:00!
+	sess.mu.Lock()
+	finalCast := append([]CastMember(nil), sess.cast...)
+	sess.mu.Unlock()
+	if err := m.LoadLockedCast(ctx, finalCast); err != nil {
+		if ctx.Err() != nil {
+			return "", false
+		}
+		m.failCinemaSession(sess, "lock cast voices for Pass 2 failed: "+err.Error())
+		return "", false
+	}
+	return localSource, true
+}
+
+func applyCastVoiceOverrides(cast []CastMember, overrides map[string]string, customVoices []CustomVoice) {
+	if len(overrides) == 0 || len(cast) == 0 {
+		return
+	}
+	byID := map[string]CustomVoice{}
+	for _, cv := range customVoices {
+		byID[cv.ID] = cv
+	}
+	for i := range cast {
+		ov, ok := overrides[cast[i].SpeakerID]
+		if !ok || strings.TrimSpace(ov) == "" {
+			continue
+		}
+		ov = strings.TrimSpace(ov)
+		cast[i].VoiceID = ov
+		if cv, found := byID[ov]; found {
+			cast[i].VoiceName = cv.Name
+			cast[i].VoiceSlug = cv.Slug
+			if cv.Gender != "" {
+				cast[i].Gender = cv.Gender
+			}
+			if cv.AgeGroup != "" {
+				cast[i].AgeGroup = cv.AgeGroup
+			}
+			if cv.Timbre != "" {
+				cast[i].Timbre = cv.Timbre
+			}
+		} else {
+			cast[i].VoiceName = ov
+		}
+	}
 }
 
 func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx int) error {
@@ -1313,7 +1626,16 @@ func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx 
 		sess.lipSyncEngine = lsResp.EngineUsed
 		sess.lipSyncFrames += lsResp.EditedFrames
 	}
-	if sess.state == "buffering" && sess.bufferedSec >= sess.cfg.BufferTargetSec {
+	if sess.state == "rendering" {
+		pct := 0.0
+		if sess.totalDurationSec > 0 {
+			pct = (sess.bufferedSec / sess.totalDurationSec) * 100.0
+			if pct > 99.0 {
+				pct = 99.0
+			}
+		}
+		sess.note = fmt.Sprintf("Pass 2/2: Pre-processing full film — %.0f%% (segment %d, %.1fs / %.0fs) with locked synthetic cast…", pct, idx+1, sess.bufferedSec, sess.totalDurationSec)
+	} else if sess.state == "buffering" && sess.bufferedSec >= sess.cfg.BufferTargetSec {
 		sess.state = "ready"
 		sess.note = fmt.Sprintf("Buffer ready (%.1fs buffered) — playing synchronized English dub!", sess.bufferedSec)
 	} else if sess.state == "buffering" {

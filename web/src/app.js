@@ -1471,7 +1471,7 @@ const unifiedJobsUI = {
 
 function isUnifiedJobActive(status) {
   const s = String(status || "").toLowerCase();
-  return s === "running" || s === "queued" || s === "buffering" || s === "starting" || s === "active";
+  return s === "running" || s === "queued" || s === "buffering" || s === "starting" || s === "active" || s === "analyzing_cast" || s === "cast_ready" || s === "rendering";
 }
 
 function normalizeUnifiedJobs(coreJobs, restoreJobs, webJobs, visionJobs, cinemaSessions, videoGenJobs = []) {
@@ -5763,11 +5763,152 @@ async function loadPipeWireBridgeStatus() {
   }
 }
 
+const voiceCreatorUI = {
+  /** @type {string[]} */
+  builtinVoices: [],
+  /** @type {any[]} */
+  customVoices: [],
+};
+
+function renderSavedCustomVoicesList() {
+  const custom = voiceCreatorUI.customVoices || [];
+  const countEl = document.getElementById("vc-saved-count");
+  const listEl = document.getElementById("vc-saved-list");
+  if (!listEl) return;
+
+  const fGender = /** @type {HTMLSelectElement | null} */ (document.getElementById("vc-filter-gender"))?.value || "all";
+  const fAge = /** @type {HTMLSelectElement | null} */ (document.getElementById("vc-filter-age"))?.value || "all";
+  const fOrigin = /** @type {HTMLSelectElement | null} */ (document.getElementById("vc-filter-origin"))?.value || "all";
+  const fSearch = (/** @type {HTMLInputElement | null} */ (document.getElementById("vc-filter-search"))?.value || "").trim().toLowerCase();
+
+  const filtered = custom.filter((cv) => {
+    const g = String(cv.gender || "neutral").toLowerCase();
+    const a = String(cv.age_group || "average").toLowerCase();
+    const o = String(cv.origin || "manual").toLowerCase();
+    if (fGender !== "all" && g !== fGender) return false;
+    if (fAge !== "all" && a !== fAge) return false;
+    if (fOrigin !== "all" && o !== fOrigin) return false;
+    if (fSearch) {
+      const hay = `${cv.name || ""} ${cv.slug || ""} ${g} ${a} ${cv.timbre || ""} ${cv.source_title || ""} ${(cv.tags || []).join(" ")}`.toLowerCase();
+      if (!hay.includes(fSearch)) return false;
+    }
+    return true;
+  });
+
+  if (countEl) {
+    countEl.textContent = filtered.length !== custom.length ? `${filtered.length}/${custom.length} shown` : `${custom.length} saved`;
+  }
+
+  if (filtered.length === 0) {
+    replaceChildren(
+      listEl,
+      el(
+        "span",
+        { className: "muted small" },
+        custom.length === 0
+          ? "No synthetic voices saved yet. Blend seed voices on the left or run Pass 1 Cast Discovery on any foreign title!"
+          : "No saved synthetic voices match the selected gender/age/tag filter."
+      )
+    );
+    return;
+  }
+
+  replaceChildren(
+    listEl,
+    ...filtered.map((cv) => {
+      const recipeText = (cv.recipe || [])
+        .map((p) => `${Math.round((p.weight || 0) * 100)}% ${p.voice}`)
+        .join(" + ");
+      const tagPills = [];
+      if (cv.gender) tagPills.push(pill(cv.gender, cv.gender === "female" ? "purple" : cv.gender === "male" ? "info" : "muted"));
+      if (cv.age_group) tagPills.push(pill(cv.age_group, "ok"));
+      if (cv.timbre) tagPills.push(pill(cv.timbre, "muted"));
+      if (cv.origin === "auto_cast") tagPills.push(pill("auto-cast", "info"));
+      tagPills.push(pill("synthetic", "ok"));
+      for (const t of Array.isArray(cv.tags) ? cv.tags : []) {
+        const tl = String(t).toLowerCase();
+        if (tl && tl !== cv.gender && tl !== cv.age_group && tl !== cv.timbre && tl !== "auto-cast" && tl !== "synthetic") {
+          tagPills.push(pill(tl, "muted"));
+        }
+      }
+      return el(
+        "div",
+        { className: "card", style: "padding:10px 12px;margin:0;" },
+        el(
+          "div",
+          { style: "display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;" },
+          el(
+            "div",
+            { style: "display:flex;align-items:center;gap:6px;flex-wrap:wrap;" },
+            el("strong", null, cv.name),
+            el("code", { className: "muted small" }, cv.slug || cv.id)
+          ),
+          el(
+            "div",
+            { style: "display:flex;gap:6px;" },
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-sm",
+                onClick: async () => {
+                  const txt = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("vc-sample-text"))?.value || "Hello from your synthetic Romy voice.";
+                  try {
+                    const r = await api.synthesizeSpeech({ text: txt, voice: cv.id, speed: cv.speed || 1.05 });
+                    if (r.audio_wav_base64) {
+                      const audio = new Audio(`data:audio/wav;base64,${r.audio_wav_base64}`);
+                      void audio.play();
+                    }
+                  } catch (e) {
+                    showToast(e instanceof Error ? e.message : "Preview failed", "err");
+                  }
+                },
+              },
+              "▶ Test"
+            ),
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-sm btn-primary",
+                onClick: () => {
+                  const dubSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-voice"));
+                  if (dubSel) dubSel.value = cv.id;
+                  setDubSubTab("live");
+                  showToast(`Selected "${cv.name}" in Live Dub!`, "ok");
+                },
+              },
+              "Use in Dub"
+            ),
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-danger btn-sm",
+                onClick: async () => {
+                  await api.deleteSpeechVoice(cv.slug || cv.id);
+                  showToast(`Deleted "${cv.name}".`, "ok");
+                  void loadVoiceCreatorCatalog();
+                },
+              },
+              "Delete"
+            )
+          )
+        ),
+        el("div", { className: "connector-pills", style: "margin-top:6px;" }, ...tagPills),
+        el("div", { className: "muted small", style: "margin-top:4px;" }, `${recipeText} · pitch ${cv.pitch_semitones >= 0 ? "+" : ""}${Number(cv.pitch_semitones || 0).toFixed(1)} st · ${Number(cv.speed || 1.05).toFixed(2)}×${cv.source_title ? ` · from "${cv.source_title}"` : ""}`)
+      );
+    })
+  );
+}
+
 async function loadVoiceCreatorCatalog() {
   try {
     const res = await api.listSpeechVoices();
     const builtin = Array.isArray(res.voices) ? res.voices : [];
     const custom = Array.isArray(res.custom_voices) ? res.custom_voices : [];
+    voiceCreatorUI.builtinVoices = builtin;
+    voiceCreatorUI.customVoices = custom;
 
     // Populate Voice Creator 3 seed dropdowns.
     const defaults = ["bm_george", "am_michael", "af_heart"];
@@ -5789,7 +5930,7 @@ async function loadVoiceCreatorCatalog() {
       replaceChildren(
         dubVoiceSel,
         el("option", { value: "auto" }, "Auto-Shift by Speaker (Recommended)"),
-        ...custom.map((cv) => el("option", { value: cv.id }, `★ ${cv.name} (Custom)`)),
+        ...custom.map((cv) => el("option", { value: cv.id }, `★ ${cv.name} (${cv.gender || "neutral"} · ${cv.age_group || "average"})`)),
         ...builtin.map((v) => el("option", { value: v }, formatKokoroVoiceLabel(v)))
       );
       if (Array.from(dubVoiceSel.options).some((o) => o.value === prev)) {
@@ -5797,84 +5938,9 @@ async function loadVoiceCreatorCatalog() {
       }
     }
 
-    // Render Saved Custom Voices list.
-    const countEl = document.getElementById("vc-saved-count");
-    const listEl = document.getElementById("vc-saved-list");
-    if (countEl) countEl.textContent = `${custom.length} saved`;
-    if (listEl) {
-      if (custom.length === 0) {
-        replaceChildren(listEl, el("span", { className: "muted small" }, "No custom voices saved yet. Blend seed voices on the left and click Save Custom Voice!"));
-      } else {
-        replaceChildren(
-          listEl,
-          ...custom.map((cv) => {
-            const recipeText = (cv.recipe || [])
-              .map((p) => `${Math.round((p.weight || 0) * 100)}% ${p.voice}`)
-              .join(" + ");
-            return el(
-              "div",
-              { className: "card", style: "padding:10px 12px;margin:0;" },
-              el(
-                "div",
-                { style: "display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;" },
-                el("strong", null, cv.name),
-                el(
-                  "div",
-                  { style: "display:flex;gap:6px;" },
-                  el(
-                    "button",
-                    {
-                      type: "button",
-                      className: "btn btn-sm",
-                      onClick: async () => {
-                        const txt = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("vc-sample-text"))?.value || "Hello from your custom Romy voice.";
-                        try {
-                          const r = await api.synthesizeSpeech({ text: txt, voice: cv.id, speed: cv.speed || 1.05 });
-                          if (r.audio_wav_base64) {
-                            const audio = new Audio(`data:audio/wav;base64,${r.audio_wav_base64}`);
-                            void audio.play();
-                          }
-                        } catch (e) {
-                          showToast(e instanceof Error ? e.message : "Preview failed", "err");
-                        }
-                      },
-                    },
-                    "▶ Test"
-                  ),
-                  el(
-                    "button",
-                    {
-                      type: "button",
-                      className: "btn btn-sm btn-primary",
-                      onClick: () => {
-                        const dubSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-voice"));
-                        if (dubSel) dubSel.value = cv.id;
-                        setDubSubTab("live");
-                        showToast(`Selected "${cv.name}" in Live Dub!`, "ok");
-                      },
-                    },
-                    "Use in Dub"
-                  ),
-                  el(
-                    "button",
-                    {
-                      type: "button",
-                      className: "btn btn-danger btn-sm",
-                      onClick: async () => {
-                        await api.deleteSpeechVoice(cv.slug || cv.id);
-                        showToast(`Deleted "${cv.name}".`, "ok");
-                        void loadVoiceCreatorCatalog();
-                      },
-                    },
-                    "Delete"
-                  )
-                )
-              ),
-              el("div", { className: "muted small", style: "margin-top:4px;" }, `${recipeText} · pitch ${cv.pitch_semitones >= 0 ? "+" : ""}${Number(cv.pitch_semitones || 0).toFixed(1)} st · ${Number(cv.speed || 1.05).toFixed(2)}×`)
-            );
-          })
-        );
-      }
+    renderSavedCustomVoicesList();
+    if (cinemaUI.session?.cast?.length > 0) {
+      renderCinemaCastReviewBoard(cinemaUI.session);
     }
   } catch {
     // Non-fatal if speech engine not installed yet.
@@ -6025,14 +6091,37 @@ function bindPipeWireAndVoiceStudioEvents() {
     }
     const pitch = Number(/** @type {HTMLInputElement | null} */ (document.getElementById("vc-pitch"))?.value || 0);
     const speed = Number(/** @type {HTMLInputElement | null} */ (document.getElementById("vc-speed"))?.value || 1.05);
+    const gender = /** @type {HTMLSelectElement | null} */ (document.getElementById("vc-gender"))?.value || "neutral";
+    const age_group = /** @type {HTMLSelectElement | null} */ (document.getElementById("vc-age-group"))?.value || "average";
+    const timbre = /** @type {HTMLSelectElement | null} */ (document.getElementById("vc-timbre"))?.value || "balanced";
+    const extraTags = (/** @type {HTMLInputElement | null} */ (document.getElementById("vc-tags"))?.value || "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
     try {
-      await api.saveSpeechVoice({ name, recipe, pitch_semitones: pitch, speed });
-      showToast(`Saved custom voice "${name}" — ready to use in Live Dub!`, "ok");
+      await api.saveSpeechVoice({
+        name,
+        recipe,
+        pitch_semitones: pitch,
+        speed,
+        gender,
+        age_group,
+        timbre,
+        tags: extraTags,
+        origin: "manual",
+        synthetic_only: true,
+      });
+      showToast(`Saved synthetic tagged voice "${name}" (${gender} · ${age_group})!`, "ok");
       void loadVoiceCreatorCatalog();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Could not save custom voice", "err");
     }
   });
+
+  ["vc-filter-gender", "vc-filter-age", "vc-filter-origin"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("change", () => renderSavedCustomVoicesList());
+  });
+  document.getElementById("vc-filter-search")?.addEventListener("input", () => renderSavedCustomVoicesList());
 
   document.getElementById("vc-seed-file")?.addEventListener("change", async (e) => {
     const inp = /** @type {HTMLInputElement} */ (e.target);
@@ -6061,6 +6150,14 @@ function bindPipeWireAndVoiceStudioEvents() {
         pEl.value = String(res.suggested_pitch_semitones);
         pEl.dispatchEvent(new Event("input"));
       }
+      const gEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("vc-gender"));
+      if (gEl && res.detected_gender) gEl.value = res.detected_gender;
+      const aEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("vc-age-group"));
+      if (aEl && res.detected_age_group) aEl.value = res.detected_age_group;
+      const tEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("vc-timbre"));
+      if (tEl && res.detected_timbre) tEl.value = res.detected_timbre;
+      const tgEl = /** @type {HTMLInputElement | null} */ (document.getElementById("vc-tags"));
+      if (tgEl && Array.isArray(res.suggested_tags)) tgEl.value = res.suggested_tags.join(", ");
       showToast(res.note || "Seed voice matched — click ▶ Preview Blend!", "ok");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Could not analyze seed clip", "err");
@@ -6101,6 +6198,10 @@ const cinemaUI = {
   captureActive: false,
   /** @type {number | null} */
   captureSliceTimer: null,
+  /** @type {Record<string, string>} */
+  castOverrides: {},
+  castVoicesSyncedSession: "",
+  renderedCastKey: "",
 };
 
 function currentCinemaSharedOptions() {
@@ -6122,6 +6223,9 @@ function currentCinemaSharedOptions() {
     duck_gain: Number(/** @type {HTMLInputElement | null} */ (document.getElementById("dub-duck-gain"))?.value || 0.82),
     chunk_sec: Number(/** @type {HTMLSelectElement | null} */ (document.getElementById("cinema-chunk-sec"))?.value || 10),
     buffer_target_sec: Number(/** @type {HTMLSelectElement | null} */ (document.getElementById("cinema-buffer-sec"))?.value || 20),
+    pre_process_full: /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-preprocess-full"))?.checked === true,
+    cast_review_first: /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-cast-review"))?.checked === true,
+    save_cast_voices: true,
   };
 }
 
@@ -6394,6 +6498,10 @@ function resetCinemaPlayerElements() {
   cinemaUI.renderedLinesCount = 0;
   cinemaUI.loggedSegCount = 0;
   cinemaUI.mseFailed = false;
+  cinemaUI.castOverrides = {};
+  cinemaUI.castVoicesSyncedSession = "";
+  cinemaUI.renderedCastKey = "";
+  document.getElementById("cinema-cast-review-card")?.classList.add("hidden");
   const subEl = document.getElementById("cinema-subtitle-overlay");
   if (subEl) subEl.innerHTML = "";
   const posterEl = /** @type {HTMLImageElement | null} */ (document.getElementById("cinema-poster-bg"));
@@ -6503,6 +6611,117 @@ function seekOrPlayCinemaAt(segIndex, offsetSec = 0) {
   playCinemaSegmentFallback(segIndex);
 }
 
+function renderCinemaCastReviewBoard(sess) {
+  const card = document.getElementById("cinema-cast-review-card");
+  const summaryEl = document.getElementById("cinema-cast-summary");
+  const listEl = document.getElementById("cinema-cast-list");
+  const pass2Btn = document.getElementById("cinema-start-pass2-btn");
+  if (!card || !listEl) return;
+
+  const cast = Array.isArray(sess?.cast) ? sess.cast : [];
+  if (cast.length === 0) {
+    card.classList.add("hidden");
+    return;
+  }
+  card.classList.remove("hidden");
+
+  const isReview = sess.state === "cast_ready";
+  pass2Btn?.classList.toggle("hidden", !isReview);
+
+  if (summaryEl) {
+    summaryEl.textContent = isReview
+      ? `Pass 1 heard ${sess.utterances_analyzed || 0} lines across the whole title → ${cast.length} character(s) profiled & saved as tagged synthetic voices in Voice Maker. Preview or swap any voice below, then start Pass 2 from 00:00.`
+      : `${cast.length} locked synthetic Voice Maker character(s) (${sess.utterances_analyzed || 0} lines analyzed across full title) — 100% synthetic Kokoro blends, never anyone's real voice.`;
+  }
+
+  const customVoices = voiceCreatorUI.customVoices || [];
+  const builtinVoices = voiceCreatorUI.builtinVoices || [];
+  const castKey = `${sess.id}:${sess.state}:${cast.map((c) => `${c.speaker_id}=${c.voice_id}`).join(",")}:${customVoices.length}`;
+  if (cinemaUI.renderedCastKey === castKey) return;
+  cinemaUI.renderedCastKey = castKey;
+
+  replaceChildren(
+    listEl,
+    ...cast.map((cm) => {
+      const selectedVoice = cinemaUI.castOverrides[cm.speaker_id] || cm.voice_id;
+      const voiceSel = /** @type {HTMLSelectElement} */ (
+        el(
+          "select",
+          {
+            disabled: !isReview,
+            style: "flex:1;min-width:170px;",
+            onChange: (e) => {
+              cinemaUI.castOverrides[cm.speaker_id] = /** @type {HTMLSelectElement} */ (e.target).value;
+            },
+          },
+          ...customVoices.map((cv) =>
+            el(
+              "option",
+              { value: cv.id, selected: cv.id === selectedVoice },
+              `★ ${cv.name} (${cv.gender || "neutral"} · ${cv.age_group || "average"}${cv.timbre ? " · " + cv.timbre : ""})`
+            )
+          ),
+          ...builtinVoices.map((v) =>
+            el("option", { value: v, selected: v === selectedVoice }, formatKokoroVoiceLabel(v))
+          )
+        )
+      );
+      if (!Array.from(voiceSel.options).some((o) => o.value === selectedVoice)) {
+        voiceSel.prepend(el("option", { value: selectedVoice, selected: true }, `★ ${cm.voice_name || selectedVoice} (${cm.gender} · ${cm.age_group})`));
+      }
+      voiceSel.value = selectedVoice;
+
+      return el(
+        "div",
+        { className: "cinema-cast-card" },
+        el(
+          "div",
+          { style: "display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;" },
+          el("strong", null, `${cm.speaker_id} → ${cm.voice_name || cm.voice_id}`),
+          el("span", { className: "muted small" }, `${cm.utterance_count || 0} lines · ${Number(cm.speech_sec || 0).toFixed(1)}s heard`)
+        ),
+        el(
+          "div",
+          { className: "connector-pills" },
+          pill(cm.gender || "neutral", cm.gender === "female" ? "purple" : cm.gender === "male" ? "info" : "muted"),
+          pill(cm.age_group || "average", "ok"),
+          cm.timbre ? pill(cm.timbre, "muted") : null,
+          pill("synthetic-only", "ok"),
+          cm.pitch_hz ? el("span", { className: "muted small" }, `${Math.round(cm.pitch_hz)} Hz · first @ ${formatCinemaClock(cm.first_seen_sec || 0)}`) : null
+        ),
+        cm.sample_quote ? el("div", { className: "cinema-cast-quote" }, `“${cm.sample_quote}”`) : null,
+        el(
+          "div",
+          { style: "display:flex;gap:6px;align-items:center;margin-top:auto;" },
+          voiceSel,
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-sm",
+              title: "Preview this character's assigned synthetic Voice Maker voice",
+              onClick: async () => {
+                const vid = cinemaUI.castOverrides[cm.speaker_id] || cm.voice_id;
+                const sample = `Hello, I am the synthetic voice profile assigned to ${cm.speaker_id} for this film.`;
+                try {
+                  const r = await api.synthesizeSpeech({ text: sample, voice: vid, speed: cm.speed || 1.04 });
+                  if (r.audio_wav_base64) {
+                    const audio = new Audio(`data:audio/wav;base64,${r.audio_wav_base64}`);
+                    void audio.play();
+                  }
+                } catch (e) {
+                  showToast(e instanceof Error ? e.message : "Voice preview failed", "err");
+                }
+              },
+            },
+            "▶ Preview"
+          )
+        )
+      );
+    })
+  );
+}
+
 function renderCinemaSessionSnapshot(sess) {
   if (!sess) return;
   cinemaUI.session = sess;
@@ -6544,10 +6763,18 @@ function renderCinemaSessionSnapshot(sess) {
         ? "pill pill-ok"
         : sess.state === "error"
           ? "pill pill-err"
-          : sess.state === "buffering"
+          : sess.state === "buffering" || sess.state === "analyzing_cast" || sess.state === "rendering" || sess.state === "cast_ready"
             ? "pill pill-info"
             : "pill pill-muted";
   }
+
+  // Refresh Voice Maker catalog automatically once Pass 1 discovers & saves new tagged cast voices!
+  if (Array.isArray(sess.cast) && sess.cast.length > 0 && cinemaUI.castVoicesSyncedSession !== sess.id) {
+    cinemaUI.castVoicesSyncedSession = sess.id;
+    cinemaUI.castOverrides = {};
+    void loadVoiceCreatorCatalog();
+  }
+  renderCinemaCastReviewBoard(sess);
   if (langPill) {
     if (sess.detected_language) {
       langPill.textContent = `${String(sess.detected_language).toUpperCase()} → EN${sess.polished_by ? ` (${sess.polished_by})` : ""}`;
@@ -6569,26 +6796,27 @@ function renderCinemaSessionSnapshot(sess) {
   }
 
   const hasSegs = segs.length > 0;
-  playBtn?.classList.toggle("hidden", !hasSegs);
-  document.getElementById("cinema-fullscreen-btn")?.classList.toggle("hidden", !hasSegs);
+  const canView = sess.pre_process_full ? Boolean(sess.ready_to_play && hasSegs) : hasSegs;
+  playBtn?.classList.toggle("hidden", !canView);
+  document.getElementById("cinema-fullscreen-btn")?.classList.toggle("hidden", !canView);
   if (dlBtn) {
-    dlBtn.classList.toggle("hidden", !hasSegs);
+    dlBtn.classList.toggle("hidden", !canView);
     if (sess.download_url) dlBtn.href = sess.download_url;
   }
-  mpvBtn?.classList.toggle("hidden", !hasSegs);
+  mpvBtn?.classList.toggle("hidden", !canView);
   stopBtn?.classList.toggle("hidden", sess.state === "stopped" || sess.state === "completed");
 
   // Quietly feed newly buffered fMP4 segments into continuous MediaSource (zero UI popups, zero skips!).
-  if (hasSegs) {
+  if (hasSegs && (!sess.pre_process_full || sess.ready_to_play)) {
     if (segs.length > cinemaUI.loggedSegCount) {
       cinemaUI.loggedSegCount = segs.length;
     }
     void pumpCinemaMSE();
   }
 
-  const pctNum = Math.min(100, Math.max(0, Number(sess.buffer_pct || 0)));
+  const pctNum = Math.min(100, Math.max(0, Number(sess.pre_process_full ? (sess.render_pct || sess.buffer_pct || 0) : (sess.buffer_pct || 0))));
   if (veilPct) veilPct.textContent = `${Math.round(pctNum)}%`;
-  if (veilFill) veilFill.style.width = `${Math.max(pctNum, sess.state === "buffering" ? 6 : 0)}%`;
+  if (veilFill) veilFill.style.width = `${Math.max(pctNum, (sess.state === "buffering" || sess.state === "analyzing_cast" || sess.state === "rendering") ? 6 : 0)}%`;
 
   // Light up the animated Cinema processing stages live as chunks arrive.
   const stepsHost = document.getElementById("cinema-stage-steps");
@@ -6596,7 +6824,7 @@ function renderCinemaSessionSnapshot(sess) {
   const hasNeuralLS = sess.lip_sync_mode === "wav2lip_gan" || sess.lip_sync_mode === "musetalk";
   lsStepEl?.classList.toggle("hidden", !hasNeuralLS);
   if (stepsHost) {
-    const activeStep = sess.ready_to_play ? 6 : segs.length > 0 ? (hasNeuralLS ? 5 : 4) : Number(sess.ingested_chunks || 0) > 0 ? 2 : 1;
+    const activeStep = sess.ready_to_play ? 6 : sess.state === "analyzing_cast" ? 1 : sess.state === "cast_ready" ? 2 : segs.length > 0 ? (hasNeuralLS ? 5 : 4) : Number(sess.ingested_chunks || 0) > 0 ? 2 : 1;
     stepsHost.querySelectorAll(".cinema-step").forEach((node) => {
       const n = Number(node.getAttribute("data-step") || 0);
       node.classList.toggle("done", n < activeStep);
@@ -6604,14 +6832,22 @@ function renderCinemaSessionSnapshot(sess) {
     });
   }
 
-  if (!cinemaUI.autoStarted && sess.state === "buffering") {
+  if (!cinemaUI.autoStarted && (sess.state === "buffering" || sess.state === "analyzing_cast" || sess.state === "cast_ready" || sess.state === "rendering")) {
     veil?.classList.remove("hidden", "is-ready");
     veilProc?.classList.remove("hidden");
     veilReady?.classList.add("hidden");
     if (veilTitle) {
-      veilTitle.textContent = sess.title && !sess.title.startsWith("http")
-        ? sess.title
-        : `Filling Cinema Buffer (${Number(sess.buffered_sec || 0).toFixed(1)}s / ${Number(sess.buffer_target_sec || 20).toFixed(0)}s)…`;
+      if (sess.state === "analyzing_cast") {
+        veilTitle.textContent = "Pass 1/2: Whole-Title Cast Discovery & Synthetic Voice Profiling…";
+      } else if (sess.state === "cast_ready") {
+        veilTitle.textContent = "Cast Voices Ready — Review Above & Click Start Pass 2 Render";
+      } else if (sess.state === "rendering") {
+        veilTitle.textContent = `Pass 2/2: Rendering Complete Film from 00:00 (${Math.round(pctNum)}%)…`;
+      } else {
+        veilTitle.textContent = sess.title && !sess.title.startsWith("http")
+          ? sess.title
+          : `Filling Cinema Buffer (${Number(sess.buffered_sec || 0).toFixed(1)}s / ${Number(sess.buffer_target_sec || 20).toFixed(0)}s)…`;
+      }
     }
     if (veilSub) veilSub.textContent = sess.note || "Scrubbing old voices, translating natural spoken English, locking mouth timing…";
   } else if (sess.ready_to_play && !cinemaUI.autoStarted && hasSegs) {
@@ -6957,12 +7193,31 @@ function bindBufferedCinemaEvents() {
       fd.append("duck_gain", String(opts.duck_gain));
       fd.append("chunk_sec", String(opts.chunk_sec));
       fd.append("buffer_target_sec", String(opts.buffer_target_sec));
-      showToast(`Uploading "${file.name}" into Cinema Buffer…`, "ok");
+      fd.append("pre_process_full", opts.pre_process_full ? "true" : "false");
+      fd.append("cast_review_first", opts.cast_review_first ? "true" : "false");
+      fd.append("save_cast_voices", "true");
+      showToast(opts.pre_process_full ? `Uploading "${file.name}" for 2-Pass Cast Discovery & Full Pre-Processing…` : `Uploading "${file.name}" into Cinema Buffer…`, "ok");
       const res = await api.startCinemaUpload(fd);
       renderCinemaSessionSnapshot(res.session);
       startCinemaPolling(res.session.id);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Video upload failed", "err");
+    }
+  });
+
+  document.getElementById("cinema-start-pass2-btn")?.addEventListener("click", async () => {
+    const id = cinemaUI.sessionId || cinemaUI.session?.id;
+    if (!id) return;
+    const btn = /** @type {HTMLButtonElement | null} */ (document.getElementById("cinema-start-pass2-btn"));
+    if (btn) { btn.disabled = true; btn.textContent = "Starting Pass 2…"; }
+    try {
+      const res = await api.renderCinemaPass2(id, cinemaUI.castOverrides || {});
+      if (res?.session) renderCinemaSessionSnapshot(res.session);
+      showToast("Pass 2 started — rendering complete dubbed film from 00:00 with locked synthetic cast voices!", "ok");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not start Pass 2 render", "err");
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "🎬 Start Pass 2: Render Complete Film from 00:00"; }
     }
   });
 

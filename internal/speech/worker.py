@@ -10,6 +10,7 @@ automatic speaker voice-change detection and dynamic English voice shifting.
 
 import base64
 import gc
+import hashlib
 import io
 import json
 import math
@@ -22,6 +23,8 @@ import time
 import traceback
 import unicodedata
 import urllib.request
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -198,6 +201,276 @@ def build_acoustic_twin_profile(f0: float, brightness_hz: float, speaker_slot: i
     return recipe, pitch_semi
 
 
+# Curated synthetic persona names (strictly fictional/synthetic identifiers — never real people).
+_SYNTH_NAMES = {
+    ("female", "young"): ["Aria", "Maya", "Chloe", "Nora", "Lina", "Zoe", "Tessa", "Kira"],
+    ("female", "average"): ["Clara", "Elena", "Hannah", "Sonia", "Mila", "Vera", "Nadia", "Iris"],
+    ("female", "old"): ["Evelyn", "Margaret", "Helen", "Beatrice", "Miriam", "Ruth", "Agnes", "Sylvia"],
+    ("male", "young"): ["Liam", "Theo", "Caleb", "Milo", "Jude", "Owen", "Finn", "Noah"],
+    ("male", "average"): ["Marcus", "Julian", "Daniel", "Victor", "Adrian", "Roman", "David", "Lucas"],
+    ("male", "old"): ["Arthur", "Walter", "Hector", "Gideon", "Bernard", "Martin", "Albert", "Edgar"],
+    ("neutral", "young"): ["Rowan", "Sage", "Quinn", "Avery", "Skyler", "River"],
+    ("neutral", "average"): ["Morgan", "Jordan", "Alex", "Taylor", "Casey", "Riley"],
+    ("neutral", "old"): ["Ellis", "Francis", "Robin", "Sidney", "Marion", "Jules"],
+}
+
+
+def classify_voice_traits(f0: float, brightness_hz: float, f0_spread_st: float = 0.0):
+    """
+    Classifies a multi-sample speaker profile into clean Voice Maker tags:
+      gender:    'female' | 'male' | 'neutral'
+      age_group: 'young' | 'average' | 'old'
+      timbre:    'deep' | 'warm' | 'balanced' | 'bright' | 'crisp'
+    """
+    f0 = float(f0 or 165.0)
+    br = float(brightness_hz or 1650.0)
+    spread = float(f0_spread_st or 0.0)
+
+    if f0 >= 166.0:
+        gender = "female"
+    elif f0 <= 150.0:
+        gender = "male"
+    else:
+        if br >= 1760.0:
+            gender = "female"
+        elif br <= 1480.0:
+            gender = "male"
+        else:
+            gender = "neutral"
+
+    if gender == "female":
+        if f0 >= 216.0 or (f0 >= 196.0 and br >= 1780.0):
+            age_group = "young"
+        elif f0 <= 178.0 or (br < 1390.0 and f0 < 198.0):
+            age_group = "old"
+        else:
+            age_group = "average"
+    elif gender == "male":
+        if f0 >= 134.0 or (f0 >= 120.0 and br >= 1720.0):
+            age_group = "young"
+        elif f0 <= 104.0 or (br < 1320.0 and f0 < 120.0):
+            age_group = "old"
+        else:
+            age_group = "average"
+    else:
+        if br >= 1820.0:
+            age_group = "young"
+        elif br < 1400.0:
+            age_group = "old"
+        else:
+            age_group = "average"
+
+    if f0 < 110.0 and br < 1480.0:
+        timbre = "deep"
+    elif br < 1480.0:
+        timbre = "warm"
+    elif br > 1950.0:
+        timbre = "crisp"
+    elif br > 1760.0:
+        timbre = "bright"
+    else:
+        timbre = "balanced"
+
+    # Expressive pitch variation subtly biases bright/crisp
+    if spread > 5.5 and timbre == "balanced":
+        timbre = "bright"
+
+    return gender, age_group, timbre
+
+
+def build_tagged_synthetic_voice(
+    f0: float,
+    brightness_hz: float,
+    f0_spread_st: float = 0.0,
+    speaker_slot: int = 0,
+    title_hint: str = "",
+    existing_slugs: set = None,
+):
+    """
+    Constructs a 100% synthetic Kokoro multi-voice style recipe + DSP parameters
+    (NEVER cloning or storing any real person's biometric voice) with a unique
+    name, unique slug identifier, and structured gender/age/timbre tags for
+    permanent reuse in Romy's Voice Creator Studio.
+    """
+    existing_slugs = existing_slugs or set()
+    gender, age_group, timbre = classify_voice_traits(f0, brightness_hz, f0_spread_st)
+    base_recipe, base_pitch = build_acoustic_twin_profile(f0, brightness_hz, speaker_slot)
+
+    # Enrich 2-voice blend into a distinct 3-voice synthetic texture calibrated by age_group.
+    recipe = [dict(part) for part in base_recipe]
+    if gender == "female":
+        if age_group == "young":
+            third = FEMALE_VOICES[(speaker_slot + 7) % len(FEMALE_VOICES)]  # brighter accent (af_sky/af_nova)
+            speed = 1.06
+            pitch_bias = 0.25
+        elif age_group == "old":
+            third = "bf_emma" if speaker_slot % 2 == 0 else "bf_isabella"
+            speed = 0.96
+            pitch_bias = -0.35
+        else:
+            third = FEMALE_VOICES[(speaker_slot + 2) % len(FEMALE_VOICES)]
+            speed = 1.02
+            pitch_bias = 0.0
+    elif gender == "male":
+        if age_group == "young":
+            third = "am_echo" if speaker_slot % 2 == 0 else "am_eric"
+            speed = 1.06
+            pitch_bias = 0.25
+        elif age_group == "old":
+            third = "bm_george" if speaker_slot % 2 == 0 else "am_onyx"
+            speed = 0.95
+            pitch_bias = -0.4
+        else:
+            third = MALE_VOICES[(speaker_slot + 2) % len(MALE_VOICES)]
+            speed = 1.02
+            pitch_bias = 0.0
+    else:
+        third = "af_sarah" if speaker_slot % 2 == 0 else "am_adam"
+        speed = 1.02
+        pitch_bias = 0.0
+
+    # Merge 3rd synthetic seed at 18% weight so each generated cast member sounds distinct & synthetic.
+    if not any(p["voice"] == third for p in recipe):
+        for p in recipe:
+            p["weight"] = round(p["weight"] * 0.82, 3)
+        recipe.append({"voice": third, "weight": 0.18})
+
+    pitch_semi = round(max(-2.6, min(2.6, base_pitch + pitch_bias)), 2)
+
+    pool = _SYNTH_NAMES.get((gender, age_group)) or _SYNTH_NAMES[("neutral", "average")]
+    base_name = pool[speaker_slot % len(pool)]
+    uid = uuid.uuid4().hex[:4].upper()
+    slug = f"cast-{base_name.lower()}-{uid.lower()}"
+    while slug in existing_slugs:
+        uid = uuid.uuid4().hex[:4].upper()
+        slug = f"cast-{base_name.lower()}-{uid.lower()}"
+
+    display_name = f"{base_name}-{uid}"
+    tags = [gender, age_group, timbre, "auto-cast", "synthetic"]
+    clean_title = "".join(c if (c.isalnum() or c in " -_") else "" for c in (title_hint or "")).strip()
+    if clean_title:
+        short_tag = "-".join(clean_title.lower().split()[:3])[:24].strip("-")
+        if short_tag and short_tag not in tags:
+            tags.append(short_tag)
+
+    entry = {
+        "id": f"custom:{slug}",
+        "slug": slug,
+        "name": display_name,
+        "recipe": recipe,
+        "pitch_semitones": pitch_semi,
+        "speed": speed,
+        "gender": gender,
+        "age_group": age_group,
+        "timbre": timbre,
+        "tags": tags,
+        "origin": "auto_cast",
+        "source_title": clean_title[:80],
+        "synthetic_only": True,
+        "pitch_hz": round(f0, 1),
+        "brightness_hz": round(brightness_hz, 1),
+        "notes": f"Synthetic Kokoro voice ({gender}, {age_group}, {timbre}) generated from whole-title acoustic profiling.",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    return entry
+
+
+def cluster_cast_utterances(utterances: list, max_speakers: int = 8, merge_threshold: float = 0.82):
+    """
+    Offline multi-sample speaker clustering over ALL speech utterances extracted
+    across an entire film/episode. Produces stable full-title character centroids
+    even when a character speaks briefly at the start and extensively later on.
+    utterances: list of dicts {vec, f0, brightness, f0_spread, start, end, text}
+    """
+    if not utterances:
+        return []
+
+    clusters = []
+    # Pass A: Greedy assignment sorted by longest/cleanest utterances first so
+    # strong multi-second monologues anchor cluster centroids before 1-second lines.
+    ordered = sorted(utterances, key=lambda u: float(u["end"] - u["start"]), reverse=True)
+    for utt in ordered:
+        vec = utt["vec"]
+        f0 = float(utt["f0"])
+        best_i = -1
+        best_sim = -1.0
+        for i, cl in enumerate(clusters):
+            sim = float(np.dot(vec, cl["centroid"]))
+            if abs(f0 - cl["median_f0"]) > 52.0:
+                sim -= 0.16
+            if sim > best_sim:
+                best_sim = sim
+                best_i = i
+
+        if best_i >= 0 and best_sim >= merge_threshold:
+            cl = clusters[best_i]
+            cl["items"].append(utt)
+            vecs = np.stack([x["vec"] for x in cl["items"]], axis=0)
+            mean_v = np.mean(vecs, axis=0)
+            cl["centroid"] = mean_v / (float(np.linalg.norm(mean_v)) + 1e-8)
+            cl["median_f0"] = float(np.median([x["f0"] for x in cl["items"]]))
+        elif len(clusters) < max_speakers * 2:
+            clusters.append({
+                "items": [utt],
+                "centroid": vec.copy(),
+                "median_f0": f0,
+            })
+        elif best_i >= 0:
+            cl = clusters[best_i]
+            cl["items"].append(utt)
+
+    # Pass B: Agglomerative merge of any over-split clusters whose whole-film centroids match.
+    changed = True
+    while changed and len(clusters) > 1:
+        changed = False
+        best_pair = None
+        best_sim = -1.0
+        for i in range(len(clusters)):
+            for j in range(i + 1, len(clusters)):
+                sim = float(np.dot(clusters[i]["centroid"], clusters[j]["centroid"]))
+                if abs(clusters[i]["median_f0"] - clusters[j]["median_f0"]) > 45.0:
+                    sim -= 0.15
+                if sim > best_sim:
+                    best_sim = sim
+                    best_pair = (i, j)
+        should_merge = best_pair is not None and (
+            best_sim >= 0.85 or (len(clusters) > max_speakers and best_sim >= 0.70)
+        )
+        if should_merge:
+            i, j = best_pair
+            clusters[i]["items"].extend(clusters[j]["items"])
+            vecs = np.stack([x["vec"] for x in clusters[i]["items"]], axis=0)
+            mean_v = np.mean(vecs, axis=0)
+            clusters[i]["centroid"] = mean_v / (float(np.linalg.norm(mean_v)) + 1e-8)
+            clusters[i]["median_f0"] = float(np.median([x["f0"] for x in clusters[i]["items"]]))
+            clusters.pop(j)
+            changed = True
+
+    # Sort characters by total speech duration descending (lead actor -> Speaker 1).
+    for cl in clusters:
+        cl["speech_sec"] = sum(max(0.2, float(x["end"] - x["start"])) for x in cl["items"])
+    clusters.sort(key=lambda c: c["speech_sec"], reverse=True)
+
+    # Cap to max_speakers by absorbing tiny tail fragments into nearest major cluster.
+    while len(clusters) > max_speakers:
+        tail = clusters.pop()
+        best_i = 0
+        best_sim = -2.0
+        for i, cl in enumerate(clusters):
+            sim = float(np.dot(tail["centroid"], cl["centroid"]))
+            if sim > best_sim:
+                best_sim = sim
+                best_i = i
+        clusters[best_i]["items"].extend(tail["items"])
+        vecs = np.stack([x["vec"] for x in clusters[best_i]["items"]], axis=0)
+        mean_v = np.mean(vecs, axis=0)
+        clusters[best_i]["centroid"] = mean_v / (float(np.linalg.norm(mean_v)) + 1e-8)
+        clusters[best_i]["median_f0"] = float(np.median([x["f0"] for x in clusters[best_i]["items"]]))
+        clusters[best_i]["speech_sec"] = sum(max(0.2, float(x["end"] - x["start"])) for x in clusters[best_i]["items"])
+
+    return clusters
+
+
 class SpeakerTracker:
     """
     Online unsupervised speaker tracker that detects voice changes across
@@ -212,10 +485,48 @@ class SpeakerTracker:
         self.reset()
 
     def reset(self):
-        self.speakers = []  # list of dicts: {id, centroid, count, f0, brightness, voice, twin_recipe, twin_pitch, ref_chunks, ref_samples, clone_prompt, clone_ref_sec}
+        self.speakers = []  # list of dicts: {id, centroid, count, f0, brightness, voice, twin_recipe, twin_pitch, locked, locked_voice, locked_name, ...}
         self.last_speaker_id = None
         self.female_idx = 0
         self.male_idx = 0
+        self.locked_mode = False
+
+    def load_locked_cast(self, cast_profiles: list):
+        """
+        Pre-loads finalized whole-title character centroids and locked synthetic
+        Voice Maker profiles before Pass 2 renders from 00:00.
+        """
+        self.reset()
+        self.locked_mode = bool(cast_profiles)
+        for idx, cp in enumerate(cast_profiles or []):
+            raw_c = cp.get("centroid") or []
+            if not raw_c:
+                continue
+            vec = np.array(raw_c, dtype=np.float64)
+            n = float(np.linalg.norm(vec))
+            if n > 0:
+                vec = vec / n
+            sp_id = str(cp.get("speaker_id") or f"Speaker {idx + 1}")
+            voice_id = str(cp.get("voice_id") or cp.get("voice") or FEMALE_VOICES[0])
+            self.speakers.append({
+                "id": sp_id,
+                "slot": idx,
+                "centroid": vec,
+                "count": max(5, int(cp.get("utterance_count", 5) or 5)),
+                "f0": float(cp.get("pitch_hz", 165.0) or 165.0),
+                "brightness": float(cp.get("brightness_hz", 1650.0) or 1650.0),
+                "f0_spread": float(cp.get("f0_spread", 2.0) or 2.0),
+                "voice": voice_id,
+                "locked": True,
+                "locked_voice": voice_id,
+                "locked_name": str(cp.get("voice_name") or voice_id),
+                "twin_recipe": None,
+                "twin_pitch": 0.0,
+                "ref_chunks": [],
+                "ref_samples": 0,
+                "clone_prompt": None,
+                "clone_ref_sec": 0.0,
+            })
 
     def get_speaker(self, sp_id: str):
         for sp in self.speakers:
@@ -291,20 +602,21 @@ class SpeakerTracker:
                 best_sim = sim
                 best_idx = i
 
-        if best_idx >= 0 and best_sim >= self.threshold:
+        if best_idx >= 0 and (best_sim >= self.threshold or self.locked_mode):
             sp = self.speakers[best_idx]
-            alpha = 0.22
-            updated = (1.0 - alpha) * sp["centroid"] + alpha * vec
-            sp["centroid"] = updated / (float(np.linalg.norm(updated)) + 1e-8)
-            sp["f0"] = (1.0 - alpha) * sp["f0"] + alpha * f0
-            sp["brightness"] = (1.0 - alpha) * sp["brightness"] + alpha * brightness
-            sp["f0_spread"] = (1.0 - alpha) * sp["f0_spread"] + alpha * f0_spread
-            sp["count"] += 1
-            # Refine Acoustic Twin pitch subtly over first 4 utterances as estimate stabilizes.
-            if sp["count"] <= 4:
-                recipe, pitch_semi = build_acoustic_twin_profile(sp["f0"], sp["brightness"], sp["slot"])
-                sp["twin_recipe"] = recipe
-                sp["twin_pitch"] = pitch_semi
+            if not sp.get("locked"):
+                alpha = 0.22
+                updated = (1.0 - alpha) * sp["centroid"] + alpha * vec
+                sp["centroid"] = updated / (float(np.linalg.norm(updated)) + 1e-8)
+                sp["f0"] = (1.0 - alpha) * sp["f0"] + alpha * f0
+                sp["brightness"] = (1.0 - alpha) * sp["brightness"] + alpha * brightness
+                sp["f0_spread"] = (1.0 - alpha) * sp["f0_spread"] + alpha * f0_spread
+                sp["count"] += 1
+                # Refine Acoustic Twin pitch subtly over first 4 utterances as estimate stabilizes.
+                if sp["count"] <= 4:
+                    recipe, pitch_semi = build_acoustic_twin_profile(sp["f0"], sp["brightness"], sp["slot"])
+                    sp["twin_recipe"] = recipe
+                    sp["twin_pitch"] = pitch_semi
             changed = (self.last_speaker_id is not None) and (self.last_speaker_id != sp["id"])
             self.last_speaker_id = sp["id"]
             return sp["id"], sp["voice"], changed, round(f0, 1)
@@ -1211,6 +1523,19 @@ class SpeechWorker:
             v = "af_heart"
         return v, 0.0
 
+    def get_custom_voice_meta(self, voice_name: str):
+        v = (voice_name or "").strip()
+        if not v.startswith("custom:"):
+            return None
+        slug = v[len("custom:"):]
+        meta_p = self.custom_voices_dir() / f"{slug}.json"
+        if meta_p.exists():
+            try:
+                return json.loads(meta_p.read_text(encoding="utf-8"))
+            except Exception:
+                return None
+        return None
+
     def create_voice_samples(self, text: str, voice_or_style, speed: float = 1.05, pitch_semitones: float = 0.0):
         self.ensure_kokoro()
         speed = max(0.75, min(1.45, float(speed or 1.05)))
@@ -1481,8 +1806,23 @@ class SpeechWorker:
             if do_tts:
                 try:
                     tts_samples = None
+                    # Pass-2 Locked Synthetic Voice Maker Cast takes highest priority (never clones real voices!)
+                    if voice_mode == "auto" and sp_obj is not None and sp_obj.get("locked") and sp_obj.get("locked_voice"):
+                        self.ensure_kokoro()
+                        lv = sp_obj["locked_voice"]
+                        style_or_voice, p_shift = self.resolve_voice_style_and_pitch(lv)
+                        cmeta = self.get_custom_voice_meta(lv)
+                        eff_speed = float(cmeta.get("speed", speed) or speed) if cmeta else speed
+                        tts_samples, tts_sr = self.create_voice_samples(txt, style_or_voice, speed=eff_speed, pitch_semitones=p_shift)
+                        cur_dur = tts_samples.size / float(tts_sr)
+                        if (do_scrub or iso_sync) and cur_dur > seg_dur * 1.12 and eff_speed < 1.32:
+                            fit_speed = min(1.32, eff_speed * (cur_dur / seg_dur))
+                            tts_samples, tts_sr = self.create_voice_samples(txt, style_or_voice, speed=fit_speed, pitch_semitones=p_shift)
+                        seg_engine = "kokoro-locked-cast"
+                        voice_engine_used = "kokoro-locked-cast"
+                        seg_entry["voice"] = sp_obj.get("locked_name") or lv
                     # Tier 2: True Cross-Lingual Zero-Shot Actor Voice Cloning (Qwen3-TTS-0.6B-Base)
-                    if voice_mode == "auto" and voice_clone_mode == "neural_clone" and sp_obj is not None:
+                    elif voice_mode == "auto" and voice_clone_mode == "neural_clone" and sp_obj is not None:
                         try:
                             cloned, clone_sr = self.synthesize_cloned_actor(sp_obj, txt)
                             if cloned is not None and cloned.size > 0:
@@ -1587,6 +1927,186 @@ class SpeechWorker:
             "segments": out_segments,
         }
 
+    def analyze_full_cast(self, req: dict) -> dict:
+        """
+        Pass 1 — Whole-Title Cast Discovery & Synthetic Voice Resolution.
+        Scans speech across the entire video/episode BEFORE any dubbing begins,
+        clusters all utterances per character using multi-sample acoustic
+        fingerprints, estimates gender/age_group/timbre across all heard lines,
+        builds 100% synthetic Kokoro Voice Maker profiles (NEVER cloning real
+        voices), saves them permanently with unique IDs & tags, and returns the
+        locked Cast Profile ready for Pass 2 (starting back at 00:00).
+        """
+        t0 = time.perf_counter()
+        audio_path = (req.get("audio_path") or "").strip()
+        audio_b64 = (req.get("audio_base64") or "").strip()
+        whisper_model = (req.get("whisper_model") or "small").strip()
+        src_lang = (req.get("source_language") or "").strip() or None
+        title = (req.get("title") or "").strip()
+        max_speakers = max(1, min(12, int(req.get("max_speakers", 8) or 8)))
+        save_to_maker = bool(req.get("save_to_voice_maker", True))
+
+        if audio_path and Path(audio_path).exists():
+            samples, sr = sf.read(audio_path, dtype="float32", always_2d=False)
+            if samples.ndim == 2:
+                samples = np.mean(samples, axis=1)
+            if sr != 16000:
+                samples = decode_audio_to_16k_mono(Path(audio_path).read_bytes(), Path(audio_path).suffix or ".wav")
+        elif audio_b64:
+            raw = base64.b64decode(audio_b64)
+            samples = decode_audio_to_16k_mono(raw, req.get("ext", ".wav") or ".wav")
+        else:
+            return {"ok": False, "error": "audio_path or audio_base64 is required for full cast analysis"}
+
+        total_sec = float(samples.size) / 16000.0
+        if total_sec < 0.5:
+            return {"ok": True, "cast": [], "utterances_analyzed": 0, "total_audio_sec": round(total_sec, 2), "duration_ms": 0}
+
+        self.ensure_whisper(whisper_model)
+
+        # Build scan windows: full scan for titles <= 25 min; evenly distributed 2.5-min windows
+        # across the entire timeline for feature-length movies so Pass 1 stays fast & comprehensive.
+        if total_sec <= 1500.0:
+            windows = [(0.0, total_sec)]
+        else:
+            num_win = 10
+            win_len = 140.0
+            span = max(1.0, total_sec - win_len)
+            windows = []
+            for wi in range(num_win):
+                st_s = (span * wi) / max(1, num_win - 1)
+                windows.append((st_s, min(total_sec, st_s + win_len)))
+
+        utterances = []
+        lang_votes = {}
+        for w_start, w_end in windows:
+            i0 = max(0, int(w_start * 16000))
+            i1 = min(samples.size, int(w_end * 16000))
+            if i1 - i0 < 8000:
+                continue
+            chunk = samples[i0:i1]
+            segs_iter, info = self.whisper.transcribe(
+                chunk,
+                task="transcribe",
+                language=src_lang,
+                beam_size=1,
+                vad_filter=True,
+                vad_parameters={"min_silence_duration_ms": 400},
+                condition_on_previous_text=False,
+                no_speech_threshold=0.58,
+                log_prob_threshold=-0.85,
+                compression_ratio_threshold=2.2,
+            )
+            det_lang = getattr(info, "language", "") or ""
+            det_prob = float(getattr(info, "language_probability", 0.0) or 0.0)
+            if det_lang and det_prob >= 0.55:
+                lang_votes[det_lang] = lang_votes.get(det_lang, 0.0) + det_prob
+
+            for seg in segs_iter:
+                txt = (seg.text or "").strip()
+                if not txt or is_gibberish_transcript(txt) or is_hallucinated_segment(seg, txt):
+                    continue
+                dur = float(seg.end - seg.start)
+                if dur < 0.72:
+                    continue
+                s0 = max(0, int(seg.start * 16000))
+                s1 = min(chunk.size, int(seg.end * 16000))
+                seg_wave = chunk[s0:s1]
+                if seg_wave.size < 9600:
+                    continue
+                vec, f0, brightness, f0_spread = extract_voice_fingerprint(seg_wave, 16000)
+                if vec is None:
+                    continue
+                utterances.append({
+                    "vec": vec,
+                    "f0": float(f0),
+                    "brightness": float(brightness),
+                    "f0_spread": float(f0_spread),
+                    "start": round(w_start + float(seg.start), 2),
+                    "end": round(w_start + float(seg.end), 2),
+                    "text": txt,
+                })
+
+        detected_lang = src_lang or ""
+        if not detected_lang and lang_votes:
+            detected_lang = max(lang_votes.items(), key=lambda kv: kv[1])[0]
+
+        clusters = cluster_cast_utterances(utterances, max_speakers=max_speakers)
+        existing_slugs = {p.stem for p in self.custom_voices_dir().glob("*.json")}
+        cast_profiles = []
+        total_speech_sec = 0.0
+
+        for idx, cl in enumerate(clusters):
+            items = cl["items"]
+            f0_med = float(np.median([x["f0"] for x in items]))
+            br_med = float(np.median([x["brightness"] for x in items]))
+            sp_med = float(np.median([x["f0_spread"] for x in items]))
+            speech_sec = round(float(cl.get("speech_sec", 0.0)), 1)
+            total_speech_sec += speech_sec
+
+            # Pick cleanest medium-length quote as sample preview line for the Cast Review board.
+            best_quote = ""
+            best_q_score = -1.0
+            for x in items:
+                d = float(x["end"] - x["start"])
+                sc = d if d <= 6.0 else max(1.0, 9.0 - d)
+                if sc > best_q_score and len(x["text"]) >= 8:
+                    best_q_score = sc
+                    best_quote = x["text"]
+            if not best_quote and items:
+                best_quote = items[0]["text"]
+
+            voice_entry = build_tagged_synthetic_voice(
+                f0=f0_med,
+                brightness_hz=br_med,
+                f0_spread_st=sp_med,
+                speaker_slot=idx,
+                title_hint=title,
+                existing_slugs=existing_slugs,
+            )
+            existing_slugs.add(voice_entry["slug"])
+
+            if save_to_maker:
+                (self.custom_voices_dir() / f"{voice_entry['slug']}.json").write_text(
+                    json.dumps(voice_entry, indent=2), encoding="utf-8"
+                )
+
+            cast_profiles.append({
+                "speaker_id": f"Speaker {idx + 1}",
+                "voice_id": voice_entry["id"],
+                "voice_slug": voice_entry["slug"],
+                "voice_name": voice_entry["name"],
+                "gender": voice_entry["gender"],
+                "age_group": voice_entry["age_group"],
+                "timbre": voice_entry["timbre"],
+                "tags": voice_entry["tags"],
+                "pitch_hz": round(f0_med, 1),
+                "brightness_hz": round(br_med, 1),
+                "f0_spread": round(sp_med, 2),
+                "pitch_semitones": voice_entry["pitch_semitones"],
+                "speed": voice_entry["speed"],
+                "utterance_count": len(items),
+                "speech_sec": speech_sec,
+                "first_seen_sec": round(min(x["start"] for x in items), 1),
+                "sample_quote": best_quote[:140],
+                "synthetic_only": True,
+                "centroid": [round(float(v), 5) for v in cl["centroid"].tolist()],
+            })
+
+        # Lock the resolved whole-title cast directly into tracker for Pass 2 starting at 00:00!
+        self.tracker.load_locked_cast(cast_profiles)
+
+        return {
+            "ok": True,
+            "detected_language": detected_lang,
+            "total_audio_sec": round(total_sec, 1),
+            "total_speech_sec": round(total_speech_sec, 1),
+            "utterances_analyzed": len(utterances),
+            "cast": cast_profiles,
+            "custom_voices": self.list_custom_voices(),
+            "duration_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
     def handle(self, req: dict) -> dict:
         action = (req.get("action") or "").strip().lower()
         if action == "ping":
@@ -1608,7 +2128,17 @@ class SpeechWorker:
                 "recipe": recipe,
                 "pitch_semitones": float(req.get("pitch_semitones", 0.0) or 0.0),
                 "speed": float(req.get("speed", 1.05) or 1.05),
+                "gender": (req.get("gender") or "neutral").strip().lower(),
+                "age_group": (req.get("age_group") or "average").strip().lower(),
+                "timbre": (req.get("timbre") or "balanced").strip().lower(),
+                "tags": [str(t).strip().lower() for t in (req.get("tags") or []) if str(t).strip()],
+                "origin": (req.get("origin") or "manual").strip().lower(),
+                "source_title": (req.get("source_title") or "").strip(),
+                "synthetic_only": True,
+                "pitch_hz": float(req.get("pitch_hz", 0.0) or 0.0),
+                "brightness_hz": float(req.get("brightness_hz", 0.0) or 0.0),
                 "notes": (req.get("notes") or "").strip(),
+                "created_at": datetime.now(timezone.utc).isoformat(),
             }
             (self.custom_voices_dir() / f"{slug}.json").write_text(json.dumps(entry, indent=2), encoding="utf-8")
             return {"ok": True, "voice": entry, "custom_voices": self.list_custom_voices()}
@@ -1622,16 +2152,26 @@ class SpeechWorker:
             raw = base64.b64decode(req.get("audio_base64", ""))
             ext = req.get("ext", ".wav") or ".wav"
             samples = decode_audio_to_16k_mono(raw, ext)
-            _, f0, brightness, _ = extract_voice_fingerprint(samples, 16000)
+            _, f0, brightness, f0_spread = extract_voice_fingerprint(samples, 16000)
+            gender, age_group, timbre = classify_voice_traits(f0, brightness, f0_spread)
             recipe, pitch = build_acoustic_twin_profile(f0, brightness, 0)
             return {
                 "ok": True,
                 "detected_pitch_hz": round(f0, 1),
                 "detected_brightness_hz": round(brightness, 1),
+                "detected_gender": gender,
+                "detected_age_group": age_group,
+                "detected_timbre": timbre,
+                "suggested_tags": [gender, age_group, timbre, "synthetic"],
                 "suggested_recipe": recipe,
                 "suggested_pitch_semitones": pitch,
-                "note": f"Analyzed seed clip (pitch {f0:.0f} Hz, timbre centroid {brightness:.0f} Hz) and built a matching low-latency Kokoro voice blend!",
+                "note": f"Analyzed seed clip ({gender}, {age_group}, {timbre}; pitch {f0:.0f} Hz) and built a 100% synthetic Kokoro blend!",
             }
+        if action == "analyze_full_cast":
+            return self.analyze_full_cast(req)
+        if action == "load_locked_cast":
+            self.tracker.load_locked_cast(req.get("cast") or [])
+            return {"ok": True, "active_speakers": len(self.tracker.speakers), "locked": self.tracker.locked_mode}
         if action == "reset_speakers":
             self.tracker.reset()
             return {"ok": True, "active_speakers": 0}
