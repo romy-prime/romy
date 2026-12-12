@@ -303,23 +303,66 @@ def format_srt_timestamp(sec: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
+def apply_pitch_shift_wav(wav_bytes: bytes, semitones: float) -> bytes:
+    """Applies clean pitch shift (-6..+6 semitones) via ffmpeg asetrate+atempo."""
+    if not wav_bytes or abs(semitones) < 0.05:
+        return wav_bytes
+    semitones = max(-6.0, min(6.0, float(semitones)))
+    factor = 2.0 ** (semitones / 12.0)
+    inv = 1.0 / factor
+    # Clamp atempo chain within [0.5, 2.0].
+    af = f"asetrate=24000*{factor:.5f},aresample=24000,atempo={inv:.5f}"
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf_in:
+        tf_in.write(wav_bytes)
+        in_path = tf_in.name
+    out_path = in_path + ".pitch.wav"
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", in_path, "-af", af, out_path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=20,
+        )
+        if proc.returncode == 0 and os.path.exists(out_path):
+            with open(out_path, "rb") as f:
+                return f.read()
+        return wav_bytes
+    finally:
+        for p in (in_path, out_path):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+
+
 def overlay_voice_onto_instrumental(
     instrumental_48k: np.ndarray,
     voice_segments: list,
-    duck_gain: float = 0.72,
+    orig_vocals_rms: float = 0.08,
+    voice_gain: float = 0.78,
+    bg_gain: float = 1.25,
+    duck_gain: float = 0.82,
 ) -> np.ndarray:
     """
     Mixes synthesized English actor voices seamlessly on top of the vocal-scrubbed
-    48 kHz stereo instrumental/SFX bed with gentle 40ms fade ducking during speech.
-    voice_segments: list of (start_sec, mono_samples_at_sr, sr)
+    48 kHz stereo instrumental/SFX bed. Matches English voice RMS to the original
+    dialogue loudness (so background SFX like phone rings stay loud and natural!)
+    and applies user-tunable voice_gain, bg_gain, and gentle 40ms ducking.
     """
-    out = instrumental_48k.astype(np.float32).copy()
+    out = (instrumental_48k.astype(np.float32) * float(bg_gain)).copy()
     sr_out = 48000
     total_frames = out.shape[0]
     if total_frames == 0 or not voice_segments:
+        max_amp = float(np.max(np.abs(out)) + 1e-8)
+        if max_amp > 0.96:
+            out = out * (0.96 / max_amp)
         return out
 
-    # Track next available sample index so consecutive dubbed lines never collide.
+    # Target dialogue RMS calibrated to the original actor's loudness (bounded safely
+    # so voices are clear and comfortable without drowning out background SFX/music!).
+    bed_rms = float(np.sqrt(np.mean(out * out)) + 1e-8)
+    target_rms = max(0.055, min(0.22, max(orig_vocals_rms * 1.15, bed_rms * 1.35))) * float(voice_gain)
+
     cursor = 0
     ramp = int(sr_out * 0.04)  # 40ms smooth ducking fade
 
@@ -327,31 +370,33 @@ def overlay_voice_onto_instrumental(
         if mono_wav is None or mono_wav.size == 0:
             continue
         v48 = resample_mono(mono_wav, wav_sr, sr_out)
-        # Normalize dubbed voice cleanly to broadcast dialogue loudness.
-        peak = float(np.max(np.abs(v48)) + 1e-8)
-        v48 = v48 * (0.82 / peak)
+        # Normalize dubbed voice by RMS to match the cinematic scene level (never booming 0.82 peak!).
+        v_rms = float(np.sqrt(np.mean(v48 * v48)) + 1e-8)
+        v48 = v48 * (target_rms / v_rms)
+        v_peak = float(np.max(np.abs(v48)) + 1e-8)
+        if v_peak > 0.65:
+            v48 = v48 * (0.65 / v_peak)
 
         pos = max(cursor, int(round(max(0.0, start_sec) * sr_out)))
         end = pos + v48.size
-        # Extend bed slightly with silence only if final utterance runs past clip tail.
         if end > out.shape[0]:
             pad = np.zeros((end - out.shape[0], 2), dtype=np.float32)
             out = np.vstack([out, pad])
 
-        # Apply smooth ducking envelope to background music/SFX under English dialogue.
-        env = np.full(v48.size, duck_gain, dtype=np.float32)
+        # Gentle ducking envelope under speech so phone rings, footsteps & music remain clearly audible!
+        dg = max(0.25, min(1.0, float(duck_gain)))
+        env = np.full(v48.size, dg, dtype=np.float32)
         r = min(ramp, v48.size // 2)
         if r > 1:
-            env[:r] = np.linspace(1.0, duck_gain, r, dtype=np.float32)
-            env[-r:] = np.linspace(duck_gain, 1.0, r, dtype=np.float32)
+            env[:r] = np.linspace(1.0, dg, r, dtype=np.float32)
+            env[-r:] = np.linspace(dg, 1.0, r, dtype=np.float32)
         out[pos:end, 0] = out[pos:end, 0] * env + v48
         out[pos:end, 1] = out[pos:end, 1] * env + v48
         cursor = end + int(sr_out * 0.06)
 
-    # Soft limiter so combined music + voice never clips.
     max_amp = float(np.max(np.abs(out)) + 1e-8)
-    if max_amp > 0.98:
-        out = out * (0.98 / max_amp)
+    if max_amp > 0.96:
+        out = out * (0.96 / max_amp)
     return out
 
 
@@ -493,15 +538,84 @@ class SpeechWorker:
             )
         self.kokoro = Kokoro(str(onnx_path), str(voices_path))
 
-    def synthesize_wav(self, text: str, voice: str = "af_heart", speed: float = 1.05):
+    def custom_voices_dir(self) -> Path:
+        d = self.models_dir / "custom-voices"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def list_custom_voices(self) -> list:
+        out = []
+        d = self.custom_voices_dir()
+        for p in sorted(d.glob("*.json")):
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                out.append(data)
+            except Exception:
+                continue
+        return out
+
+    def build_blended_style(self, recipe: list):
+        """
+        Blends 1..4 Kokoro style vectors from voices-v1.0.bin using weighted sum.
+        recipe: [{"voice": "bm_george", "weight": 0.6}, {"voice": "am_michael", "weight": 0.4}]
+        """
+        self.ensure_kokoro()
+        total_w = 0.0
+        acc = None
+        for item in recipe:
+            v_name = str(item.get("voice", "")).strip()
+            w = float(item.get("weight", 0.0) or 0.0)
+            if not v_name or w <= 0.0:
+                continue
+            style = self.kokoro.get_voice_style(v_name)
+            if acc is None:
+                acc = style.astype(np.float32) * w
+            else:
+                acc = acc + style.astype(np.float32) * w
+            total_w += w
+        if acc is None or total_w <= 0.0:
+            return self.kokoro.get_voice_style("af_heart")
+        return (acc / total_w).astype(np.float32)
+
+    def resolve_voice_style_and_pitch(self, voice_name: str):
+        """Returns (voice_or_style_array, pitch_semitones) for built-in OR saved custom voice."""
+        v = (voice_name or "af_heart").strip()
+        if v.startswith("custom:"):
+            slug = v[len("custom:"):]
+            meta_p = self.custom_voices_dir() / f"{slug}.json"
+            if meta_p.exists():
+                meta = json.loads(meta_p.read_text(encoding="utf-8"))
+                style = self.build_blended_style(meta.get("recipe", []))
+                return style, float(meta.get("pitch_semitones", 0.0) or 0.0)
+        if v not in ALL_VOICES:
+            v = "af_heart"
+        return v, 0.0
+
+    def create_voice_samples(self, text: str, voice_or_style, speed: float = 1.05, pitch_semitones: float = 0.0):
+        self.ensure_kokoro()
+        speed = max(0.75, min(1.45, float(speed or 1.05)))
+        samples, sr = self.kokoro.create(text, voice=voice_or_style, speed=speed, lang="en-us")
+        if abs(pitch_semitones) >= 0.05:
+            buf = io.BytesIO()
+            sf.write(buf, samples, sr, format="WAV", subtype="PCM_16")
+            shifted = apply_pitch_shift_wav(buf.getvalue(), pitch_semitones)
+            s2, sr2 = sf.read(io.BytesIO(shifted), dtype="float32", always_2d=False)
+            return s2.astype(np.float32), sr2
+        return samples.astype(np.float32), sr
+
+    def synthesize_wav(self, text: str, voice: str = "af_heart", speed: float = 1.05, pitch_semitones: float = 0.0, recipe=None):
         text = (text or "").strip()
         if not text:
             return b"", 24000
         self.ensure_kokoro()
-        if voice not in ALL_VOICES:
-            voice = "af_heart"
-        speed = max(0.75, min(1.45, float(speed or 1.05)))
-        samples, sr = self.kokoro.create(text, voice=voice, speed=speed, lang="en-us")
+        if recipe:
+            style = self.build_blended_style(recipe)
+            p_shift = float(pitch_semitones or 0.0)
+        else:
+            style, p_shift = self.resolve_voice_style_and_pitch(voice)
+            if abs(pitch_semitones) >= 0.05:
+                p_shift = float(pitch_semitones)
+        samples, sr = self.create_voice_samples(text, style, speed=speed, pitch_semitones=p_shift)
         buf = io.BytesIO()
         sf.write(buf, samples, sr, format="WAV", subtype="PCM_16")
         return buf.getvalue(), sr
@@ -519,6 +633,9 @@ class SpeechWorker:
         speed = float(req.get("speed", 1.08) or 1.08)
         do_tts = bool(req.get("synthesize", True))
         do_scrub = bool(req.get("scrub_vocals", False))
+        voice_gain = float(req.get("voice_gain", 0.78) or 0.78)
+        bg_gain = float(req.get("bg_gain", 1.25) or 1.25)
+        duck_gain = float(req.get("duck_gain", 0.82) or 0.82)
 
         stereo_48k = None
         instrumental_48k = None
@@ -630,13 +747,14 @@ class SpeechWorker:
             if do_tts:
                 try:
                     self.ensure_kokoro()
+                    style_or_voice, p_shift = self.resolve_voice_style_and_pitch(sp_voice)
                     seg_dur = max(0.6, float(seg.end) - float(seg.start))
-                    tts_samples, tts_sr = self.kokoro.create(txt, voice=sp_voice, speed=speed, lang="en-us")
+                    tts_samples, tts_sr = self.create_voice_samples(txt, style_or_voice, speed=speed, pitch_semitones=p_shift)
                     # If English synthesis runs longer than the original foreign line,
                     # re-render slightly brisker (up to 1.38x) to fit the dialogue slot cleanly.
                     if do_scrub and tts_samples.size / float(tts_sr) > seg_dur * 1.18 and speed < 1.35:
                         fit_speed = min(1.38, speed * ((tts_samples.size / float(tts_sr)) / seg_dur))
-                        tts_samples, tts_sr = self.kokoro.create(txt, voice=sp_voice, speed=fit_speed, lang="en-us")
+                        tts_samples, tts_sr = self.create_voice_samples(txt, style_or_voice, speed=fit_speed, pitch_semitones=p_shift)
                     if do_scrub:
                         overlay_segments.append((float(seg.start), tts_samples.astype(np.float32), tts_sr))
                     else:
@@ -652,9 +770,17 @@ class SpeechWorker:
             # Always return the seamless 48 kHz stereo mix (music/SFX bed + overlaid English voices)
             # so live PipeWire playback stays continuous even during non-dialogue scenes!
             if do_tts and overlay_segments:
-                mixed = overlay_voice_onto_instrumental(instrumental_48k, overlay_segments)
+                orig_vox_rms = float(np.sqrt(np.mean(samples * samples)) + 1e-8)
+                mixed = overlay_voice_onto_instrumental(
+                    instrumental_48k,
+                    overlay_segments,
+                    orig_vocals_rms=orig_vox_rms,
+                    voice_gain=voice_gain,
+                    bg_gain=bg_gain,
+                    duck_gain=duck_gain,
+                )
             else:
-                mixed = instrumental_48k
+                mixed = np.clip(instrumental_48k * bg_gain, -0.96, 0.96)
             buf = io.BytesIO()
             sf.write(buf, mixed, 48000, format="WAV", subtype="PCM_16")
             wav_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
@@ -688,7 +814,59 @@ class SpeechWorker:
     def handle(self, req: dict) -> dict:
         action = (req.get("action") or "").strip().lower()
         if action == "ping":
-            return {"ok": True, "voices": ALL_VOICES, "active_speakers": len(self.tracker.speakers)}
+            return {"ok": True, "voices": ALL_VOICES, "custom_voices": self.list_custom_voices(), "active_speakers": len(self.tracker.speakers)}
+        if action == "list_voices":
+            return {"ok": True, "voices": ALL_VOICES, "custom_voices": self.list_custom_voices()}
+        if action == "save_voice":
+            name = (req.get("name") or "").strip()
+            if not name:
+                return {"ok": False, "error": "voice name is required"}
+            slug = "".join(c if (c.isalnum() or c in "-_") else "-" for c in name.lower()).strip("-") or "custom-voice"
+            recipe = req.get("recipe") or []
+            if not recipe:
+                return {"ok": False, "error": "at least one seed voice in recipe is required"}
+            entry = {
+                "id": f"custom:{slug}",
+                "slug": slug,
+                "name": name,
+                "recipe": recipe,
+                "pitch_semitones": float(req.get("pitch_semitones", 0.0) or 0.0),
+                "speed": float(req.get("speed", 1.05) or 1.05),
+                "notes": (req.get("notes") or "").strip(),
+            }
+            (self.custom_voices_dir() / f"{slug}.json").write_text(json.dumps(entry, indent=2), encoding="utf-8")
+            return {"ok": True, "voice": entry, "custom_voices": self.list_custom_voices()}
+        if action == "delete_voice":
+            slug = (req.get("slug") or "").strip().removeprefix("custom:")
+            p = self.custom_voices_dir() / f"{slug}.json"
+            if p.exists():
+                p.unlink()
+            return {"ok": True, "custom_voices": self.list_custom_voices()}
+        if action == "analyze_seed":
+            raw = base64.b64decode(req.get("audio_base64", ""))
+            ext = req.get("ext", ".wav") or ".wav"
+            samples = decode_audio_to_16k_mono(raw, ext)
+            _, f0 = extract_voice_fingerprint(samples, 16000)
+            # Build a natural Kokoro blend recipe calibrated to the seed clip's vocal register!
+            if f0 >= 210.0:
+                recipe = [{"voice": "af_heart", "weight": 0.65}, {"voice": "af_sky", "weight": 0.35}]
+                pitch = 0.8
+            elif f0 >= 168.0:
+                recipe = [{"voice": "af_bella", "weight": 0.6}, {"voice": "bf_emma", "weight": 0.4}]
+                pitch = 0.0
+            elif f0 >= 125.0:
+                recipe = [{"voice": "am_michael", "weight": 0.6}, {"voice": "am_adam", "weight": 0.4}]
+                pitch = 0.0
+            else:
+                recipe = [{"voice": "bm_george", "weight": 0.65}, {"voice": "am_onyx", "weight": 0.35}]
+                pitch = -1.0
+            return {
+                "ok": True,
+                "detected_pitch_hz": round(f0, 1),
+                "suggested_recipe": recipe,
+                "suggested_pitch_semitones": pitch,
+                "note": f"Analyzed seed clip (fundamental pitch {f0:.0f} Hz) and built a matching low-latency Kokoro voice blend!",
+            }
         if action == "reset_speakers":
             self.tracker.reset()
             return {"ok": True, "active_speakers": 0}
@@ -698,6 +876,8 @@ class SpeechWorker:
                 req.get("text", ""),
                 req.get("voice", "af_heart"),
                 float(req.get("speed", 1.05) or 1.05),
+                float(req.get("pitch_semitones", 0.0) or 0.0),
+                req.get("recipe"),
             )
             return {
                 "ok": True,

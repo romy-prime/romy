@@ -149,13 +149,45 @@ func (s *Service) DubAudio(ctx context.Context, req speech.DubRequest) (speech.D
 	return mgr.Dub(ctx, req)
 }
 
-// SynthesizeSpeech renders English text using Kokoro-82M.
-func (s *Service) SynthesizeSpeech(ctx context.Context, text, voice string, speed float64) (speech.SynthesizeResponse, error) {
+// SynthesizeSpeech renders English text using Kokoro-82M (built-in, custom, or live blend recipe).
+func (s *Service) SynthesizeSpeech(ctx context.Context, req speech.SynthesizeRequest) (speech.SynthesizeResponse, error) {
 	mgr := s.speechManager()
 	if mgr == nil {
 		return speech.SynthesizeResponse{}, errors.New("speech manager is unavailable")
 	}
-	return mgr.Synthesize(ctx, text, voice, speed)
+	return mgr.Synthesize(ctx, req)
+}
+
+func (s *Service) ListCustomVoices() []speech.CustomVoice {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return []speech.CustomVoice{}
+	}
+	return mgr.ListCustomVoices()
+}
+
+func (s *Service) SaveCustomVoice(in speech.CustomVoice) (speech.CustomVoice, error) {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return speech.CustomVoice{}, errors.New("speech manager is unavailable")
+	}
+	return mgr.SaveCustomVoice(in)
+}
+
+func (s *Service) DeleteCustomVoice(slug string) error {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return errors.New("speech manager is unavailable")
+	}
+	return mgr.DeleteCustomVoice(slug)
+}
+
+func (s *Service) AnalyzeSeedVoice(ctx context.Context, audioBytes []byte, filename string) (map[string]any, error) {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return nil, errors.New("speech manager is unavailable")
+	}
+	return mgr.AnalyzeSeedVoice(ctx, audioBytes, filename)
 }
 
 // ResetSpeechSpeakers clears tracked speaker voice fingerprints for a new stream/film.

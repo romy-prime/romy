@@ -56,10 +56,39 @@ type DubRequest struct {
 	WhisperModel   string  `json:"whisper_model,omitempty"`   // small, medium, large-v3-turbo
 	Task           string  `json:"task,omitempty"`            // translate (-> English) or transcribe
 	SourceLanguage string  `json:"source_language,omitempty"` // "" = auto-detect
-	Voice          string  `json:"voice,omitempty"`           // "auto" (shift by speaker) or explicit Kokoro voice
+	Voice          string  `json:"voice,omitempty"`           // "auto" (shift by speaker) or explicit/custom Kokoro voice
 	Speed          float64 `json:"speed,omitempty"`           // default 1.08
 	Synthesize     bool    `json:"synthesize"`
 	ScrubVocals    bool    `json:"scrub_vocals,omitempty"`    // strip original voices (keep music/SFX) & overlay English voices
+	VoiceGain      float64 `json:"voice_gain,omitempty"`      // default 0.78
+	BGGain         float64 `json:"bg_gain,omitempty"`         // default 1.25 (boosts music/SFX/phone rings clearly)
+	DuckGain       float64 `json:"duck_gain,omitempty"`       // default 0.82 (gentle background ducking under dialogue)
+}
+
+// VoiceBlendPart is one weighted Kokoro seed voice inside a custom blended voice.
+type VoiceBlendPart struct {
+	Voice  string  `json:"voice"`
+	Weight float64 `json:"weight"`
+}
+
+// CustomVoice represents a user-crafted blended & pitch-tuned Kokoro voice profile.
+type CustomVoice struct {
+	ID             string           `json:"id"`
+	Slug           string           `json:"slug"`
+	Name           string           `json:"name"`
+	Recipe         []VoiceBlendPart `json:"recipe"`
+	PitchSemitones float64          `json:"pitch_semitones"`
+	Speed          float64          `json:"speed"`
+	Notes          string           `json:"notes,omitempty"`
+}
+
+// SynthesizeRequest renders English speech from either a named voice or a live blend recipe.
+type SynthesizeRequest struct {
+	Text           string           `json:"text"`
+	Voice          string           `json:"voice,omitempty"`
+	Speed          float64          `json:"speed,omitempty"`
+	PitchSemitones float64          `json:"pitch_semitones,omitempty"`
+	Recipe         []VoiceBlendPart `json:"recipe,omitempty"`
 }
 
 // DubSegment describes one speaker-tagged translated utterance inside a chunk/file.
@@ -320,6 +349,9 @@ func (m *Manager) Dub(ctx context.Context, req DubRequest) (DubResponse, error) 
 		"speed":           req.Speed,
 		"synthesize":      req.Synthesize,
 		"scrub_vocals":    req.ScrubVocals,
+		"voice_gain":      req.VoiceGain,
+		"bg_gain":         req.BGGain,
+		"duck_gain":       req.DuckGain,
 	}
 	raw, err := m.callWorker(ctx, payload)
 	if err != nil {
@@ -335,16 +367,21 @@ func (m *Manager) Dub(ctx context.Context, req DubRequest) (DubResponse, error) 
 	return resp, nil
 }
 
-// Synthesize converts English text into natural Kokoro-82M WAV speech.
-func (m *Manager) Synthesize(ctx context.Context, text, voice string, speed float64) (SynthesizeResponse, error) {
-	if strings.TrimSpace(text) == "" {
+// Synthesize converts English text into natural Kokoro-82M WAV speech using a
+// built-in voice, saved custom voice ("custom:<slug>"), or live blend recipe.
+func (m *Manager) Synthesize(ctx context.Context, req SynthesizeRequest) (SynthesizeResponse, error) {
+	if strings.TrimSpace(req.Text) == "" {
 		return SynthesizeResponse{}, errors.New("text is required")
 	}
 	payload := map[string]any{
-		"action": "synthesize",
-		"text":   text,
-		"voice":  nonEmptyStr(voice, "af_heart"),
-		"speed":  speed,
+		"action":          "synthesize",
+		"text":            req.Text,
+		"voice":           nonEmptyStr(req.Voice, "af_heart"),
+		"speed":           req.Speed,
+		"pitch_semitones": req.PitchSemitones,
+	}
+	if len(req.Recipe) > 0 {
+		payload["recipe"] = req.Recipe
 	}
 	raw, err := m.callWorker(ctx, payload)
 	if err != nil {
@@ -358,6 +395,108 @@ func (m *Manager) Synthesize(ctx context.Context, text, voice string, speed floa
 		return resp, errors.New(nonEmptyStr(resp.Error, "speech synthesize failed"))
 	}
 	return resp, nil
+}
+
+// ListCustomVoices reads saved custom blended voices directly from disk (no worker startup needed).
+func (m *Manager) ListCustomVoices() []CustomVoice {
+	dir := filepath.Join(m.modelsDir, "custom-voices")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return []CustomVoice{}
+	}
+	out := make([]CustomVoice, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		raw, rErr := os.ReadFile(filepath.Join(dir, e.Name()))
+		if rErr != nil {
+			continue
+		}
+		var cv CustomVoice
+		if json.Unmarshal(raw, &cv) == nil && cv.ID != "" {
+			out = append(out, cv)
+		}
+	}
+	return out
+}
+
+// SaveCustomVoice persists a blended & pitch-tuned custom voice profile.
+func (m *Manager) SaveCustomVoice(in CustomVoice) (CustomVoice, error) {
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return CustomVoice{}, errors.New("voice name is required")
+	}
+	if len(in.Recipe) == 0 {
+		return CustomVoice{}, errors.New("at least one seed voice is required in recipe")
+	}
+	var slugB strings.Builder
+	for _, r := range strings.ToLower(name) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			slugB.WriteRune(r)
+		} else if r == ' ' {
+			slugB.WriteByte('-')
+		}
+	}
+	slug := strings.Trim(slugB.String(), "-")
+	if slug == "" {
+		slug = "custom-voice"
+	}
+	in.Slug = slug
+	in.ID = "custom:" + slug
+	if in.Speed <= 0 {
+		in.Speed = 1.05
+	}
+	dir := filepath.Join(m.modelsDir, "custom-voices")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return CustomVoice{}, err
+	}
+	raw, err := json.MarshalIndent(in, "", "  ")
+	if err != nil {
+		return CustomVoice{}, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, slug+".json"), raw, 0o640); err != nil {
+		return CustomVoice{}, err
+	}
+	return in, nil
+}
+
+// DeleteCustomVoice removes a saved custom voice profile.
+func (m *Manager) DeleteCustomVoice(slug string) error {
+	clean := strings.TrimPrefix(strings.TrimSpace(slug), "custom:")
+	if clean == "" || strings.ContainsAny(clean, `/\..`) {
+		return errors.New("invalid voice slug")
+	}
+	p := filepath.Join(m.modelsDir, "custom-voices", clean+".json")
+	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// AnalyzeSeedVoice extracts fundamental pitch/register from an uploaded seed
+// clip and returns a suggested fast Kokoro blend recipe.
+func (m *Manager) AnalyzeSeedVoice(ctx context.Context, audioBytes []byte, filename string) (map[string]any, error) {
+	if len(audioBytes) == 0 {
+		return nil, errors.New("seed audio clip is required")
+	}
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(filename)))
+	if ext == "" {
+		ext = ".wav"
+	}
+	raw, err := m.callWorker(ctx, map[string]any{
+		"action":       "analyze_seed",
+		"audio_base64": base64.StdEncoding.EncodeToString(audioBytes),
+		"ext":          ext,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ResetSpeakers clears tracked speaker voice fingerprints (e.g. starting a new film).

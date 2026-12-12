@@ -717,102 +717,249 @@
         </div>
       </section>
 
-      <!-- LIVE AUDIO TRANSLATOR & SPEAKER-AWARE VOICE DUBBER -->
+      <!-- LIVE AUDIO TRANSLATOR, PIPEWIRE INTERCEPTOR & VOICE CREATOR STUDIO -->
       <section class="view" id="view-dub">
         <header class="view-header">
           <div>
-            <h1>🎙 Live Audio Translator &amp; Multi-Voice Dubber</h1>
-            <p class="muted">Hear a foreign-language film, tab audio stream, microphone, or video clip — translate live into English via <strong>faster-whisper (CUDA)</strong>, detect speaker voice changes automatically, and speak back using distinct natural <strong>Kokoro-82M</strong> English voices.</p>
+            <h1>🎙 Live Audio Dubber &amp; Voice Creator Studio</h1>
+            <p class="muted">Intercept any PipeWire desktop app (Firefox, MPV, VLC), scrub old foreign voices while keeping music &amp; sound effects, translate live via <strong>faster-whisper (CUDA)</strong>, shift voices per speaker with <strong>Kokoro-82M</strong>, or craft custom blended voices.</p>
           </div>
           <div class="header-actions">
             <span class="pill pill-muted" id="dub-engine-pill">checking…</span>
             <button type="button" class="btn btn-primary btn-sm hidden" id="dub-install-btn">Install Live Speech Engine (~120 MB)</button>
-            <button type="button" class="btn btn-sm hidden" id="dub-repair-btn" title="Re-run pip install to add/update CUDA 12 libraries (libcublas.so.12)">↻ Update CUDA Libs</button>
+            <button type="button" class="btn btn-sm hidden" id="dub-repair-btn" title="Re-run pip install to add/update CUDA 12 libraries & vocal scrubber">↻ Update CUDA / Scrubber</button>
             <button type="button" class="btn btn-sm" id="dub-refresh-btn">Refresh</button>
           </div>
         </header>
 
-        <div class="card" style="margin-bottom: 14px;">
-          <div class="card-header">
-            <h2>Live Capture &amp; Dubbing Controls</h2>
-            <span class="muted small" id="dub-status-meta">Checking speech runtime…</span>
-          </div>
-          <div class="form-row" style="gap: 10px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 12px;">
-            <div class="field" style="min-width: 150px;">
-              <label for="dub-whisper-model">Whisper Model</label>
-              <select id="dub-whisper-model">
-                <option value="small" selected>small (fastest · ~1.2 GiB)</option>
-                <option value="medium">medium (balanced · ~1.8 GiB)</option>
-                <option value="large-v3-turbo">large-v3-turbo (best · ~2.1 GiB)</option>
-              </select>
-            </div>
-            <div class="field" style="min-width: 165px;">
-              <label for="dub-task">Mode</label>
-              <select id="dub-task">
-                <option value="translate" selected>Translate → English</option>
-                <option value="transcribe">Transcribe (same lang)</option>
-              </select>
-            </div>
-            <div class="field" style="min-width: 195px;">
-              <label for="dub-voice">Voice Selection</label>
-              <select id="dub-voice">
-                <option value="auto" selected>Auto-Shift by Speaker (Recommended)</option>
-                <option value="af_heart">af_heart (US Female · Warm)</option>
-                <option value="bf_emma">bf_emma (UK Female · Crisp)</option>
-                <option value="af_bella">af_bella (US Female · Clear)</option>
-                <option value="am_michael">am_michael (US Male · Natural)</option>
-                <option value="bm_george">bm_george (UK Male · Deep)</option>
-                <option value="am_adam">am_adam (US Male · Smooth)</option>
-              </select>
-            </div>
-            <div class="field" style="min-width: 105px;">
-              <label for="dub-speed">Speed</label>
-              <select id="dub-speed">
-                <option value="0.95">0.95×</option>
-                <option value="1.05">1.05×</option>
-                <option value="1.12" selected>1.12× (sync)</option>
-                <option value="1.22">1.22× (fast)</option>
-              </select>
-            </div>
-            <div class="field" style="min-width: 210px;">
-              <label for="dub-audio-device">Audio Input / Monitor (Linux PipeWire)</label>
-              <select id="dub-audio-device" title="Pick a PipeWire Monitor (desktop/film audio) or microphone">
-                <option value="">Default Input / Ask Browser</option>
-              </select>
-            </div>
-            <label class="muted small" style="display:flex;align-items:center;gap:6px;padding-bottom:8px;">
-              <input type="checkbox" id="dub-play-audio" checked />
-              Speak English Dub Live
-            </label>
-            <label class="muted small" style="display:flex;align-items:center;gap:6px;padding-bottom:8px;" title="Uses UVR-MDX-NET ONNX to scrub original foreign dialogue while preserving background music & sound effects, then overlays English voices cleanly">
-              <input type="checkbox" id="dub-scrub-vocals" checked />
-              Scrub Old Voices (Keep Music &amp; SFX)
-            </label>
-          </div>
-
-          <div class="form-actions" style="justify-content: flex-start; gap: 10px; flex-wrap: wrap;">
-            <button type="button" class="btn btn-primary" id="dub-capture-mic-btn">🎙 Start Listening (Input / Monitor)</button>
-            <button type="button" class="btn" id="dub-capture-tab-btn" title="Chromium/Chrome tab audio capture (Firefox on Linux does not expose tab audio here — use Start Listening + PipeWire Monitor instead)">🎬 Capture Chrome Tab Audio</button>
-            <button type="button" class="btn btn-danger hidden" id="dub-stop-btn">⏹ Stop Live Dub</button>
-            <button type="button" class="btn btn-sm" id="dub-reset-speakers-btn">↻ Reset Speakers</button>
-            <label class="btn btn-sm" style="cursor:pointer;">
-              📁 Dub Audio / Video File…
-              <input type="file" id="dub-file-input" accept="audio/*,video/*,.mp3,.wav,.ogg,.flac,.m4a,.mp4,.mkv,.webm" style="display:none;" />
-            </label>
-            <span class="pill pill-info hidden" id="dub-live-pill">Listening…</span>
-          </div>
-          <p class="muted small" style="margin-top: 8px;" id="dub-hint">
-            <strong>PipeWire Live Voice-Scrub &amp; Replace (zero original voice bleed):</strong> Run <code>romy-live-dub</code> (or <code>romy-live-dub --app firefox</code>) in your desktop terminal! It creates a virtual <em>Romy-Live-Dub</em> PipeWire sink, intercepts your selected output silently, scrubs old foreign voices while keeping music &amp; SFX, translates to English, shifts Kokoro voices per speaker, and streams the finished mix straight to your real speakers (restoring PipeWire cleanly on Ctrl+C).
-          </p>
+        <div class="kb-subnav" id="dub-subnav" role="tablist" style="margin-bottom:14px;">
+          <button type="button" class="kb-subtab active" data-dub-tab="live" role="tab" aria-selected="true">🔊 PipeWire &amp; File Dubber</button>
+          <button type="button" class="kb-subtab" data-dub-tab="studio" role="tab" aria-selected="false">🎛 Voice Creator Studio</button>
         </div>
 
-        <div class="card">
-          <div class="card-header">
-            <h2>Live Speaker-Tagged English Transcript</h2>
-            <button type="button" class="btn btn-sm" id="dub-clear-transcript-btn">Clear</button>
+        <!-- DUB SUB-PANEL 1: PIPEWIRE LIVE INTERCEPTOR + FILE DUBBER -->
+        <div class="kb-tab-panel active" id="dub-panel-live">
+          <!-- One-Click PipeWire Desktop Interceptor -->
+          <div class="card" style="margin-bottom: 14px; border-left: 3px solid var(--accent);">
+            <div class="card-header">
+              <h2>🔊 PipeWire Desktop Audio Interceptor (Zero Original Voice Bleed)</h2>
+              <span class="pill pill-muted" id="pw-bridge-pill">checking bridge…</span>
+            </div>
+            <div class="form-row" style="gap: 10px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 10px;">
+              <div class="field" style="min-width: 240px; flex: 1;">
+                <label for="pw-app-select">Target Desktop App / Audio Stream</label>
+                <select id="pw-app-select">
+                  <option value="">All Desktop Audio (Default Output)</option>
+                </select>
+              </div>
+              <div class="field" style="min-width: 110px;">
+                <label for="pw-chunk-sec">Chunk (sec)</label>
+                <select id="pw-chunk-sec">
+                  <option value="3.0">3.0s (snappy)</option>
+                  <option value="4.0" selected>4.0s (balanced)</option>
+                  <option value="5.0">5.0s (smooth)</option>
+                </select>
+              </div>
+              <div style="display:flex;gap:8px;padding-bottom:2px;">
+                <button type="button" class="btn btn-primary" id="pw-start-btn">🔊 Intercept &amp; Dub Live</button>
+                <button type="button" class="btn btn-danger hidden" id="pw-stop-btn">⏹ Stop &amp; Restore Speakers</button>
+              </div>
+            </div>
+            <p class="muted small" style="margin:0;" id="pw-bridge-meta">
+              Connects to your local user-session PipeWire bridge (<code>romy-audio-bridge.service</code> on 127.0.0.1:8096).
+            </p>
           </div>
-          <div id="dub-transcript" style="display:flex;flex-direction:column;gap:10px;max-height:460px;overflow-y:auto;">
-            <div class="muted small">No dubbed lines yet. Start live tab/mic capture or drop a foreign audio/video clip above.</div>
+
+          <div class="card" style="margin-bottom: 14px;">
+            <div class="card-header">
+              <h2>Translator, Voice &amp; Audio Mix Controls</h2>
+              <span class="muted small" id="dub-status-meta">Checking speech runtime…</span>
+            </div>
+            <div class="form-row" style="gap: 10px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 12px;">
+              <div class="field" style="min-width: 150px;">
+                <label for="dub-whisper-model">Whisper Model</label>
+                <select id="dub-whisper-model">
+                  <option value="small" selected>small (fastest · ~1.2 GiB)</option>
+                  <option value="medium">medium (balanced · ~1.8 GiB)</option>
+                  <option value="large-v3-turbo">large-v3-turbo (best · ~2.1 GiB)</option>
+                </select>
+              </div>
+              <div class="field" style="min-width: 155px;">
+                <label for="dub-task">Mode</label>
+                <select id="dub-task">
+                  <option value="translate" selected>Translate → English</option>
+                  <option value="transcribe">Transcribe (same lang)</option>
+                </select>
+              </div>
+              <div class="field" style="min-width: 210px;">
+                <label for="dub-voice">Voice Selection</label>
+                <select id="dub-voice">
+                  <option value="auto" selected>Auto-Shift by Speaker (Recommended)</option>
+                  <option value="af_heart">af_heart (US Female · Warm)</option>
+                  <option value="bf_emma">bf_emma (UK Female · Crisp)</option>
+                  <option value="af_bella">af_bella (US Female · Clear)</option>
+                  <option value="am_michael">am_michael (US Male · Natural)</option>
+                  <option value="bm_george">bm_george (UK Male · Deep)</option>
+                  <option value="am_adam">am_adam (US Male · Smooth)</option>
+                </select>
+              </div>
+              <div class="field" style="min-width: 100px;">
+                <label for="dub-speed">Speed</label>
+                <select id="dub-speed">
+                  <option value="0.95">0.95×</option>
+                  <option value="1.05">1.05×</option>
+                  <option value="1.12" selected>1.12× (sync)</option>
+                  <option value="1.22">1.22× (fast)</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Real-Time Audio Mix Balance Sliders (Fixes Booming Voice vs Quiet SFX/Phone Rings!) -->
+            <div class="param-grid" style="margin-bottom: 12px;">
+              <div class="field">
+                <label for="dub-voice-gain">English Voice Level: <strong id="dub-voice-gain-val">0.78×</strong></label>
+                <input id="dub-voice-gain" type="range" min="0.25" max="1.60" step="0.05" value="0.78" />
+              </div>
+              <div class="field">
+                <label for="dub-bg-gain">Background Music &amp; SFX: <strong id="dub-bg-gain-val">1.25×</strong></label>
+                <input id="dub-bg-gain" type="range" min="0.20" max="2.50" step="0.05" value="1.25" />
+              </div>
+              <div class="field">
+                <label for="dub-duck-gain">SFX Keep Under Speech: <strong id="dub-duck-gain-val">82%</strong></label>
+                <input id="dub-duck-gain" type="range" min="0.30" max="1.00" step="0.05" value="0.82" />
+              </div>
+            </div>
+
+            <div class="form-row" style="gap: 14px; flex-wrap: wrap; align-items: center; margin-bottom: 12px;">
+              <label class="muted small" style="display:flex;align-items:center;gap:6px;">
+                <input type="checkbox" id="dub-scrub-vocals" checked />
+                Scrub Old Voices (Keep Music &amp; SFX)
+              </label>
+              <label class="muted small" style="display:flex;align-items:center;gap:6px;">
+                <input type="checkbox" id="dub-play-audio" checked />
+                Speak English Dub in Browser
+              </label>
+              <div class="field" style="min-width: 210px; margin: 0;">
+                <select id="dub-audio-device" title="Browser Audio Input / PipeWire Monitor">
+                  <option value="">Browser Input / Ask Browser</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-actions" style="justify-content: flex-start; gap: 10px; flex-wrap: wrap;">
+              <label class="btn btn-primary" style="cursor:pointer;">
+                📁 Dub Audio / Video File…
+                <input type="file" id="dub-file-input" accept="audio/*,video/*,.mp3,.wav,.ogg,.flac,.m4a,.mp4,.mkv,.webm" style="display:none;" />
+              </label>
+              <button type="button" class="btn btn-sm" id="dub-capture-mic-btn">🎙 Browser Mic / Monitor</button>
+              <button type="button" class="btn btn-sm" id="dub-capture-tab-btn">🎬 Chrome Tab Audio</button>
+              <button type="button" class="btn btn-danger btn-sm hidden" id="dub-stop-btn">⏹ Stop Browser Capture</button>
+              <button type="button" class="btn btn-sm" id="dub-reset-speakers-btn">↻ Reset Speakers</button>
+              <span class="pill pill-info hidden" id="dub-live-pill">Listening…</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Live Speaker-Tagged English Transcript</h2>
+              <button type="button" class="btn btn-sm" id="dub-clear-transcript-btn">Clear</button>
+            </div>
+            <div id="dub-transcript" style="display:flex;flex-direction:column;gap:10px;max-height:460px;overflow-y:auto;">
+              <div class="muted small">No dubbed lines yet. Click <strong>🔊 Intercept &amp; Dub Live</strong> above or upload a foreign clip.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- DUB SUB-PANEL 2: VOICE CREATOR STUDIO (BLEND + PITCH + SEED MATCHER) -->
+        <div class="kb-tab-panel" id="dub-panel-studio">
+          <div class="conn-grid">
+            <div class="kb-cc-col">
+              <div class="card">
+                <div class="card-header">
+                  <h3>🎛 Blend &amp; Craft a Custom Kokoro Voice</h3>
+                  <span class="pill pill-purple">Style Tensor Mixing</span>
+                </div>
+                <p class="muted small" style="margin:0 0 12px 0;">
+                  Mix up to 3 Kokoro-82M voice embeddings with custom weights, fine-tune pitch &amp; speed, preview instantly, and save your custom voice for <strong>Live Dub</strong>.
+                </p>
+
+                <div class="field">
+                  <label for="vc-name">Custom Voice Name</label>
+                  <input id="vc-name" type="text" placeholder="e.g. Noir Narrator, Warm Documentary, Heroine" />
+                </div>
+
+                <div class="inline-field" style="align-items:center;">
+                  <div class="field" style="flex:2;">
+                    <label for="vc-seed-1">Seed Voice 1</label>
+                    <select id="vc-seed-1"></select>
+                  </div>
+                  <div class="field" style="flex:1;">
+                    <label for="vc-weight-1">Weight: <strong id="vc-weight-1-val">60%</strong></label>
+                    <input id="vc-weight-1" type="range" min="0" max="100" step="5" value="60" />
+                  </div>
+                </div>
+
+                <div class="inline-field" style="align-items:center;">
+                  <div class="field" style="flex:2;">
+                    <label for="vc-seed-2">Seed Voice 2</label>
+                    <select id="vc-seed-2"></select>
+                  </div>
+                  <div class="field" style="flex:1;">
+                    <label for="vc-weight-2">Weight: <strong id="vc-weight-2-val">40%</strong></label>
+                    <input id="vc-weight-2" type="range" min="0" max="100" step="5" value="40" />
+                  </div>
+                </div>
+
+                <div class="inline-field" style="align-items:center;">
+                  <div class="field" style="flex:2;">
+                    <label for="vc-seed-3">Seed Voice 3 (Optional)</label>
+                    <select id="vc-seed-3"></select>
+                  </div>
+                  <div class="field" style="flex:1;">
+                    <label for="vc-weight-3">Weight: <strong id="vc-weight-3-val">0%</strong></label>
+                    <input id="vc-weight-3" type="range" min="0" max="100" step="5" value="0" />
+                  </div>
+                </div>
+
+                <div class="inline-field">
+                  <div class="field">
+                    <label for="vc-pitch">Pitch Shift: <strong id="vc-pitch-val">0.0 st</strong></label>
+                    <input id="vc-pitch" type="range" min="-4.0" max="4.0" step="0.2" value="0" />
+                  </div>
+                  <div class="field">
+                    <label for="vc-speed">Speed: <strong id="vc-speed-val">1.05×</strong></label>
+                    <input id="vc-speed" type="range" min="0.80" max="1.35" step="0.05" value="1.05" />
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label for="vc-sample-text">Preview Line</label>
+                  <textarea id="vc-sample-text" rows="2">The telephone rang across the quiet room, and she answered with a calm, steady voice.</textarea>
+                </div>
+
+                <div class="form-actions" style="justify-content:flex-start;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-primary btn-sm" id="vc-preview-btn">▶ Preview Blend</button>
+                  <button type="button" class="btn btn-sm" id="vc-save-btn">💾 Save Custom Voice</button>
+                  <label class="btn btn-sm" style="cursor:pointer;" title="Upload a 3–10s clip from a larger voice model or film actor to auto-match pitch & register into a fast Kokoro blend!">
+                    🧬 Match Seed Audio Clip…
+                    <input type="file" id="vc-seed-file" accept="audio/*,video/*" style="display:none;" />
+                  </label>
+                </div>
+                <div id="vc-preview-player" style="margin-top:10px;"></div>
+              </div>
+            </div>
+
+            <div class="kb-cc-col">
+              <div class="card">
+                <div class="card-header">
+                  <h3>Saved Custom Voices</h3>
+                  <span class="muted small" id="vc-saved-count">0 saved</span>
+                </div>
+                <div id="vc-saved-list" style="display:flex;flex-direction:column;gap:8px;">
+                  <span class="muted small">No custom voices saved yet. Blend seed voices on the left and click Save Custom Voice!</span>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </section>

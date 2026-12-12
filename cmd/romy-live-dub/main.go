@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -27,6 +28,20 @@ const (
 	sinkName   = "romy_live_dub"
 )
 
+type dubConfig struct {
+	CoreURL      string  `json:"core_url"`
+	WhisperModel string  `json:"whisper_model"`
+	Task         string  `json:"task"`
+	Voice        string  `json:"voice"`
+	Speed        float64 `json:"speed"`
+	ChunkSec     float64 `json:"chunk_sec"`
+	Scrub        bool    `json:"scrub_vocals"`
+	VoiceGain    float64 `json:"voice_gain"`
+	BGGain       float64 `json:"bg_gain"`
+	DuckGain     float64 `json:"duck_gain"`
+	AppFilter    string  `json:"app"`
+}
+
 type dubAPIResponse struct {
 	OK               bool   `json:"ok"`
 	Silent           bool   `json:"silent"`
@@ -34,6 +49,7 @@ type dubAPIResponse struct {
 	ScrubWarning     string `json:"scrub_warning"`
 	DetectedLanguage string `json:"detected_language"`
 	EnglishText      string `json:"english_text"`
+	SRT              string `json:"srt"`
 	SpeakerID        string `json:"speaker_id"`
 	SpeakerVoice     string `json:"speaker_voice"`
 	SpeakerChanged   bool   `json:"speaker_changed"`
@@ -42,23 +58,183 @@ type dubAPIResponse struct {
 	Error            string `json:"error"`
 }
 
+type pipewireAppStream struct {
+	ID    string `json:"id"`
+	App   string `json:"app"`
+	Media string `json:"media"`
+	Sink  string `json:"sink"`
+}
+
+type liveDubEvent struct {
+	Seq              int64     `json:"seq"`
+	Timestamp        time.Time `json:"timestamp"`
+	DetectedLanguage string    `json:"detected_language"`
+	Scrubbed         bool      `json:"scrubbed"`
+	EnglishText      string    `json:"english_text"`
+	SpeakerID        string    `json:"speaker_id"`
+	SpeakerVoice     string    `json:"speaker_voice"`
+	SpeakerChanged   bool      `json:"speaker_changed"`
+	DurationMS       int64     `json:"duration_ms"`
+	Warning          string    `json:"warning,omitempty"`
+}
+
+type dubController struct {
+	mu           sync.Mutex
+	running      bool
+	cancel       context.CancelFunc
+	done         chan struct{}
+	activeCfg    dubConfig
+	origSink     string
+	lastErr      string
+	eventSeq     int64
+	events       []liveDubEvent
+}
+
+func (c *dubController) status() map[string]any {
+	c.mu.Lock()
+	running := c.running
+	cfg := c.activeCfg
+	origSink := c.origSink
+	lastErr := c.lastErr
+	evs := append([]liveDubEvent(nil), c.events...)
+	c.mu.Unlock()
+
+	curDefault, _ := runCmdTrim("pactl", "get-default-sink")
+	apps := listPipeWireApps()
+	return map[string]any{
+		"ok":           true,
+		"bridge_ready": true,
+		"running":      running,
+		"default_sink": curDefault,
+		"orig_sink":    origSink,
+		"config":       cfg,
+		"last_error":   lastErr,
+		"apps":         apps,
+		"events":       evs,
+	}
+}
+
+func (c *dubController) appendEvent(ev liveDubEvent) {
+	c.mu.Lock()
+	c.eventSeq++
+	ev.Seq = c.eventSeq
+	ev.Timestamp = time.Now().UTC()
+	c.events = append(c.events, ev)
+	if len(c.events) > 50 {
+		c.events = c.events[len(c.events)-50:]
+	}
+	c.mu.Unlock()
+}
+
+func (c *dubController) start(cfg dubConfig, logStdout bool) error {
+	c.mu.Lock()
+	if c.running {
+		c.mu.Unlock()
+		return errors.New("PipeWire live dubbing session is already running")
+	}
+	cfg = normalizeDubConfig(cfg)
+	origSink, err := runCmdTrim("pactl", "get-default-sink")
+	if err != nil || origSink == "" {
+		c.mu.Unlock()
+		return fmt.Errorf("could not detect default PipeWire sink: %v", err)
+	}
+	if origSink == sinkName {
+		c.mu.Unlock()
+		return fmt.Errorf("default PipeWire sink is already %q — switch back to your physical speakers first", sinkName)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	c.running = true
+	c.cancel = cancel
+	c.done = done
+	c.activeCfg = cfg
+	c.origSink = origSink
+	c.lastErr = ""
+	c.mu.Unlock()
+
+	go func() {
+		defer func() {
+			c.mu.Lock()
+			c.running = false
+			c.cancel = nil
+			close(done)
+			c.mu.Unlock()
+		}()
+		if runErr := runPipeWireSession(ctx, cfg, origSink, logStdout, func(ev liveDubEvent) {
+			c.appendEvent(ev)
+		}); runErr != nil && !errors.Is(runErr, context.Canceled) {
+			c.mu.Lock()
+			c.lastErr = runErr.Error()
+			c.mu.Unlock()
+		}
+	}()
+	return nil
+}
+
+func (c *dubController) stop() {
+	c.mu.Lock()
+	cancel := c.cancel
+	done := c.done
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+func normalizeDubConfig(cfg dubConfig) dubConfig {
+	if strings.TrimSpace(cfg.CoreURL) == "" {
+		cfg.CoreURL = "http://127.0.0.1:8092"
+	}
+	if strings.TrimSpace(cfg.WhisperModel) == "" {
+		cfg.WhisperModel = "small"
+	}
+	if strings.TrimSpace(cfg.Task) == "" {
+		cfg.Task = "translate"
+	}
+	if strings.TrimSpace(cfg.Voice) == "" {
+		cfg.Voice = "auto"
+	}
+	if cfg.Speed <= 0 {
+		cfg.Speed = 1.12
+	}
+	if cfg.ChunkSec < 2.0 {
+		cfg.ChunkSec = 4.0
+	}
+	if cfg.ChunkSec > 8.0 {
+		cfg.ChunkSec = 8.0
+	}
+	if cfg.VoiceGain <= 0 {
+		cfg.VoiceGain = 0.78
+	}
+	if cfg.BGGain <= 0 {
+		cfg.BGGain = 1.25
+	}
+	if cfg.DuckGain <= 0 {
+		cfg.DuckGain = 0.82
+	}
+	return cfg
+}
+
 func main() {
+	serveAddr := flag.String("serve", "", "Run as a localhost PipeWire audio bridge daemon for Romy Core (e.g. 127.0.0.1:8096)")
 	coreURL := flag.String("core", "http://127.0.0.1:8092", "Romy Core base URL")
 	whisperModel := flag.String("model", "small", "Whisper model (small, medium, large-v3-turbo)")
 	task := flag.String("task", "translate", "translate (-> English) or transcribe")
-	voice := flag.String("voice", "auto", "Kokoro voice or 'auto' for speaker-change shifting")
+	voice := flag.String("voice", "auto", "Kokoro voice, custom:<slug>, or 'auto' for speaker-change shifting")
 	speed := flag.Float64("speed", 1.12, "English dub playback speed")
-	chunkSec := flag.Float64("chunk-sec", 4.0, "Rolling capture chunk duration in seconds (3.0 - 6.0)")
+	chunkSec := flag.Float64("chunk-sec", 4.0, "Rolling capture chunk duration in seconds (2.5 - 6.0)")
 	scrub := flag.Bool("scrub", true, "Scrub original voices (keep music & SFX) and overlay English replacement voices")
+	voiceGain := flag.Float64("voice-gain", 0.78, "English replacement voice volume multiplier (0.2 - 2.0)")
+	bgGain := flag.Float64("bg-gain", 1.25, "Scrubbed background music & SFX volume multiplier (0.2 - 2.5)")
+	duckGain := flag.Float64("duck-gain", 0.82, "Background ducking factor during speech (0.3 - 1.0)")
 	appFilter := flag.String("app", "", "Optional app filter (e.g. firefox, mpv, vlc); empty intercepts default desktop output")
 	flag.Parse()
-
-	if *chunkSec < 2.0 {
-		*chunkSec = 2.0
-	}
-	if *chunkSec > 8.0 {
-		*chunkSec = 8.0
-	}
 
 	for _, bin := range []string{"pactl", "parec", "paplay"} {
 		if _, err := exec.LookPath(bin); err != nil {
@@ -67,21 +243,108 @@ func main() {
 		}
 	}
 
-	origSink, err := runCmdTrim("pactl", "get-default-sink")
-	if err != nil || origSink == "" {
-		fmt.Fprintf(os.Stderr, "romy-live-dub: could not detect default PipeWire sink: %v\n", err)
-		os.Exit(1)
-	}
-	if origSink == sinkName {
-		fmt.Fprintf(os.Stderr, "romy-live-dub: default sink is already %q — switch back to your physical speakers first\n", sinkName)
-		os.Exit(1)
+	if addr := strings.TrimSpace(*serveAddr); addr != "" {
+		runDaemonServer(addr, *coreURL)
+		return
 	}
 
-	fmt.Printf("🎙 Romy PipeWire Live Voice-Scrub & Dub Interceptor\n")
-	fmt.Printf("   Physical speakers : %s\n", origSink)
-	fmt.Printf("   Romy Core         : %s (model=%s, scrub=%v, voice=%s, chunk=%.1fs)\n", *coreURL, *whisperModel, *scrub, *voice, *chunkSec)
+	// Direct interactive CLI mode.
+	ctrl := &dubController{}
+	cfg := dubConfig{
+		CoreURL:      *coreURL,
+		WhisperModel: *whisperModel,
+		Task:         *task,
+		Voice:        *voice,
+		Speed:        *speed,
+		ChunkSec:     *chunkSec,
+		Scrub:        *scrub,
+		VoiceGain:    *voiceGain,
+		BGGain:       *bgGain,
+		DuckGain:     *duckGain,
+		AppFilter:    *appFilter,
+	}
+	if err := ctrl.start(cfg, true); err != nil {
+		fmt.Fprintf(os.Stderr, "romy-live-dub: %v\n", err)
+		os.Exit(1)
+	}
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	<-sigCtx.Done()
+	ctrl.stop()
+}
 
-	// 1. Create virtual PipeWire null sink so intercepted apps stay silent on real speakers.
+func runDaemonServer(addr, defaultCoreURL string) {
+	if !strings.HasPrefix(addr, "127.0.0.1:") && !strings.HasPrefix(addr, "localhost:") && !strings.HasPrefix(addr, "[::1]:") {
+		fmt.Fprintf(os.Stderr, "romy-live-dub: refusing non-loopback bind address %q\n", addr)
+		os.Exit(2)
+	}
+	ctrl := &dubController{}
+	mux := http.NewServeMux()
+	writeJSON := func(w http.ResponseWriter, code int, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, ctrl.status())
+	})
+	mux.HandleFunc("POST /start", func(w http.ResponseWriter, r *http.Request) {
+		var req dubConfig
+		req.Scrub = true
+		if r.Body != nil {
+			_ = json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req)
+		}
+		if strings.TrimSpace(req.CoreURL) == "" {
+			req.CoreURL = defaultCoreURL
+		}
+		if err := ctrl.start(req, false); err != nil {
+			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, ctrl.status())
+	})
+	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, r *http.Request) {
+		ctrl.stop()
+		writeJSON(w, http.StatusOK, ctrl.status())
+	})
+	mux.HandleFunc("POST /events/clear", func(w http.ResponseWriter, r *http.Request) {
+		ctrl.mu.Lock()
+		ctrl.events = nil
+		ctrl.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-sigCtx.Done()
+		ctrl.stop()
+		shCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shCtx)
+	}()
+
+	fmt.Printf("Romy PipeWire Audio Bridge listening on http://%s (default Core: %s)\n", addr, defaultCoreURL)
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		fmt.Fprintf(os.Stderr, "romy-live-dub daemon error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func runPipeWireSession(ctx context.Context, cfg dubConfig, origSink string, logStdout bool, onEvent func(liveDubEvent)) error {
+	if logStdout {
+		fmt.Printf("🎙 Romy PipeWire Live Voice-Scrub & Dub Interceptor\n")
+		fmt.Printf("   Physical speakers : %s\n", origSink)
+		fmt.Printf("   Romy Core         : %s (model=%s, scrub=%v, voice=%s, chunk=%.1fs, voice=%.2fx, bg=%.2fx)\n",
+			cfg.CoreURL, cfg.WhisperModel, cfg.Scrub, cfg.Voice, cfg.ChunkSec, cfg.VoiceGain, cfg.BGGain)
+	}
+
 	modID, err := runCmdTrim(
 		"pactl", "load-module", "module-null-sink",
 		"sink_name="+sinkName,
@@ -89,47 +352,42 @@ func main() {
 		"rate=48000", "channels=2",
 	)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "romy-live-dub: failed to create virtual PipeWire sink: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("create virtual PipeWire sink: %w", err)
 	}
 
-	// Guaranteed clean restore of PipeWire audio routing on exit / Ctrl+C!
-	cleanup := func() {
-		fmt.Printf("\n↻ Restoring PipeWire default output to %s…\n", origSink)
-		if *appFilter == "" {
+	defer func() {
+		if logStdout {
+			fmt.Printf("\n↻ Restoring PipeWire default output to %s…\n", origSink)
+		}
+		if cfg.AppFilter == "" {
 			_ = exec.Command("pactl", "set-default-sink", origSink).Run()
 		}
 		moveMatchingSinkInputs("", sinkName, origSink)
 		if modID != "" {
 			_ = exec.Command("pactl", "unload-module", modID).Run()
 		}
-		fmt.Println("✓ PipeWire restored cleanly.")
-	}
-	defer cleanup()
+		if logStdout {
+			fmt.Println("✓ PipeWire restored cleanly.")
+		}
+	}()
 
-	// 2. Route target audio into romy_live_dub so original foreign voices are silenced on speakers.
-	if *appFilter == "" {
+	if cfg.AppFilter == "" {
 		if err := exec.Command("pactl", "set-default-sink", sinkName).Run(); err != nil {
-			fmt.Fprintf(os.Stderr, "romy-live-dub: set-default-sink failed: %v\n", err)
-			return
+			return fmt.Errorf("set-default-sink failed: %w", err)
 		}
 		moved := moveMatchingSinkInputs("", origSink, sinkName)
-		fmt.Printf("   Intercepted       : default desktop output (%d active stream(s) rerouted to %s)\n", moved, sinkName)
+		if logStdout {
+			fmt.Printf("   Intercepted       : default desktop output (%d active stream(s) rerouted to %s)\n", moved, sinkName)
+		}
 	} else {
-		moved := moveMatchingSinkInputs(*appFilter, "", sinkName)
-		fmt.Printf("   Intercepted app   : %q (%d active stream(s) rerouted to %s)\n", *appFilter, moved, sinkName)
-		if moved == 0 {
-			fmt.Printf("   Tip: start playing audio in %s or pick 'Romy-Live-Dub' in your sound mixer!\n", *appFilter)
+		moved := moveMatchingSinkInputs(cfg.AppFilter, "", sinkName)
+		if logStdout {
+			fmt.Printf("   Intercepted app   : %q (%d active stream(s) rerouted to %s)\n", cfg.AppFilter, moved, sinkName)
 		}
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	_, _ = http.Post(strings.TrimRight(cfg.CoreURL, "/")+"/api/v1/speech/speakers/reset", "application/json", nil)
 
-	// Reset speaker tracker for this new live stream.
-	_, _ = http.Post(strings.TrimRight(*coreURL, "/")+"/api/v1/speech/speakers/reset", "application/json", nil)
-
-	// 3. Start parec (capture from virtual null sink monitor) and paplay (output to real speakers).
 	recCmd := exec.CommandContext(ctx, "parec",
 		"-d", sinkName+".monitor",
 		"--format=s16le",
@@ -139,8 +397,7 @@ func main() {
 	)
 	recOut, err := recCmd.StdoutPipe()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "parec pipe: %v\n", err)
-		return
+		return err
 	}
 	playCmd := exec.CommandContext(ctx, "paplay",
 		"-d", origSink,
@@ -152,17 +409,14 @@ func main() {
 	)
 	playIn, err := playCmd.StdinPipe()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "paplay pipe: %v\n", err)
-		return
+		return err
 	}
 	if err := recCmd.Start(); err != nil {
-		fmt.Fprintf(os.Stderr, "start parec: %v\n", err)
-		return
+		return fmt.Errorf("start parec: %w", err)
 	}
 	if err := playCmd.Start(); err != nil {
 		_ = recCmd.Process.Kill()
-		fmt.Fprintf(os.Stderr, "start paplay: %v\n", err)
-		return
+		return fmt.Errorf("start paplay: %w", err)
 	}
 	defer func() {
 		_ = playIn.Close()
@@ -170,12 +424,12 @@ func main() {
 		_ = playCmd.Wait()
 	}()
 
-	fmt.Printf("▶ Live Voice-Scrub & English Dub active! Press Ctrl+C to stop and restore normal audio.\n\n")
+	if logStdout {
+		fmt.Printf("▶ Live Voice-Scrub & English Dub active! Press Ctrl+C to stop and restore normal audio.\n\n")
+	}
 
-	chunkBytes := int(float64(sampleRate)*(*chunkSec)) * bytesPerFr
+	chunkBytes := int(float64(sampleRate)*cfg.ChunkSec) * bytesPerFr
 	pcmQueue := make(chan []byte, 4)
-
-	// Playback writer goroutine keeps paplay fed smoothly.
 	playDone := make(chan struct{})
 	go func() {
 		defer close(playDone)
@@ -184,7 +438,7 @@ func main() {
 			if len(prevTail) > 0 && len(pcm) >= len(prevTail) {
 				crossfadeS16Stereo(prevTail, pcm[:len(prevTail)])
 			}
-			fadeBytes := minInt(len(pcm), (sampleRate/40)*bytesPerFr) // 25ms smooth seam
+			fadeBytes := minInt(len(pcm), (sampleRate/40)*bytesPerFr)
 			if fadeBytes > 0 && len(pcm) > fadeBytes {
 				_, _ = playIn.Write(pcm[:len(pcm)-fadeBytes])
 				prevTail = append([]byte(nil), pcm[len(pcm)-fadeBytes:]...)
@@ -202,9 +456,13 @@ func main() {
 	buf := make([]byte, chunkBytes)
 
 	for ctx.Err() == nil {
+		// Re-check matching app streams on each chunk in case user starts a new tab/video!
+		if cfg.AppFilter != "" {
+			moveMatchingSinkInputs(cfg.AppFilter, "", sinkName)
+		}
 		_, err := io.ReadFull(recOut, buf)
 		if err != nil {
-			if !errors.Is(err, io.EOF) && ctx.Err() == nil {
+			if !errors.Is(err, io.EOF) && ctx.Err() == nil && logStdout {
 				fmt.Fprintf(os.Stderr, "capture read error: %v\n", err)
 			}
 			break
@@ -212,35 +470,50 @@ func main() {
 		rawCopy := append([]byte(nil), buf...)
 		wavBytes := wrapPCMAsWAV(rawCopy, sampleRate, channels)
 
-		resp, dErr := postDubChunk(ctx, client, strings.TrimRight(*coreURL, "/")+"/api/v1/speech/dub", wavBytes, *whisperModel, *task, *voice, *speed, *scrub)
+		resp, dErr := postDubChunk(ctx, client, strings.TrimRight(cfg.CoreURL, "/")+"/api/v1/speech/dub", wavBytes, cfg)
 		if dErr != nil {
 			if ctx.Err() != nil {
 				break
 			}
-			fmt.Fprintf(os.Stderr, "⚠ dub chunk error: %v\n", dErr)
-			// Fail-safe: pass raw audio through so playback never hangs silently.
+			if logStdout {
+				fmt.Fprintf(os.Stderr, "⚠ dub chunk error: %v\n", dErr)
+			}
+			if onEvent != nil {
+				onEvent(liveDubEvent{Warning: dErr.Error()})
+			}
 			pcmQueue <- rawCopy
 			continue
 		}
 
-		if resp.ScrubWarning != "" {
-			fmt.Fprintf(os.Stderr, "⚠ %s\n", resp.ScrubWarning)
-		}
 		if !resp.Silent && resp.EnglishText != "" {
-			tag := strings.ToUpper(resp.DetectedLanguage)
-			if tag == "" {
-				tag = "AUTO"
+			if logStdout {
+				tag := strings.ToUpper(resp.DetectedLanguage)
+				if tag == "" {
+					tag = "AUTO"
+				}
+				modeTag := "overlay"
+				if resp.Scrubbed {
+					modeTag = "voice-scrubbed"
+				}
+				shift := ""
+				if resp.SpeakerChanged {
+					shift = " ⇄ shifted"
+				}
+				fmt.Printf("[%s → EN · %s · %dms] %s (%s%s): %s\n",
+					tag, modeTag, resp.DurationMS, resp.SpeakerID, resp.SpeakerVoice, shift, resp.EnglishText)
 			}
-			modeTag := "overlay"
-			if resp.Scrubbed {
-				modeTag = "voice-scrubbed"
+			if onEvent != nil {
+				onEvent(liveDubEvent{
+					DetectedLanguage: resp.DetectedLanguage,
+					Scrubbed:         resp.Scrubbed,
+					EnglishText:      resp.EnglishText,
+					SpeakerID:        resp.SpeakerID,
+					SpeakerVoice:     resp.SpeakerVoice,
+					SpeakerChanged:   resp.SpeakerChanged,
+					DurationMS:       resp.DurationMS,
+					Warning:          resp.ScrubWarning,
+				})
 			}
-			shift := ""
-			if resp.SpeakerChanged {
-				shift = " ⇄ shifted"
-			}
-			fmt.Printf("[%s → EN · %s · %dms] %s (%s%s): %s\n",
-				tag, modeTag, resp.DurationMS, resp.SpeakerID, resp.SpeakerVoice, shift, resp.EnglishText)
 		}
 
 		if resp.AudioWAVBase64 != "" {
@@ -256,9 +529,10 @@ func main() {
 
 	close(pcmQueue)
 	<-playDone
+	return ctx.Err()
 }
 
-func postDubChunk(ctx context.Context, client *http.Client, endpoint string, wavBytes []byte, model, task, voice string, speed float64, scrub bool) (dubAPIResponse, error) {
+func postDubChunk(ctx context.Context, client *http.Client, endpoint string, wavBytes []byte, cfg dubConfig) (dubAPIResponse, error) {
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	fw, err := mw.CreateFormFile("audio", "live-chunk.wav")
@@ -268,12 +542,15 @@ func postDubChunk(ctx context.Context, client *http.Client, endpoint string, wav
 	if _, err := fw.Write(wavBytes); err != nil {
 		return dubAPIResponse{}, err
 	}
-	_ = mw.WriteField("whisper_model", model)
-	_ = mw.WriteField("task", task)
-	_ = mw.WriteField("voice", voice)
-	_ = mw.WriteField("speed", fmt.Sprintf("%.2f", speed))
+	_ = mw.WriteField("whisper_model", cfg.WhisperModel)
+	_ = mw.WriteField("task", cfg.Task)
+	_ = mw.WriteField("voice", cfg.Voice)
+	_ = mw.WriteField("speed", fmt.Sprintf("%.2f", cfg.Speed))
+	_ = mw.WriteField("voice_gain", fmt.Sprintf("%.2f", cfg.VoiceGain))
+	_ = mw.WriteField("bg_gain", fmt.Sprintf("%.2f", cfg.BGGain))
+	_ = mw.WriteField("duck_gain", fmt.Sprintf("%.2f", cfg.DuckGain))
 	_ = mw.WriteField("synthesize", "true")
-	if scrub {
+	if cfg.Scrub {
 		_ = mw.WriteField("scrub_vocals", "true")
 	}
 	if err := mw.Close(); err != nil {
@@ -304,6 +581,39 @@ func postDubChunk(ctx context.Context, client *http.Client, endpoint string, wav
 	return parsed, nil
 }
 
+func listPipeWireApps() []pipewireAppStream {
+	out, err := exec.Command("pactl", "list", "sink-inputs").Output()
+	if err != nil {
+		return []pipewireAppStream{}
+	}
+	var apps []pipewireAppStream
+	var cur pipewireAppStream
+	flush := func() {
+		if cur.ID == "" {
+			return
+		}
+		if strings.Contains(strings.ToLower(cur.Media), "romylivedubout") {
+			return
+		}
+		apps = append(apps, cur)
+	}
+	for _, ln := range strings.Split(string(out), "\n") {
+		trim := strings.TrimSpace(ln)
+		if strings.HasPrefix(trim, "Sink Input #") {
+			flush()
+			cur = pipewireAppStream{ID: strings.TrimPrefix(trim, "Sink Input #")}
+		} else if strings.HasPrefix(trim, "Sink: ") {
+			cur.Sink = strings.TrimPrefix(trim, "Sink: ")
+		} else if strings.HasPrefix(trim, "application.name = ") {
+			cur.App = strings.Trim(strings.TrimPrefix(trim, "application.name = "), `"`)
+		} else if strings.HasPrefix(trim, "media.name = ") {
+			cur.Media = strings.Trim(strings.TrimPrefix(trim, "media.name = "), `"`)
+		}
+	}
+	flush()
+	return apps
+}
+
 func moveMatchingSinkInputs(appFilter, fromSink, toSink string) int {
 	out, err := exec.Command("pactl", "list", "sink-inputs").Output()
 	if err != nil {
@@ -318,7 +628,6 @@ func moveMatchingSinkInputs(appFilter, fromSink, toSink string) int {
 		if curID == "" {
 			return
 		}
-		// Never reroute our own output stream (prevents feedback loop!).
 		if strings.Contains(strings.ToLower(curMedia), "romylivedubout") {
 			return
 		}
@@ -361,7 +670,7 @@ func wrapPCMAsWAV(pcm []byte, sr, ch int) []byte {
 	copy(hdr[8:12], "WAVE")
 	copy(hdr[12:16], "fmt ")
 	binary.LittleEndian.PutUint32(hdr[16:20], 16)
-	binary.LittleEndian.PutUint16(hdr[20:22], 1) // PCM
+	binary.LittleEndian.PutUint16(hdr[20:22], 1)
 	binary.LittleEndian.PutUint16(hdr[22:24], uint16(ch))
 	binary.LittleEndian.PutUint32(hdr[24:28], uint32(sr))
 	binary.LittleEndian.PutUint32(hdr[28:32], uint32(sr*ch*2))
@@ -376,7 +685,6 @@ func wrapPCMAsWAV(pcm []byte, sr, ch int) []byte {
 }
 
 func extractWAVPCM(wav []byte) []byte {
-	// Locate the "data" chunk cleanly in case soundfile wrote extra subchunks.
 	idx := bytes.Index(wav, []byte("data"))
 	if idx < 0 || idx+8 > len(wav) {
 		if len(wav) > 44 {

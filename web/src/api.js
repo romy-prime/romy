@@ -513,4 +513,46 @@ export class RomyCoreClient {
   resetSpeechSpeakers() {
     return this.request("POST", "/speech/speakers/reset", {});
   }
+
+  /** @returns {Promise<{ ok: boolean, voices: string[], custom_voices: any[] }>} */
+  listSpeechVoices() {
+    return this.request("GET", "/speech/voices");
+  }
+
+  /** @param {object} payload @returns {Promise<{ ok: boolean, voice: any, custom_voices: any[] }>} */
+  saveSpeechVoice(payload) {
+    return this.request("POST", "/speech/voices", payload);
+  }
+
+  /** @param {string} slug @returns {Promise<{ ok: boolean, custom_voices: any[] }>} */
+  deleteSpeechVoice(slug) {
+    return this.request("DELETE", `/speech/voices/${encodeURIComponent(slug)}`);
+  }
+
+  /** @param {FormData} formData @returns {Promise<any>} */
+  async analyzeSeedVoice(formData) {
+    const response = await fetch(this.basePath + "/speech/voices/analyze-seed", {
+      method: "POST",
+      headers: { Accept: "application/json" },
+      body: formData,
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
+    return payload;
+  }
+
+  /** @returns {Promise<any>} */
+  pipewireBridgeStatus() {
+    return this.request("GET", "/speech/pipewire/status");
+  }
+
+  /** @param {object} payload @returns {Promise<any>} */
+  pipewireBridgeStart(payload) {
+    return this.request("POST", "/speech/pipewire/start", payload);
+  }
+
+  /** @returns {Promise<any>} */
+  pipewireBridgeStop() {
+    return this.request("POST", "/speech/pipewire/stop", {});
+  }
 }

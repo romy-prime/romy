@@ -3804,6 +3804,8 @@ async function refreshDubAudioInputs() {
 
 async function loadSpeechDubStatus() {
   void refreshDubAudioInputs();
+  void loadPipeWireBridgeStatus();
+  void loadVoiceCreatorCatalog();
   const pillEl = document.getElementById("dub-engine-pill");
   const installBtn = document.getElementById("dub-install-btn");
   const repairBtn = document.getElementById("dub-repair-btn");
@@ -3992,6 +3994,9 @@ async function submitDubBlob(blob, filename) {
   const speedEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-speed"));
   const playEl = /** @type {HTMLInputElement | null} */ (document.getElementById("dub-play-audio"));
   const scrubEl = /** @type {HTMLInputElement | null} */ (document.getElementById("dub-scrub-vocals"));
+  const vgEl = /** @type {HTMLInputElement | null} */ (document.getElementById("dub-voice-gain"));
+  const bgEl = /** @type {HTMLInputElement | null} */ (document.getElementById("dub-bg-gain"));
+  const dgEl = /** @type {HTMLInputElement | null} */ (document.getElementById("dub-duck-gain"));
 
   const fd = new FormData();
   fd.append("audio", blob, filename);
@@ -4001,6 +4006,9 @@ async function submitDubBlob(blob, filename) {
   fd.append("speed", speedEl?.value || "1.12");
   fd.append("synthesize", playEl && !playEl.checked ? "false" : "true");
   fd.append("scrub_vocals", scrubEl && scrubEl.checked ? "true" : "false");
+  fd.append("voice_gain", vgEl?.value || "0.78");
+  fd.append("bg_gain", bgEl?.value || "1.25");
+  fd.append("duck_gain", dgEl?.value || "0.82");
 
   const resp = await api.dubSpeechAudio(fd);
   if (!resp.silent && resp.english_text) {
@@ -4507,6 +4515,405 @@ function bindResearchBrowserEvents() {
   });
 }
 
+/* ==================== PIPEWIRE DESKTOP INTERCEPTOR & VOICE CREATOR STUDIO ==================== */
+
+const pwBridgeUI = {
+  /** @type {number | null} */
+  pollTimer: null,
+  lastSeq: 0,
+};
+
+async function loadPipeWireBridgeStatus() {
+  const pillEl = document.getElementById("pw-bridge-pill");
+  const metaEl = document.getElementById("pw-bridge-meta");
+  const appSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("pw-app-select"));
+  const startBtn = document.getElementById("pw-start-btn");
+  const stopBtn = document.getElementById("pw-stop-btn");
+  if (!pillEl || !metaEl) return;
+
+  try {
+    const res = await api.pipewireBridgeStatus();
+    if (!res.bridge_ready) {
+      pillEl.textContent = "bridge offline";
+      pillEl.className = "pill pill-warn";
+      metaEl.textContent = res.note || "Start user service: systemctl --user enable --now romy-audio-bridge";
+      startBtn?.setAttribute("disabled", "true");
+      stopBtn?.classList.add("hidden");
+      return;
+    }
+
+    startBtn?.removeAttribute("disabled");
+    const apps = Array.isArray(res.apps) ? res.apps : [];
+    if (appSel) {
+      const prev = appSel.value;
+      const seenApps = new Set();
+      /** @type {HTMLElement[]} */
+      const opts = [el("option", { value: "" }, "All Desktop Audio (Default Output)")];
+      for (const a of apps) {
+        const key = String(a.app || a.media || "").trim();
+        if (!key || seenApps.has(key.toLowerCase())) continue;
+        seenApps.add(key.toLowerCase());
+        const lbl = a.media && a.media !== a.app ? `${a.app} — ${a.media}` : key;
+        opts.push(el("option", { value: a.app || key }, lbl));
+      }
+      replaceChildren(appSel, ...opts);
+      if (prev && Array.from(appSel.options).some((o) => o.value === prev)) {
+        appSel.value = prev;
+      }
+    }
+
+    if (res.running) {
+      pillEl.textContent = "intercepting live";
+      pillEl.className = "pill pill-ok";
+      const tgt = res.config?.app ? `app "${res.config.app}"` : "default desktop output";
+      metaEl.textContent = `Intercepting ${tgt} silently → scrubbing voices → translating → outputting to ${res.orig_sink || "speakers"}.`;
+      startBtn?.classList.add("hidden");
+      stopBtn?.classList.remove("hidden");
+
+      // Append any newly arrived live PipeWire dub events into the transcript!
+      const events = Array.isArray(res.events) ? res.events : [];
+      for (const ev of events) {
+        if (typeof ev.seq === "number" && ev.seq > pwBridgeUI.lastSeq) {
+          pwBridgeUI.lastSeq = ev.seq;
+          if (ev.english_text) {
+            appendDubTranscriptEntry({
+              detected_language: ev.detected_language,
+              scrubbed: ev.scrubbed,
+              english_text: ev.english_text,
+              speaker_id: ev.speaker_id,
+              speaker_voice: ev.speaker_voice,
+              speaker_changed: ev.speaker_changed,
+              duration_ms: ev.duration_ms,
+              whisper_model: res.config?.whisper_model || "whisper",
+              whisper_device: "pipewire",
+            });
+          }
+        }
+      }
+
+      if (pwBridgeUI.pollTimer === null) {
+        pwBridgeUI.pollTimer = window.setInterval(() => {
+          void loadPipeWireBridgeStatus();
+        }, 1600);
+      }
+    } else {
+      if (pwBridgeUI.pollTimer !== null) {
+        window.clearInterval(pwBridgeUI.pollTimer);
+        pwBridgeUI.pollTimer = null;
+      }
+      pillEl.textContent = `ready · ${apps.length} app(s)`;
+      pillEl.className = "pill pill-info";
+      metaEl.textContent = `PipeWire Audio Bridge online (${res.default_sink || "default sink"}). Pick an app (e.g. Firefox) and click Intercept & Dub Live!`;
+      startBtn?.classList.remove("hidden");
+      stopBtn?.classList.add("hidden");
+    }
+  } catch (err) {
+    pillEl.textContent = "error";
+    pillEl.className = "pill pill-err";
+    metaEl.textContent = err instanceof Error ? err.message : "Bridge status failed";
+  }
+}
+
+async function loadVoiceCreatorCatalog() {
+  try {
+    const res = await api.listSpeechVoices();
+    const builtin = Array.isArray(res.voices) ? res.voices : [];
+    const custom = Array.isArray(res.custom_voices) ? res.custom_voices : [];
+
+    // Populate Voice Creator 3 seed dropdowns.
+    const defaults = ["bm_george", "am_michael", "af_heart"];
+    ["vc-seed-1", "vc-seed-2", "vc-seed-3"].forEach((id, idx) => {
+      const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById(id));
+      if (!sel) return;
+      const prev = sel.value || defaults[idx];
+      replaceChildren(
+        sel,
+        ...builtin.map((v) => el("option", { value: v }, formatKokoroVoiceLabel(v)))
+      );
+      if (builtin.includes(prev)) sel.value = prev;
+    });
+
+    // Sync custom voices right into the Live Dub voice picker!
+    const dubVoiceSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-voice"));
+    if (dubVoiceSel) {
+      const prev = dubVoiceSel.value || "auto";
+      replaceChildren(
+        dubVoiceSel,
+        el("option", { value: "auto" }, "Auto-Shift by Speaker (Recommended)"),
+        ...custom.map((cv) => el("option", { value: cv.id }, `★ ${cv.name} (Custom)`)),
+        ...builtin.map((v) => el("option", { value: v }, formatKokoroVoiceLabel(v)))
+      );
+      if (Array.from(dubVoiceSel.options).some((o) => o.value === prev)) {
+        dubVoiceSel.value = prev;
+      }
+    }
+
+    // Render Saved Custom Voices list.
+    const countEl = document.getElementById("vc-saved-count");
+    const listEl = document.getElementById("vc-saved-list");
+    if (countEl) countEl.textContent = `${custom.length} saved`;
+    if (listEl) {
+      if (custom.length === 0) {
+        replaceChildren(listEl, el("span", { className: "muted small" }, "No custom voices saved yet. Blend seed voices on the left and click Save Custom Voice!"));
+      } else {
+        replaceChildren(
+          listEl,
+          ...custom.map((cv) => {
+            const recipeText = (cv.recipe || [])
+              .map((p) => `${Math.round((p.weight || 0) * 100)}% ${p.voice}`)
+              .join(" + ");
+            return el(
+              "div",
+              { className: "card", style: "padding:10px 12px;margin:0;" },
+              el(
+                "div",
+                { style: "display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;" },
+                el("strong", null, cv.name),
+                el(
+                  "div",
+                  { style: "display:flex;gap:6px;" },
+                  el(
+                    "button",
+                    {
+                      type: "button",
+                      className: "btn btn-sm",
+                      onClick: async () => {
+                        const txt = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("vc-sample-text"))?.value || "Hello from your custom Romy voice.";
+                        try {
+                          const r = await api.synthesizeSpeech({ text: txt, voice: cv.id, speed: cv.speed || 1.05 });
+                          if (r.audio_wav_base64) {
+                            const audio = new Audio(`data:audio/wav;base64,${r.audio_wav_base64}`);
+                            void audio.play();
+                          }
+                        } catch (e) {
+                          showToast(e instanceof Error ? e.message : "Preview failed", "err");
+                        }
+                      },
+                    },
+                    "▶ Test"
+                  ),
+                  el(
+                    "button",
+                    {
+                      type: "button",
+                      className: "btn btn-sm btn-primary",
+                      onClick: () => {
+                        const dubSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-voice"));
+                        if (dubSel) dubSel.value = cv.id;
+                        setDubSubTab("live");
+                        showToast(`Selected "${cv.name}" in Live Dub!`, "ok");
+                      },
+                    },
+                    "Use in Dub"
+                  ),
+                  el(
+                    "button",
+                    {
+                      type: "button",
+                      className: "btn btn-danger btn-sm",
+                      onClick: async () => {
+                        await api.deleteSpeechVoice(cv.slug || cv.id);
+                        showToast(`Deleted "${cv.name}".`, "ok");
+                        void loadVoiceCreatorCatalog();
+                      },
+                    },
+                    "Delete"
+                  )
+                )
+              ),
+              el("div", { className: "muted small", style: "margin-top:4px;" }, `${recipeText} · pitch ${cv.pitch_semitones >= 0 ? "+" : ""}${Number(cv.pitch_semitones || 0).toFixed(1)} st · ${Number(cv.speed || 1.05).toFixed(2)}×`)
+            );
+          })
+        );
+      }
+    }
+  } catch {
+    // Non-fatal if speech engine not installed yet.
+  }
+}
+
+function formatKokoroVoiceLabel(id) {
+  const meta = {
+    af_heart: "US Female · Warm", bf_emma: "UK Female · Crisp", af_bella: "US Female · Clear",
+    af_nova: "US Female · Bright", af_sarah: "US Female · Soft", bf_isabella: "UK Female · Smooth",
+    af_nicole: "US Female · Intimate", af_sky: "US Female · Light",
+    am_michael: "US Male · Natural", bm_george: "UK Male · Deep", am_adam: "US Male · Smooth",
+    am_echo: "US Male · Resonant", bm_lewis: "UK Male · Warm", am_fenrir: "US Male · Bold",
+    am_onyx: "US Male · Rich", am_eric: "US Male · Steady",
+  };
+  return meta[id] ? `${id} (${meta[id]})` : id;
+}
+
+function setDubSubTab(tab) {
+  document.querySelectorAll("#dub-subnav .kb-subtab").forEach((btn) => {
+    const active = btn.getAttribute("data-dub-tab") === tab;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  document.getElementById("dub-panel-live")?.classList.toggle("active", tab === "live");
+  document.getElementById("dub-panel-studio")?.classList.toggle("active", tab === "studio");
+}
+
+function currentVoiceStudioRecipe() {
+  /** @type {{voice: string, weight: number}[]} */
+  const out = [];
+  for (let i = 1; i <= 3; i++) {
+    const v = /** @type {HTMLSelectElement | null} */ (document.getElementById(`vc-seed-${i}`))?.value || "";
+    const w = Number(/** @type {HTMLInputElement | null} */ (document.getElementById(`vc-weight-${i}`))?.value || 0);
+    if (v && w > 0) {
+      out.push({ voice: v, weight: w / 100.0 });
+    }
+  }
+  return out;
+}
+
+function bindPipeWireAndVoiceStudioEvents() {
+  document.querySelectorAll("#dub-subnav .kb-subtab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const t = btn.getAttribute("data-dub-tab");
+      if (t === "live" || t === "studio") setDubSubTab(t);
+    });
+  });
+
+  // Live audio mix slider readouts.
+  const bindRange = (id, outId, fmt) => {
+    const inp = /** @type {HTMLInputElement | null} */ (document.getElementById(id));
+    const out = document.getElementById(outId);
+    if (!inp || !out) return;
+    const sync = () => { out.textContent = fmt(Number(inp.value)); };
+    inp.addEventListener("input", sync);
+    sync();
+  };
+  bindRange("dub-voice-gain", "dub-voice-gain-val", (n) => `${n.toFixed(2)}×`);
+  bindRange("dub-bg-gain", "dub-bg-gain-val", (n) => `${n.toFixed(2)}×`);
+  bindRange("dub-duck-gain", "dub-duck-gain-val", (n) => `${Math.round(n * 100)}%`);
+  bindRange("vc-weight-1", "vc-weight-1-val", (n) => `${Math.round(n)}%`);
+  bindRange("vc-weight-2", "vc-weight-2-val", (n) => `${Math.round(n)}%`);
+  bindRange("vc-weight-3", "vc-weight-3-val", (n) => `${Math.round(n)}%`);
+  bindRange("vc-pitch", "vc-pitch-val", (n) => `${n >= 0 ? "+" : ""}${n.toFixed(1)} st`);
+  bindRange("vc-speed", "vc-speed-val", (n) => `${n.toFixed(2)}×`);
+
+  // One-click PipeWire Live Interceptor Start / Stop.
+  document.getElementById("pw-start-btn")?.addEventListener("click", async () => {
+    try {
+      const payload = {
+        app: /** @type {HTMLSelectElement | null} */ (document.getElementById("pw-app-select"))?.value || "",
+        whisper_model: /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-whisper-model"))?.value || "small",
+        task: /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-task"))?.value || "translate",
+        voice: /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-voice"))?.value || "auto",
+        speed: Number(/** @type {HTMLSelectElement | null} */ (document.getElementById("dub-speed"))?.value || 1.12),
+        chunk_sec: Number(/** @type {HTMLSelectElement | null} */ (document.getElementById("pw-chunk-sec"))?.value || 4.0),
+        scrub_vocals: /** @type {HTMLInputElement | null} */ (document.getElementById("dub-scrub-vocals"))?.checked !== false,
+        voice_gain: Number(/** @type {HTMLInputElement | null} */ (document.getElementById("dub-voice-gain"))?.value || 0.78),
+        bg_gain: Number(/** @type {HTMLInputElement | null} */ (document.getElementById("dub-bg-gain"))?.value || 1.25),
+        duck_gain: Number(/** @type {HTMLInputElement | null} */ (document.getElementById("dub-duck-gain"))?.value || 0.82),
+      };
+      await api.pipewireBridgeStart(payload);
+      showToast("PipeWire live voice-scrub & English dubbing started!", "ok");
+      void loadPipeWireBridgeStatus();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not start PipeWire interceptor", "err");
+    }
+  });
+
+  document.getElementById("pw-stop-btn")?.addEventListener("click", async () => {
+    try {
+      await api.pipewireBridgeStop();
+      showToast("Stopped live dubbing & restored your normal PipeWire speakers.", "ok");
+      void loadPipeWireBridgeStatus();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not stop PipeWire interceptor", "err");
+    }
+  });
+
+  // Voice Creator Studio: Preview, Save, and Seed Audio Matcher.
+  document.getElementById("vc-preview-btn")?.addEventListener("click", async () => {
+    const recipe = currentVoiceStudioRecipe();
+    if (recipe.length === 0) {
+      showToast("Set at least one seed voice weight above 0%.", "err");
+      return;
+    }
+    const text = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("vc-sample-text"))?.value.trim() || "Hello from Romy Voice Studio.";
+    const pitch = Number(/** @type {HTMLInputElement | null} */ (document.getElementById("vc-pitch"))?.value || 0);
+    const speed = Number(/** @type {HTMLInputElement | null} */ (document.getElementById("vc-speed"))?.value || 1.05);
+    const btn = /** @type {HTMLButtonElement | null} */ (document.getElementById("vc-preview-btn"));
+    if (btn) { btn.disabled = true; btn.textContent = "Rendering…"; }
+    try {
+      const r = await api.synthesizeSpeech({ text, recipe, pitch_semitones: pitch, speed });
+      const wrap = document.getElementById("vc-preview-player");
+      if (wrap && r.audio_wav_base64) {
+        const audio = el("audio", {
+          controls: true,
+          autoplay: true,
+          src: `data:audio/wav;base64,${r.audio_wav_base64}`,
+          style: "width:100%;height:34px;",
+        });
+        replaceChildren(wrap, audio);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Voice preview failed", "err");
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "▶ Preview Blend"; }
+    }
+  });
+
+  document.getElementById("vc-save-btn")?.addEventListener("click", async () => {
+    const name = /** @type {HTMLInputElement | null} */ (document.getElementById("vc-name"))?.value.trim() || "";
+    const recipe = currentVoiceStudioRecipe();
+    if (!name) {
+      showToast("Enter a name for your custom voice first.", "err");
+      return;
+    }
+    if (recipe.length === 0) {
+      showToast("Set at least one seed voice weight above 0%.", "err");
+      return;
+    }
+    const pitch = Number(/** @type {HTMLInputElement | null} */ (document.getElementById("vc-pitch"))?.value || 0);
+    const speed = Number(/** @type {HTMLInputElement | null} */ (document.getElementById("vc-speed"))?.value || 1.05);
+    try {
+      await api.saveSpeechVoice({ name, recipe, pitch_semitones: pitch, speed });
+      showToast(`Saved custom voice "${name}" — ready to use in Live Dub!`, "ok");
+      void loadVoiceCreatorCatalog();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not save custom voice", "err");
+    }
+  });
+
+  document.getElementById("vc-seed-file")?.addEventListener("change", async (e) => {
+    const inp = /** @type {HTMLInputElement} */ (e.target);
+    const file = inp.files?.[0];
+    if (!file) return;
+    inp.value = "";
+    showToast(`Analyzing seed clip "${file.name}"…`, "ok");
+    try {
+      const fd = new FormData();
+      fd.append("audio", file, file.name);
+      const res = await api.analyzeSeedVoice(fd);
+      const rec = Array.isArray(res.suggested_recipe) ? res.suggested_recipe : [];
+      for (let i = 1; i <= 3; i++) {
+        const sEl = /** @type {HTMLSelectElement | null} */ (document.getElementById(`vc-seed-${i}`));
+        const wEl = /** @type {HTMLInputElement | null} */ (document.getElementById(`vc-weight-${i}`));
+        if (i - 1 < rec.length) {
+          if (sEl) sEl.value = rec[i - 1].voice;
+          if (wEl) { wEl.value = String(Math.round((rec[i - 1].weight || 0) * 100)); wEl.dispatchEvent(new Event("input")); }
+        } else if (wEl) {
+          wEl.value = "0";
+          wEl.dispatchEvent(new Event("input"));
+        }
+      }
+      const pEl = /** @type {HTMLInputElement | null} */ (document.getElementById("vc-pitch"));
+      if (pEl && typeof res.suggested_pitch_semitones === "number") {
+        pEl.value = String(res.suggested_pitch_semitones);
+        pEl.dispatchEvent(new Event("input"));
+      }
+      showToast(res.note || "Seed voice matched — click ▶ Preview Blend!", "ok");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not analyze seed clip", "err");
+    }
+  });
+}
+
 bindEvents();
+bindPipeWireAndVoiceStudioEvents();
 renderStudioTranscript();
 void refreshAll();
