@@ -476,6 +476,10 @@ func (s *Server) startCinemaUpload(w http.ResponseWriter, r *http.Request) {
 		sv := !strings.EqualFold(rawSave, "false") && rawSave != "0"
 		cfg.SaveCastVoices = &sv
 	}
+	if rawReuse := strings.TrimSpace(r.FormValue("reuse_existing_voices")); rawReuse != "" {
+		rv := !strings.EqualFold(rawReuse, "false") && rawReuse != "0"
+		cfg.ReuseExistingVoices = &rv
+	}
 	if rawMax := strings.TrimSpace(r.FormValue("max_speakers")); rawMax != "" {
 		if n, err := strconv.Atoi(rawMax); err == nil && n > 0 {
 			cfg.MaxSpeakers = n

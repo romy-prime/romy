@@ -162,17 +162,20 @@ type CastMember struct {
 	FirstSeenSec   float64   `json:"first_seen_sec"`
 	SampleQuote    string    `json:"sample_quote,omitempty"`
 	SyntheticOnly  bool      `json:"synthetic_only"`
+	ReusedExisting bool      `json:"reused_existing,omitempty"`
+	MatchNote      string    `json:"match_note,omitempty"`
 	Centroid       []float64 `json:"centroid,omitempty"`
 }
 
 // AnalyzeFullCastRequest runs Pass 1 whole-title voice discovery & synthetic cast generation.
 type AnalyzeFullCastRequest struct {
-	AudioPath        string
-	WhisperModel     string
-	SourceLanguage   string
-	Title            string
-	MaxSpeakers      int
-	SaveToVoiceMaker bool
+	AudioPath           string
+	WhisperModel        string
+	SourceLanguage      string
+	Title               string
+	MaxSpeakers         int
+	SaveToVoiceMaker    bool
+	ReuseExistingVoices bool
 }
 
 // AnalyzeFullCastResponse returns the resolved whole-title cast and updated Voice Maker library.
@@ -949,13 +952,14 @@ func (m *Manager) AnalyzeFullCast(ctx context.Context, req AnalyzeFullCastReques
 		maxSp = 8
 	}
 	raw, err := m.callWorker(ctx, map[string]any{
-		"action":              "analyze_full_cast",
-		"audio_path":          req.AudioPath,
-		"whisper_model":       nonEmptyStr(req.WhisperModel, "small"),
-		"source_language":     strings.TrimSpace(req.SourceLanguage),
-		"title":               strings.TrimSpace(req.Title),
-		"max_speakers":        maxSp,
-		"save_to_voice_maker": req.SaveToVoiceMaker,
+		"action":                "analyze_full_cast",
+		"audio_path":            req.AudioPath,
+		"whisper_model":         nonEmptyStr(req.WhisperModel, "small"),
+		"source_language":       strings.TrimSpace(req.SourceLanguage),
+		"title":                 strings.TrimSpace(req.Title),
+		"max_speakers":          maxSp,
+		"save_to_voice_maker":   req.SaveToVoiceMaker,
+		"reuse_existing_voices": req.ReuseExistingVoices,
 	})
 	if err != nil {
 		return AnalyzeFullCastResponse{}, err

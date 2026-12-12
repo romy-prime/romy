@@ -47,8 +47,9 @@ type CinemaConfig struct {
 	PreProcessFull    *bool             `json:"pre_process_full,omitempty"`    // Two-pass whole-title voice resolution + full render before playback
 	CastReviewFirst   bool              `json:"cast_review_first,omitempty"`   // Pause after Pass 1 in state="cast_ready" so user can review/swap voices before Pass 2
 	MaxSpeakers       int               `json:"max_speakers,omitempty"`        // Max distinct cast members to discover in Pass 1 (default 8)
-	SaveCastVoices    *bool             `json:"save_cast_voices,omitempty"`    // Permanently save generated synthetic voices to Voice Maker (default true)
-	VoiceOverrides    map[string]string `json:"voice_overrides,omitempty"`     // Optional speaker_id -> custom:<slug> overrides
+	SaveCastVoices      *bool             `json:"save_cast_voices,omitempty"`      // Permanently save generated synthetic voices to Voice Maker (default true)
+	ReuseExistingVoices *bool             `json:"reuse_existing_voices,omitempty"` // Reuse matching Voice Maker synthetic voices (~15 Hz) before creating duplicates (default true)
+	VoiceOverrides      map[string]string `json:"voice_overrides,omitempty"`       // Optional speaker_id -> custom:<slug> overrides
 	OllamaURL         string            `json:"-"`                             // populated by app.Service
 	PolishModel       string            `json:"-"`                             // populated by app.Service
 }
@@ -1300,12 +1301,13 @@ func (m *Manager) runCinemaPass1CastDiscovery(sess *cinemaSession) (string, bool
 	defer os.Remove(fullWav)
 
 	castRes, err := m.AnalyzeFullCast(ctx, AnalyzeFullCastRequest{
-		AudioPath:        fullWav,
-		WhisperModel:     sess.cfg.WhisperModel,
-		SourceLanguage:   sess.cfg.SourceLanguage,
-		Title:            sess.cfg.Title,
-		MaxSpeakers:      sess.cfg.MaxSpeakers,
-		SaveToVoiceMaker: boolDefault(sess.cfg.SaveCastVoices, true),
+		AudioPath:           fullWav,
+		WhisperModel:        sess.cfg.WhisperModel,
+		SourceLanguage:      sess.cfg.SourceLanguage,
+		Title:               sess.cfg.Title,
+		MaxSpeakers:         sess.cfg.MaxSpeakers,
+		SaveToVoiceMaker:    boolDefault(sess.cfg.SaveCastVoices, true),
+		ReuseExistingVoices: boolDefault(sess.cfg.ReuseExistingVoices, true),
 	})
 	if err != nil {
 		if ctx.Err() != nil {

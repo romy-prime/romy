@@ -1022,6 +1022,10 @@
                   <input type="checkbox" id="cinema-cast-review" checked />
                   Pause After Pass 1 to Review / Swap Cast Voices
                 </label>
+                <label class="muted small" style="display:flex;align-items:center;gap:6px;" title="Check your saved Voice Maker library first: if an unused synthetic voice matches a character's gender, age, timbre, and pitch within ~15 Hz, reuse it cleanly across episodes instead of creating a duplicate.">
+                  <input type="checkbox" id="cinema-reuse-voices" checked />
+                  ♻ Reuse Matching Voice Maker Voices First (~15 Hz)
+                </label>
               </div>
               <div class="muted small" style="margin-top:4px;">
                 Pass 1 hears all lines across the whole film first, classifies each character (<code>female/male</code> · <code>young/average/old</code> · timbre), and saves a <strong>100% synthetic Kokoro blend</strong> with a unique ID &amp; tags to your Voice Maker for reuse — never cloning or storing anyone's real voice. Pass 2 then renders start-to-finish from <code>00:00</code> until 100% ready to view.

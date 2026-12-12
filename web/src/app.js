@@ -6225,6 +6225,7 @@ function currentCinemaSharedOptions() {
     buffer_target_sec: Number(/** @type {HTMLSelectElement | null} */ (document.getElementById("cinema-buffer-sec"))?.value || 20),
     pre_process_full: /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-preprocess-full"))?.checked === true,
     cast_review_first: /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-cast-review"))?.checked === true,
+    reuse_existing_voices: /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-reuse-voices"))?.checked !== false,
     save_cast_voices: true,
   };
 }
@@ -6686,9 +6687,10 @@ function renderCinemaCastReviewBoard(sess) {
           pill(cm.gender || "neutral", cm.gender === "female" ? "purple" : cm.gender === "male" ? "info" : "muted"),
           pill(cm.age_group || "average", "ok"),
           cm.timbre ? pill(cm.timbre, "muted") : null,
-          pill("synthetic-only", "ok"),
+          cm.reused_existing ? pill("♻ Reused Library Voice", "info") : pill("✦ New Synthetic Voice", "purple"),
           cm.pitch_hz ? el("span", { className: "muted small" }, `${Math.round(cm.pitch_hz)} Hz · first @ ${formatCinemaClock(cm.first_seen_sec || 0)}`) : null
         ),
+        cm.match_note ? el("div", { className: "muted small" }, cm.match_note) : null,
         cm.sample_quote ? el("div", { className: "cinema-cast-quote" }, `“${cm.sample_quote}”`) : null,
         el(
           "div",
@@ -7195,6 +7197,7 @@ function bindBufferedCinemaEvents() {
       fd.append("buffer_target_sec", String(opts.buffer_target_sec));
       fd.append("pre_process_full", opts.pre_process_full ? "true" : "false");
       fd.append("cast_review_first", opts.cast_review_first ? "true" : "false");
+      fd.append("reuse_existing_voices", opts.reuse_existing_voices ? "true" : "false");
       fd.append("save_cast_voices", "true");
       showToast(opts.pre_process_full ? `Uploading "${file.name}" for 2-Pass Cast Discovery & Full Pre-Processing…` : `Uploading "${file.name}" into Cinema Buffer…`, "ok");
       const res = await api.startCinemaUpload(fd);

@@ -296,44 +296,57 @@ def build_tagged_synthetic_voice(
     gender, age_group, timbre = classify_voice_traits(f0, brightness_hz, f0_spread_st)
     base_recipe, base_pitch = build_acoustic_twin_profile(f0, brightness_hz, speaker_slot)
 
-    # Enrich 2-voice blend into a distinct 3-voice synthetic texture calibrated by age_group.
-    recipe = [dict(part) for part in base_recipe]
+    # Smoothly interpolate 3 synthetic Kokoro seed weights based on measured warmth/brightness
+    # so the synthetic twin closely matches the speaker's vocal register and timbre without
+    # ever copying or storing a real person's voice.
+    warm_ratio = max(0.0, min(1.0, (2050.0 - float(brightness_hz or 1650.0)) / 800.0))
+    bright_ratio = round(max(0.10, min(0.42, (1.0 - warm_ratio) * 0.44)), 3)
+    warm_w = round(max(0.14, min(0.55, warm_ratio * 0.52)), 3)
+    core_w = round(max(0.20, 1.0 - warm_w - bright_ratio), 3)
+
     if gender == "female":
+        warm_pool = ["bf_emma", "af_sarah", "bf_isabella", "af_bella"]
+        core_pool = ["af_heart", "af_bella", "af_nicole", "af_sarah"]
+        bright_pool = ["af_sky", "af_nova", "af_heart", "af_bella"]
         if age_group == "young":
-            third = FEMALE_VOICES[(speaker_slot + 7) % len(FEMALE_VOICES)]  # brighter accent (af_sky/af_nova)
-            speed = 1.06
+            speed = 1.05 + min(0.04, max(0.0, (float(f0_spread_st or 2.0) - 2.5) * 0.01))
             pitch_bias = 0.25
         elif age_group == "old":
-            third = "bf_emma" if speaker_slot % 2 == 0 else "bf_isabella"
-            speed = 0.96
+            speed = 0.95
             pitch_bias = -0.35
         else:
-            third = FEMALE_VOICES[(speaker_slot + 2) % len(FEMALE_VOICES)]
             speed = 1.02
             pitch_bias = 0.0
     elif gender == "male":
+        warm_pool = ["bm_george", "am_onyx", "am_fenrir", "bm_lewis"]
+        core_pool = ["am_michael", "am_adam", "bm_lewis", "am_eric"]
+        bright_pool = ["am_echo", "am_eric", "am_adam", "am_michael"]
         if age_group == "young":
-            third = "am_echo" if speaker_slot % 2 == 0 else "am_eric"
-            speed = 1.06
+            speed = 1.05 + min(0.04, max(0.0, (float(f0_spread_st or 2.0) - 2.5) * 0.01))
             pitch_bias = 0.25
         elif age_group == "old":
-            third = "bm_george" if speaker_slot % 2 == 0 else "am_onyx"
             speed = 0.95
-            pitch_bias = -0.4
+            pitch_bias = -0.40
         else:
-            third = MALE_VOICES[(speaker_slot + 2) % len(MALE_VOICES)]
             speed = 1.02
             pitch_bias = 0.0
     else:
-        third = "af_sarah" if speaker_slot % 2 == 0 else "am_adam"
+        warm_pool = ["af_sarah", "bm_lewis", "af_nicole"]
+        core_pool = ["am_adam", "af_heart", "am_michael"]
+        bright_pool = ["af_nova", "am_echo", "af_sky"]
         speed = 1.02
         pitch_bias = 0.0
 
-    # Merge 3rd synthetic seed at 18% weight so each generated cast member sounds distinct & synthetic.
-    if not any(p["voice"] == third for p in recipe):
-        for p in recipe:
-            p["weight"] = round(p["weight"] * 0.82, 3)
-        recipe.append({"voice": third, "weight": 0.18})
+    v_warm = warm_pool[speaker_slot % len(warm_pool)]
+    v_core = core_pool[(speaker_slot + 1) % len(core_pool)]
+    v_bright = bright_pool[(speaker_slot + 2) % len(bright_pool)]
+
+    merged_weights = {}
+    for vn, vw in ((v_core, core_w), (v_warm, warm_w), (v_bright, bright_ratio)):
+        merged_weights[vn] = round(merged_weights.get(vn, 0.0) + vw, 3)
+    tot_w = sum(merged_weights.values()) or 1.0
+    recipe = [{"voice": vn, "weight": round(vw / tot_w, 3)} for vn, vw in merged_weights.items() if vw > 0.01]
+    speed = round(max(0.92, min(1.12, speed)), 2)
 
     pitch_semi = round(max(-2.6, min(2.6, base_pitch + pitch_bias)), 2)
 
@@ -373,6 +386,92 @@ def build_tagged_synthetic_voice(
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     return entry
+
+
+def _title_tokens(title: str) -> set:
+    clean = "".join(c.lower() if c.isalnum() else " " for c in (title or ""))
+    return {w for w in clean.split() if len(w) >= 3 and w not in ("episode", "season", "part", "the", "and", "dub", "mp4", "mkv")}
+
+
+def match_existing_synthetic_voice(
+    existing_voices: list,
+    used_voice_ids: set,
+    gender: str,
+    age_group: str,
+    timbre: str,
+    f0: float,
+    brightness_hz: float,
+    title_hint: str = "",
+    max_pitch_diff_hz: float = 15.0,
+):
+    """
+    Searches the user's saved synthetic Voice Maker library for an unused voice
+    that closely matches a discovered character's gender, age_group, timbre, and
+    fundamental pitch (within ~15 Hz), with an extra series-continuity bonus when
+    source titles share tokens (e.g., Episode 1 -> Episode 2 of the same show).
+    Returns (voice_entry, match_note) or (None, "").
+    """
+    if not existing_voices:
+        return None, ""
+    target_tokens = _title_tokens(title_hint)
+    best_voice = None
+    best_score = -1.0
+    best_note = ""
+
+    for cv in existing_voices:
+        vid = str(cv.get("id") or "")
+        if not vid or vid in used_voice_ids:
+            continue
+        if not cv.get("recipe"):
+            continue
+        cv_gender = str(cv.get("gender") or "").strip().lower()
+        if cv_gender != gender:
+            continue
+
+        cv_f0 = float(cv.get("pitch_hz") or 0.0)
+        if cv_f0 <= 0.0:
+            # Manual voices without measured pitch_hz: estimate approximate F0 from gender + pitch_semitones
+            base_est = 205.0 if gender == "female" else (124.0 if gender == "male" else 160.0)
+            cv_f0 = base_est * (2.0 ** (float(cv.get("pitch_semitones") or 0.0) / 12.0))
+
+        pitch_diff = abs(cv_f0 - float(f0))
+        if pitch_diff > max_pitch_diff_hz:
+            continue
+
+        cv_age = str(cv.get("age_group") or "average").strip().lower()
+        cv_timbre = str(cv.get("timbre") or "balanced").strip().lower()
+        # Allow exact age match up to max_pitch_diff_hz, or adjacent age only within tight 10 Hz
+        if cv_age != age_group and pitch_diff > 10.0:
+            continue
+
+        score = 60.0 + (1.0 - (pitch_diff / max(1.0, max_pitch_diff_hz))) * 22.0
+        reasons = [f"Δ{pitch_diff:.1f} Hz"]
+        if cv_age == age_group:
+            score += 18.0
+            reasons.append(f"{gender}/{age_group}")
+        if cv_timbre == timbre:
+            score += 12.0
+            reasons.append(timbre)
+
+        cv_br = float(cv.get("brightness_hz") or 0.0)
+        if cv_br > 0.0:
+            br_diff = abs(cv_br - float(brightness_hz or 1650.0))
+            if br_diff <= 260.0:
+                score += 8.0
+            elif br_diff > 550.0:
+                score -= 10.0
+
+        src_tokens = _title_tokens(str(cv.get("source_title") or ""))
+        if target_tokens and src_tokens and len(target_tokens.intersection(src_tokens)) >= 1:
+            score += 16.0
+            reasons.append("series match")
+
+        if score > best_score and score >= 76.0:
+            best_score = score
+            best_voice = cv
+            best_note = f"Reused from Voice Maker ({' · '.join(reasons)})"
+
+    return best_voice, best_note
 
 
 def cluster_cast_utterances(utterances: list, max_speakers: int = 8, merge_threshold: float = 0.82):
@@ -1945,6 +2044,7 @@ class SpeechWorker:
         title = (req.get("title") or "").strip()
         max_speakers = max(1, min(12, int(req.get("max_speakers", 8) or 8)))
         save_to_maker = bool(req.get("save_to_voice_maker", True))
+        reuse_existing = bool(req.get("reuse_existing_voices", True))
 
         if audio_path and Path(audio_path).exists():
             samples, sr = sf.read(audio_path, dtype="float32", always_2d=False)
@@ -2032,7 +2132,9 @@ class SpeechWorker:
             detected_lang = max(lang_votes.items(), key=lambda kv: kv[1])[0]
 
         clusters = cluster_cast_utterances(utterances, max_speakers=max_speakers)
-        existing_slugs = {p.stem for p in self.custom_voices_dir().glob("*.json")}
+        existing_voices = self.list_custom_voices()
+        existing_slugs = {str(v.get("slug") or "") for v in existing_voices if v.get("slug")}
+        used_voice_ids = set()
         cast_profiles = []
         total_speech_sec = 0.0
 
@@ -2056,40 +2158,68 @@ class SpeechWorker:
             if not best_quote and items:
                 best_quote = items[0]["text"]
 
-            voice_entry = build_tagged_synthetic_voice(
-                f0=f0_med,
-                brightness_hz=br_med,
-                f0_spread_st=sp_med,
-                speaker_slot=idx,
-                title_hint=title,
-                existing_slugs=existing_slugs,
-            )
-            existing_slugs.add(voice_entry["slug"])
+            gender, age_group, timbre = classify_voice_traits(f0_med, br_med, sp_med)
+            reused = False
+            match_note = ""
+            voice_entry = None
 
-            if save_to_maker:
-                (self.custom_voices_dir() / f"{voice_entry['slug']}.json").write_text(
-                    json.dumps(voice_entry, indent=2), encoding="utf-8"
+            if reuse_existing:
+                matched, note = match_existing_synthetic_voice(
+                    existing_voices=existing_voices,
+                    used_voice_ids=used_voice_ids,
+                    gender=gender,
+                    age_group=age_group,
+                    timbre=timbre,
+                    f0=f0_med,
+                    brightness_hz=br_med,
+                    title_hint=title,
+                    max_pitch_diff_hz=15.0,
                 )
+                if matched is not None:
+                    voice_entry = matched
+                    reused = True
+                    match_note = note
+
+            if voice_entry is None:
+                voice_entry = build_tagged_synthetic_voice(
+                    f0=f0_med,
+                    brightness_hz=br_med,
+                    f0_spread_st=sp_med,
+                    speaker_slot=idx,
+                    title_hint=title,
+                    existing_slugs=existing_slugs,
+                )
+                existing_slugs.add(voice_entry["slug"])
+                match_note = f"Newly synthesized ({gender} · {age_group} · {timbre})"
+                if save_to_maker:
+                    (self.custom_voices_dir() / f"{voice_entry['slug']}.json").write_text(
+                        json.dumps(voice_entry, indent=2), encoding="utf-8"
+                    )
+                    existing_voices.append(voice_entry)
+
+            used_voice_ids.add(voice_entry["id"])
 
             cast_profiles.append({
                 "speaker_id": f"Speaker {idx + 1}",
                 "voice_id": voice_entry["id"],
-                "voice_slug": voice_entry["slug"],
+                "voice_slug": voice_entry.get("slug", ""),
                 "voice_name": voice_entry["name"],
-                "gender": voice_entry["gender"],
-                "age_group": voice_entry["age_group"],
-                "timbre": voice_entry["timbre"],
-                "tags": voice_entry["tags"],
+                "gender": voice_entry.get("gender") or gender,
+                "age_group": voice_entry.get("age_group") or age_group,
+                "timbre": voice_entry.get("timbre") or timbre,
+                "tags": voice_entry.get("tags") or [gender, age_group, timbre, "synthetic"],
                 "pitch_hz": round(f0_med, 1),
                 "brightness_hz": round(br_med, 1),
                 "f0_spread": round(sp_med, 2),
-                "pitch_semitones": voice_entry["pitch_semitones"],
-                "speed": voice_entry["speed"],
+                "pitch_semitones": float(voice_entry.get("pitch_semitones", 0.0) or 0.0),
+                "speed": float(voice_entry.get("speed", 1.04) or 1.04),
                 "utterance_count": len(items),
                 "speech_sec": speech_sec,
                 "first_seen_sec": round(min(x["start"] for x in items), 1),
                 "sample_quote": best_quote[:140],
                 "synthetic_only": True,
+                "reused_existing": reused,
+                "match_note": match_note,
                 "centroid": [round(float(v), 5) for v in cl["centroid"].tolist()],
             })
 
