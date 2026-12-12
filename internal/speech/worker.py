@@ -403,12 +403,14 @@ def match_existing_synthetic_voice(
     brightness_hz: float,
     title_hint: str = "",
     max_pitch_diff_hz: float = 15.0,
+    require_neural_twin: bool = False,
 ):
     """
-    Searches the user's saved synthetic Voice Maker library for an unused voice
-    that closely matches a discovered character's gender, age_group, timbre, and
-    fundamental pitch (within ~15 Hz), with an extra series-continuity bonus when
-    source titles share tokens (e.g., Episode 1 -> Episode 2 of the same show).
+    Searches the user's saved Voice Maker library for an unused voice that
+    closely matches a discovered character's gender, age_group, timbre, and
+    fundamental pitch (within ~15 Hz), with an extra series-continuity bonus
+    when source titles share tokens. When require_neural_twin=True, only
+    matches reusable Qwen3-TTS neural twin profiles (never legacy Kokoro TTS).
     Returns (voice_entry, match_note) or (None, "").
     """
     if not existing_voices:
@@ -422,7 +424,11 @@ def match_existing_synthetic_voice(
         vid = str(cv.get("id") or "")
         if not vid or vid in used_voice_ids:
             continue
-        if not cv.get("recipe"):
+        ref_p = str(cv.get("twin_ref_path") or "").strip()
+        has_twin = bool(ref_p and os.path.exists(ref_p))
+        if require_neural_twin and not has_twin:
+            continue
+        if not has_twin and not cv.get("recipe"):
             continue
         cv_gender = str(cv.get("gender") or "").strip().lower()
         if cv_gender != gender:
@@ -621,6 +627,8 @@ class SpeakerTracker:
                 "locked": True,
                 "locked_voice": voice_id,
                 "locked_name": str(cp.get("voice_name") or voice_id),
+                "voice_engine": str(cp.get("voice_engine") or ""),
+                "twin_ref_path": str(cp.get("twin_ref_path") or ""),
                 "role": str(cp.get("role") or "character"),
                 "twin_recipe": None,
                 "twin_pitch": 0.0,
@@ -1271,6 +1279,7 @@ class SpeechWorker:
         self.qwen_tts = None
         self.qwen_tts_device = ""
         self.qwen_tts_failed = False
+        self.twin_prompt_cache = {}
         self.lipsync = None
         self.overlap_sep = None
         self.lip_reader = None
@@ -1320,6 +1329,7 @@ class SpeechWorker:
             # Release heavy PyTorch CUDA models cleanly; they lazy-reload automatically on the next dub chunk.
             self.qwen_tts = None
             self.qwen_tts_device = ""
+            self.twin_prompt_cache = {}
             self.separator = None
             self.separator_model_name = ""
             self.dereverb_separator = None
@@ -1443,6 +1453,155 @@ class SpeechWorker:
             sys.stderr.write(f"[romy-speech] qwen3-tts unavailable (falling back to Acoustic Twin): {exc}\n")
             self.qwen_tts_failed = True
             return None
+
+    def synthesize_neural_twin(self, text: str, ref_path: str):
+        """
+        Synthesizes natural, human-sounding English speech using Qwen3-TTS-0.6B-Base
+        conditioned on a pre-harvested whole-title or Voice Maker Neural Twin
+        reference WAV (cached prompt per ref_path so every line is fast!).
+        """
+        ref_path = (ref_path or "").strip()
+        if not ref_path or not os.path.exists(ref_path) or not (text or "").strip():
+            return None, 0
+        model = self.ensure_qwen_tts()
+        if model is None:
+            return None, 0
+        prompt_items = self.twin_prompt_cache.get(ref_path)
+        if prompt_items is None:
+            prompt_items = model.create_voice_clone_prompt(
+                ref_audio=ref_path,
+                x_vector_only_mode=True,
+            )
+            self.twin_prompt_cache[ref_path] = prompt_items
+        wavs, sr = model.generate_voice_clone(
+            text=text.strip(),
+            language="English",
+            voice_clone_prompt=prompt_items,
+        )
+        if not wavs or len(wavs) == 0:
+            return None, 0
+        arr = np.asarray(wavs[0], dtype=np.float32)
+        if arr.ndim == 2:
+            arr = np.mean(arr, axis=1)
+        return arr, int(sr)
+
+    def harvest_cluster_twin_ref(
+        self,
+        audio_24k: np.ndarray,
+        items: list,
+        out_wav_path: Path,
+        separator_mode: str = "cinema_roformer",
+        synthetic_warp: bool = True,
+        speaker_slot: int = 0,
+    ) -> float:
+        """
+        Harvests the cleanest ~5.5-6.5 seconds of a character's voice from across
+        the ENTIRE video (24 kHz), scrubs background music/noise off that short
+        reference snippet via BS-RoFormer/MDX-Net so the twin prompt is studio-clean,
+        optionally applies a subtle formant-preserving twin nudge, and writes
+        out_wav_path permanently for Qwen3-TTS Neural Voice Twinning & Voice Maker reuse.
+        """
+        if audio_24k is None or audio_24k.size < 24000 or not items:
+            return 0.0
+        # Rank utterances by clean vocal quality: medium duration (1.4..6.0s), dryness, solid RMS
+        ranked = []
+        for x in items:
+            dur = float(x["end"] - x["start"])
+            if dur < 0.7:
+                continue
+            dur_sc = 1.0 - min(1.0, abs(dur - 3.2) / 4.0)
+            dry_sc = float(x.get("dryness", 0.5))
+            rms_sc = max(0.0, min(1.0, (float(x.get("rms_db", -26.0)) + 36.0) / 22.0))
+            ranked.append((dur_sc * 0.45 + dry_sc * 0.35 + rms_sc * 0.20, x))
+        ranked.sort(key=lambda kv: kv[0], reverse=True)
+
+        target_samples = int(24000 * 8.0)
+        gap = np.zeros(int(24000 * 0.07), dtype=np.float32)
+        chunks = []
+        collected = 0
+        for _, x in ranked:
+            if collected >= target_samples:
+                break
+            i0 = max(0, int(float(x["start"]) * 24000))
+            i1 = min(audio_24k.size, int(float(x["end"]) * 24000))
+            seg = audio_24k[i0:i1].astype(np.float32)
+            if seg.size < int(24000 * 0.55):
+                continue
+            peak = float(np.max(np.abs(seg)) + 1e-8)
+            active = np.where(np.abs(seg) > max(0.008, peak * 0.07))[0]
+            if active.size < int(24000 * 0.45):
+                continue
+            pad = int(24000 * 0.05)
+            seg = seg[max(0, int(active[0]) - pad) : min(seg.size, int(active[-1]) + pad)]
+            need = target_samples - collected
+            if seg.size > need:
+                seg = seg[:need]
+            if chunks:
+                chunks.append(gap)
+            chunks.append(seg)
+            collected += seg.size
+
+        if not chunks or collected < int(24000 * 1.4):
+            return 0.0
+
+        ref_24k = np.concatenate(chunks).astype(np.float32)
+
+        # Scrub background music/noise off this short 6-second snippet so Qwen3-TTS hears ONLY clean voice!
+        try:
+            ref_48 = resample_mono(ref_24k, 24000, 48000)
+            st48 = np.stack([ref_48, ref_48], axis=1)
+            _, _, clean_vox_24k, _ = self.scrub_vocals(st48, separator_mode=separator_mode or "cinema_roformer")
+            if clean_vox_24k is not None and clean_vox_24k.size >= int(24000 * 1.2):
+                c_rms = float(np.sqrt(np.mean(clean_vox_24k * clean_vox_24k)) + 1e-8)
+                if c_rms >= 0.006:
+                    ref_24k = clean_vox_24k.astype(np.float32)
+        except Exception as sc_err:
+            sys.stderr.write(f"[romy-twin] Pass 1 vocal scrub skipped on ref snippet: {sc_err}\n")
+
+        # Gentle 75 Hz high-pass cleanup + peak-safe normalization
+        n = ref_24k.size
+        if n >= 512:
+            sp = np.fft.rfft(ref_24k)
+            fr = np.fft.rfftfreq(n, d=1.0 / 24000.0)
+            hp = np.clip((fr - 55.0) / 45.0, 0.0, 1.0).astype(np.float32)
+            ref_24k = np.fft.irfft(sp * hp, n=n).astype(np.float32)
+
+        # Optional subtle formant-preserving twin nudge in synthetic_twin mode so each voice profile
+        # is a distinct, reusable synthetic voice twin fitting the actor's register/timbre cleanly.
+        if synthetic_warp:
+            semi = 0.45 if (speaker_slot % 2 == 0) else -0.45
+            try:
+                rb = shutil.which("rubberband")
+                if rb:
+                    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf_in:
+                        in_p = tf_in.name
+                    out_p = in_p + ".twin.wav"
+                    try:
+                        sf.write(in_p, ref_24k, 24000, format="WAV", subtype="PCM_16")
+                        proc = subprocess.run(
+                            [rb, "--quiet", "--formant", "--crisp", "5", "-p", f"{semi:+.2f}", in_p, out_p],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15,
+                        )
+                        if proc.returncode == 0 and os.path.exists(out_p):
+                            w2, _ = sf.read(out_p, dtype="float32", always_2d=False)
+                            if w2.ndim == 2:
+                                w2 = np.mean(w2, axis=1)
+                            if w2.size >= int(24000 * 1.2):
+                                ref_24k = w2.astype(np.float32)
+                    finally:
+                        for p in (in_p, out_p):
+                            try:
+                                os.unlink(p)
+                            except OSError:
+                                pass
+            except Exception:
+                pass
+
+        pk = float(np.max(np.abs(ref_24k)) + 1e-8)
+        ref_24k = (ref_24k * (0.85 / pk)).astype(np.float32)
+        out_wav_path.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(str(out_wav_path), ref_24k, 24000, format="WAV", subtype="PCM_16")
+        return round(float(ref_24k.size) / 24000.0, 2)
 
     def synthesize_cloned_actor(self, sp: dict, text: str):
         """
@@ -1715,6 +1874,19 @@ class SpeechWorker:
         text = (text or "").strip()
         if not text:
             return b"", 24000
+        # If previewing a saved Qwen3-TTS Neural Twin Voice Maker profile, render with Qwen3-TTS (NOT Kokoro)!
+        if not recipe and (voice or "").startswith("custom:"):
+            cmeta = self.get_custom_voice_meta(voice)
+            ref_p = str((cmeta or {}).get("twin_ref_path") or "").strip()
+            if ref_p and os.path.exists(ref_p):
+                try:
+                    tw_samples, tw_sr = self.synthesize_neural_twin(text, ref_p)
+                    if tw_samples is not None and tw_samples.size > 0:
+                        buf = io.BytesIO()
+                        sf.write(buf, tw_samples, tw_sr, format="WAV", subtype="PCM_16")
+                        return buf.getvalue(), tw_sr
+                except Exception as tw_err:
+                    sys.stderr.write(f"[romy-twin] preview fallback to kokoro: {tw_err}\n")
         self.ensure_kokoro()
         if recipe:
             style = self.build_blended_style(recipe)
@@ -2062,8 +2234,67 @@ class SpeechWorker:
                     tts_samples = None
                     acting_gain_mult = 1.0
                     acting = None
-                    # Pass-2 Locked Synthetic Voice Maker Cast takes highest priority (never clones real voices!)
-                    if voice_mode == "auto" and sp_obj is not None and sp_obj.get("locked") and sp_obj.get("locked_voice"):
+                    want_neural = voice_clone_mode in ("neural_twin", "neural_clone", "qwen3_twin")
+
+                    # PRIMARY ENGINE (Real Character Voices): Qwen3-TTS Neural Voice Twinning!
+                    # Uses the character's whole-title Pass-1 harvested studio-clean 6s Neural Twin
+                    # profile (or Voice Maker swapped Neural Twin, or live harvested stem) from 00:00!
+                    if voice_mode == "auto" and want_neural and sp_obj is not None:
+                        twin_ref = str(sp_obj.get("twin_ref_path") or "").strip()
+                        lv = str(sp_obj.get("locked_voice") or "").strip()
+                        if lv.startswith("custom:"):
+                            cmeta_l = self.get_custom_voice_meta(lv)
+                            if cmeta_l:
+                                c_ref = str(cmeta_l.get("twin_ref_path") or "").strip()
+                                if c_ref and os.path.exists(c_ref):
+                                    twin_ref = c_ref
+                                elif sp_obj.get("locked") and cmeta_l.get("engine") != "qwen3_twin" and not c_ref:
+                                    # User explicitly swapped this character to a Kokoro-only voice
+                                    twin_ref = ""
+                        elif lv and lv in ALL_VOICES:
+                            # User explicitly swapped this character to a built-in Kokoro preset
+                            twin_ref = ""
+
+                        if twin_ref and os.path.exists(twin_ref):
+                            try:
+                                tw_wav, tw_sr = self.synthesize_neural_twin(txt, twin_ref)
+                                if tw_wav is not None and tw_wav.size > 0:
+                                    tts_samples, tts_sr = tw_wav, tw_sr
+                                    if em_mod is not None and emotion_info:
+                                        acting = em_mod.compute_acting_params(emotion_info, gender=sp_gender, base_speed=speed, base_pitch=0.0)
+                                        acting_gain_mult = acting["gain_mult"]
+                                        emo_p = float(acting.get("pitch_semitones", 0.0) or 0.0) * 0.45
+                                        if abs(emo_p) >= 0.25 and float(emotion_info.get("intensity", 0.0) or 0.0) >= 0.65:
+                                            pbuf = io.BytesIO()
+                                            sf.write(pbuf, tts_samples, tts_sr, format="WAV", subtype="PCM_16")
+                                            psh = apply_pitch_shift_wav(pbuf.getvalue(), emo_p)
+                                            s2, sr2 = sf.read(io.BytesIO(psh), dtype="float32", always_2d=False)
+                                            if s2.ndim == 2:
+                                                s2 = np.mean(s2, axis=1)
+                                            tts_samples, tts_sr = s2.astype(np.float32), sr2
+                                    seg_engine = "qwen3-tts-twin"
+                                    voice_engine_used = "qwen3-tts-twin"
+                                    seg_entry["voice"] = sp_obj.get("locked_name") or f"twin:{sp_id.lower().replace(' ', '')}"
+                            except Exception as tw_err:
+                                sys.stderr.write(f"[romy-speech] qwen3 neural twin error (trying live ref): {tw_err}\n")
+
+                        # Live-streaming or un-harvested speaker fallback: clone directly from clean isolated vocal stem!
+                        if tts_samples is None and not (lv and lv in ALL_VOICES):
+                            try:
+                                cloned, clone_sr = self.synthesize_cloned_actor(sp_obj, txt)
+                                if cloned is not None and cloned.size > 0:
+                                    tts_samples, tts_sr = cloned, clone_sr
+                                    if em_mod is not None and emotion_info:
+                                        acting = em_mod.compute_acting_params(emotion_info, gender=sp_gender, base_speed=speed, base_pitch=0.0)
+                                        acting_gain_mult = acting["gain_mult"]
+                                    seg_engine = "qwen3-tts-clone"
+                                    voice_engine_used = "qwen3-tts-clone"
+                                    seg_entry["voice"] = sp_obj.get("locked_name") or f"clone:{sp_id.lower().replace(' ', '')}"
+                            except Exception as clone_err:
+                                sys.stderr.write(f"[romy-speech] qwen3 live clone fallback: {clone_err}\n")
+
+                    # SECONDARY ENGINE (Only if user selected Kokoro TTS, swapped to Kokoro preset, or Qwen3-TTS unavailable):
+                    if tts_samples is None and voice_mode == "auto" and sp_obj is not None and sp_obj.get("locked") and sp_obj.get("locked_voice"):
                         self.ensure_kokoro()
                         lv = sp_obj["locked_voice"]
                         style_or_voice, p_shift = self.resolve_voice_style_and_pitch(lv)
@@ -2081,31 +2312,17 @@ class SpeechWorker:
                             fit_speed = min(1.32, eff_speed * (cur_dur / seg_dur))
                             tts_samples, tts_sr = self.create_voice_samples(txt, style_or_voice, speed=fit_speed, pitch_semitones=p_shift)
                         seg_engine = "kokoro-locked-cast"
-                        voice_engine_used = "kokoro-locked-cast"
+                        if voice_engine_used not in ("qwen3-tts-twin", "qwen3-tts-clone"):
+                            voice_engine_used = "kokoro-locked-cast"
                         seg_entry["voice"] = sp_obj.get("locked_name") or lv
-                    # Tier 2: True Cross-Lingual Zero-Shot Actor Voice Cloning (Qwen3-TTS-0.6B-Base)
-                    elif voice_mode == "auto" and voice_clone_mode == "neural_clone" and sp_obj is not None:
-                        try:
-                            cloned, clone_sr = self.synthesize_cloned_actor(sp_obj, txt)
-                            if cloned is not None and cloned.size > 0:
-                                tts_samples, tts_sr = cloned, clone_sr
-                                if em_mod is not None and emotion_info:
-                                    acting = em_mod.compute_acting_params(emotion_info, gender=sp_gender, base_speed=speed, base_pitch=0.0)
-                                    acting_gain_mult = acting["gain_mult"]
-                                seg_engine = "qwen3-tts-clone"
-                                voice_engine_used = "qwen3-tts-clone"
-                                seg_entry["voice"] = f"clone:{sp_id.lower().replace(' ', '')}"
-                        except Exception as clone_err:
-                            sys.stderr.write(f"[romy-speech] clone fallback to acoustic twin: {clone_err}\n")
 
-                    # Tier 1: Per-Speaker Acoustic Voice Twin (custom Kokoro 256-dim blend + exact register pitch!)
                     if tts_samples is None:
                         self.ensure_kokoro()
-                        if voice_mode == "auto" and voice_clone_mode in ("acoustic_twin", "neural_clone") and sp_obj is not None and sp_obj.get("twin_recipe"):
+                        if voice_mode == "auto" and voice_clone_mode in ("acoustic_twin", "neural_clone", "neural_twin") and sp_obj is not None and sp_obj.get("twin_recipe"):
                             style_or_voice = self.build_blended_style(sp_obj["twin_recipe"])
                             p_shift = float(sp_obj.get("twin_pitch", 0.0) or 0.0)
                             seg_engine = "kokoro-acoustic-twin"
-                            if voice_engine_used != "qwen3-tts-clone":
+                            if voice_engine_used not in ("qwen3-tts-twin", "qwen3-tts-clone"):
                                 voice_engine_used = "kokoro-acoustic-twin"
                             seg_entry["voice"] = f"twin:{sp_voice}({p_shift:+.1f}st)"
                         else:
@@ -2206,15 +2423,17 @@ class SpeechWorker:
                                                 r_emo = r_emo_u
                                         except Exception:
                                             pass
-                                    # Pick a distinct on-screen character voice (prefer non-narrator locked speaker or alternate Kokoro voice)
+                                    # Pick a distinct on-screen character voice (prefer non-narrator locked speaker with Neural Twin)
                                     char_voice = FEMALE_VOICES[0] if sp_voice in MALE_VOICES else MALE_VOICES[0]
                                     char_sp_id = "On-Screen Speaker"
                                     char_gender = "female" if char_voice in FEMALE_VOICES else "male"
+                                    char_twin_ref = ""
                                     for cand in self.tracker.speakers:
                                         if cand.get("role") != "narrator" and cand.get("id") != sp_id:
                                             char_voice = cand.get("locked_voice") or cand.get("voice") or char_voice
                                             char_sp_id = cand.get("id") or char_sp_id
                                             char_gender = cand.get("gender") or char_gender
+                                            char_twin_ref = str(cand.get("twin_ref_path") or "").strip()
                                             break
                                     restored_entry = {
                                         "start": round(float(seg.start), 2),
@@ -2224,7 +2443,7 @@ class SpeechWorker:
                                         "speaker_id": char_sp_id,
                                         "role": "restored_character",
                                         "voice": char_voice,
-                                        "voice_engine": "kokoro-restored-overlap",
+                                        "voice_engine": "qwen3-tts-twin" if (char_twin_ref and os.path.exists(char_twin_ref)) else "kokoro-restored-overlap",
                                         "restored_from_overlap": True,
                                         "overlap_separator": sep_eng,
                                         "speaker_changed": True,
@@ -2237,18 +2456,28 @@ class SpeechWorker:
                                         restored_entry["emotion_intensity"] = r_emo.get("intensity", 0.25)
                                     if do_tts and overlap_mix_mode in ("sequence", "dual_duck"):
                                         try:
-                                            self.ensure_kokoro()
-                                            sv, ps = self.resolve_voice_style_and_pitch(char_voice)
+                                            r_tts, r_sr = None, 24000
                                             r_spd = speed
                                             r_gain = 1.0
                                             r_act = None
-                                            if em_mod is not None and r_emo:
-                                                r_act = em_mod.compute_acting_params(r_emo, gender=char_gender, base_speed=r_spd, base_pitch=ps)
-                                                r_spd = r_act["speed"]
-                                                ps = r_act["pitch_semitones"]
-                                                r_gain = r_act["gain_mult"]
-                                                sv = self.blend_style_with_emotion(sv, r_act["style_nudge_voice"], r_act["style_nudge_weight"])
-                                            r_tts, r_sr = self.create_voice_samples(r_en, sv, speed=r_spd, pitch_semitones=ps)
+                                            if voice_clone_mode in ("neural_twin", "neural_clone", "qwen3_twin") and char_twin_ref and os.path.exists(char_twin_ref):
+                                                tw_r, tw_sr = self.synthesize_neural_twin(r_en, char_twin_ref)
+                                                if tw_r is not None and tw_r.size > 0:
+                                                    r_tts, r_sr = tw_r, tw_sr
+                                                    restored_entry["voice_engine"] = "qwen3-tts-twin"
+                                                    if em_mod is not None and r_emo:
+                                                        r_act = em_mod.compute_acting_params(r_emo, gender=char_gender, base_speed=r_spd, base_pitch=0.0)
+                                                        r_gain = r_act["gain_mult"]
+                                            if r_tts is None:
+                                                self.ensure_kokoro()
+                                                sv, ps = self.resolve_voice_style_and_pitch(char_voice)
+                                                if em_mod is not None and r_emo:
+                                                    r_act = em_mod.compute_acting_params(r_emo, gender=char_gender, base_speed=r_spd, base_pitch=ps)
+                                                    r_spd = r_act["speed"]
+                                                    ps = r_act["pitch_semitones"]
+                                                    r_gain = r_act["gain_mult"]
+                                                    sv = self.blend_style_with_emotion(sv, r_act["style_nudge_voice"], r_act["style_nudge_weight"])
+                                                r_tts, r_sr = self.create_voice_samples(r_en, sv, speed=r_spd, pitch_semitones=ps)
                                             if em_mod is not None and r_act is not None:
                                                 r_tts = em_mod.apply_emotional_acting_dsp(r_tts, r_sr, r_act, macro_envelope=r_emo.get("macro_envelope"))
                                             if iso_sync:
@@ -2350,6 +2579,9 @@ class SpeechWorker:
         save_to_maker = bool(req.get("save_to_voice_maker", True))
         reuse_existing = bool(req.get("reuse_existing_voices", True))
         narrator_detection = bool(req.get("narrator_detection", True))
+        voice_clone_mode = (req.get("voice_clone_mode") or "neural_twin").strip().lower()
+        separator_mode = (req.get("separator_mode") or "cinema_roformer").strip().lower()
+        want_neural_twin = voice_clone_mode in ("neural_twin", "neural_clone", "qwen3_twin")
 
         visual_tl = None
         nar_mod = None
@@ -2361,15 +2593,18 @@ class SpeechWorker:
             except Exception as tl_err:
                 sys.stderr.write(f"[romy-narrator] visual timeline skipped: {tl_err}\n")
 
+        audio_24k = None
         if audio_path and Path(audio_path).exists():
-            samples, sr = sf.read(audio_path, dtype="float32", always_2d=False)
-            if samples.ndim == 2:
-                samples = np.mean(samples, axis=1)
-            if sr != 16000:
-                samples = decode_audio_to_16k_mono(Path(audio_path).read_bytes(), Path(audio_path).suffix or ".wav")
+            raw_sig, sr = sf.read(audio_path, dtype="float32", always_2d=False)
+            if raw_sig.ndim == 2:
+                raw_sig = np.mean(raw_sig, axis=1)
+            raw_sig = raw_sig.astype(np.float32)
+            audio_24k = raw_sig if sr == 24000 else resample_mono(raw_sig, sr, 24000)
+            samples = raw_sig if sr == 16000 else resample_mono(raw_sig, sr, 16000)
         elif audio_b64:
             raw = base64.b64decode(audio_b64)
             samples = decode_audio_to_16k_mono(raw, req.get("ext", ".wav") or ".wav")
+            audio_24k = resample_mono(samples, 16000, 24000)
         else:
             return {"ok": False, "error": "audio_path or audio_base64 is required for full cast analysis"}
 
@@ -2539,6 +2774,7 @@ class SpeechWorker:
                     brightness_hz=br_med,
                     title_hint=title,
                     max_pitch_diff_hz=15.0,
+                    require_neural_twin=want_neural_twin,
                 )
                 if matched is not None:
                     voice_entry = matched
@@ -2557,7 +2793,39 @@ class SpeechWorker:
                 existing_slugs.add(voice_entry["slug"])
                 if role == "narrator" and "narrator" not in voice_entry.get("tags", []):
                     voice_entry["tags"] = list(voice_entry.get("tags") or []) + ["narrator"]
-                match_note = f"Newly synthesized ({gender} · {age_group} · {timbre})"
+
+                # Harvest studio-clean 6s whole-title Neural Voice Twin reference for Qwen3-TTS!
+                twin_sec = 0.0
+                if want_neural_twin and audio_24k is not None:
+                    twin_wav_path = self.custom_voices_dir() / f"{voice_entry['slug']}_twin.wav"
+                    try:
+                        twin_sec = self.harvest_cluster_twin_ref(
+                            audio_24k,
+                            items,
+                            twin_wav_path,
+                            separator_mode=separator_mode,
+                            synthetic_warp=(voice_clone_mode == "neural_twin"),
+                            speaker_slot=idx,
+                        )
+                    except Exception as tw_err:
+                        sys.stderr.write(f"[romy-twin] Pass 1 twin harvest failed for Speaker {idx + 1}: {tw_err}\n")
+                    if twin_sec >= 1.2 and twin_wav_path.exists():
+                        voice_entry["engine"] = "qwen3_twin"
+                        voice_entry["twin_ref_path"] = str(twin_wav_path)
+                        voice_entry["twin_ref_sec"] = twin_sec
+                        if "neural-twin" not in voice_entry.get("tags", []):
+                            voice_entry["tags"] = list(voice_entry.get("tags") or []) + ["neural-twin"]
+                        voice_entry["notes"] = (
+                            f"Qwen3-TTS Neural Voice Twin ({gender}, {age_group}, {timbre}, {twin_sec:.1f}s whole-title vocal profile)."
+                        )
+                        match_note = f"Neural Voice Twin ({twin_sec:.1f}s · {gender} · {age_group} · {timbre})"
+                    else:
+                        voice_entry["engine"] = "kokoro"
+                        match_note = f"Synthetic Kokoro fallback ({gender} · {age_group} · {timbre})"
+                else:
+                    voice_entry["engine"] = "kokoro"
+                    match_note = f"Synthetic Kokoro ({gender} · {age_group} · {timbre})"
+
                 if save_to_maker:
                     (self.custom_voices_dir() / f"{voice_entry['slug']}.json").write_text(
                         json.dumps(voice_entry, indent=2), encoding="utf-8"
@@ -2565,6 +2833,8 @@ class SpeechWorker:
                     existing_voices.append(voice_entry)
 
             used_voice_ids.add(voice_entry["id"])
+            ve_ref = str(voice_entry.get("twin_ref_path") or "").strip()
+            ve_engine = "qwen3-tts-twin" if (ve_ref and os.path.exists(ve_ref)) else "kokoro"
 
             cast_profiles.append({
                 "speaker_id": f"Speaker {idx + 1}",
@@ -2575,6 +2845,8 @@ class SpeechWorker:
                 "voice_id": voice_entry["id"],
                 "voice_slug": voice_entry.get("slug", ""),
                 "voice_name": voice_entry["name"],
+                "voice_engine": ve_engine,
+                "twin_ref_path": ve_ref if (ve_ref and os.path.exists(ve_ref)) else "",
                 "gender": voice_entry.get("gender") or gender,
                 "age_group": voice_entry.get("age_group") or age_group,
                 "timbre": voice_entry.get("timbre") or timbre,
@@ -2597,6 +2869,21 @@ class SpeechWorker:
 
         # Lock the resolved whole-title cast directly into tracker for Pass 2 starting at 00:00!
         self.tracker.load_locked_cast(cast_profiles)
+
+        # Pre-warm Qwen3-TTS clone prompts for every harvested Neural Twin so Pass 2 starts fast at 00:00!
+        if want_neural_twin and any(cp.get("twin_ref_path") for cp in cast_profiles):
+            try:
+                q_model = self.ensure_qwen_tts()
+                if q_model is not None:
+                    for cp in cast_profiles:
+                        rp = str(cp.get("twin_ref_path") or "").strip()
+                        if rp and os.path.exists(rp) and rp not in self.twin_prompt_cache:
+                            self.twin_prompt_cache[rp] = q_model.create_voice_clone_prompt(
+                                ref_audio=rp,
+                                x_vector_only_mode=True,
+                            )
+            except Exception as warm_err:
+                sys.stderr.write(f"[romy-twin] Pass 1 Qwen3-TTS prompt pre-warm skipped: {warm_err}\n")
 
         return {
             "ok": True,

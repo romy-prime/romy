@@ -147,6 +147,9 @@ type CustomVoice struct {
 	Timbre         string           `json:"timbre,omitempty"`         // deep, warm, balanced, bright, crisp
 	Tags           []string         `json:"tags,omitempty"`           // searchable tags (gender, age, timbre, title)
 	Origin         string           `json:"origin,omitempty"`         // auto_cast, manual
+	Engine         string           `json:"engine,omitempty"`         // "qwen3_twin" (neural voice twin) or "kokoro"
+	TwinRefPath    string           `json:"twin_ref_path,omitempty"`  // 24 kHz studio-clean whole-title vocal twin WAV for Qwen3-TTS
+	TwinRefSec     float64          `json:"twin_ref_sec,omitempty"`
 	SourceTitle    string           `json:"source_title,omitempty"`   // title where voice was first generated
 	SyntheticOnly  bool             `json:"synthetic_only,omitempty"` // always true: synthetic Kokoro blend, never a real person's voice
 	PitchHz        float64          `json:"pitch_hz,omitempty"`
@@ -166,6 +169,8 @@ type CastMember struct {
 	VoiceID        string    `json:"voice_id"`
 	VoiceSlug      string    `json:"voice_slug,omitempty"`
 	VoiceName      string    `json:"voice_name"`
+	VoiceEngine    string    `json:"voice_engine,omitempty"`  // "qwen3-tts-twin" or "kokoro"
+	TwinRefPath    string    `json:"twin_ref_path,omitempty"` // 24 kHz studio-clean whole-title vocal twin WAV
 	Gender         string    `json:"gender"`
 	AgeGroup       string    `json:"age_group"`
 	Timbre         string    `json:"timbre"`
@@ -197,6 +202,8 @@ type AnalyzeFullCastRequest struct {
 	SaveToVoiceMaker    bool
 	ReuseExistingVoices bool
 	NarratorDetection   bool
+	VoiceCloneMode      string
+	SeparatorMode       string
 }
 
 // AnalyzeFullCastResponse returns the resolved whole-title cast and updated Voice Maker library.
@@ -1025,6 +1032,7 @@ func (m *Manager) DeleteCustomVoice(slug string) error {
 	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	_ = os.Remove(filepath.Join(m.modelsDir, "custom-voices", clean+"_twin.wav"))
 	return nil
 }
 
@@ -1084,6 +1092,8 @@ func (m *Manager) AnalyzeFullCast(ctx context.Context, req AnalyzeFullCastReques
 		"save_to_voice_maker":   req.SaveToVoiceMaker,
 		"reuse_existing_voices": req.ReuseExistingVoices,
 		"narrator_detection":    req.NarratorDetection,
+		"voice_clone_mode":      nonEmptyStr(req.VoiceCloneMode, "neural_twin"),
+		"separator_mode":        nonEmptyStr(req.SeparatorMode, "cinema_roformer"),
 	})
 	if err != nil {
 		return AnalyzeFullCastResponse{}, err

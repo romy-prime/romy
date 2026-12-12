@@ -5839,15 +5839,17 @@ function renderSavedCustomVoicesList() {
       const recipeText = (cv.recipe || [])
         .map((p) => `${Math.round((p.weight || 0) * 100)}% ${p.voice}`)
         .join(" + ");
+      const isNeuralTwin = cv.engine === "qwen3_twin" || Boolean(cv.twin_ref_path);
       const tagPills = [];
+      tagPills.push(isNeuralTwin ? pill("🧬 Neural Twin (Qwen3-TTS)", "purple") : pill("Kokoro TTS", "muted"));
       if (cv.gender) tagPills.push(pill(cv.gender, cv.gender === "female" ? "purple" : cv.gender === "male" ? "info" : "muted"));
       if (cv.age_group) tagPills.push(pill(cv.age_group, "ok"));
       if (cv.timbre) tagPills.push(pill(cv.timbre, "muted"));
       if (cv.origin === "auto_cast") tagPills.push(pill("auto-cast", "info"));
-      tagPills.push(pill("synthetic", "ok"));
+      if (!isNeuralTwin) tagPills.push(pill("synthetic", "ok"));
       for (const t of Array.isArray(cv.tags) ? cv.tags : []) {
         const tl = String(t).toLowerCase();
-        if (tl && tl !== cv.gender && tl !== cv.age_group && tl !== cv.timbre && tl !== "auto-cast" && tl !== "synthetic") {
+        if (tl && tl !== cv.gender && tl !== cv.age_group && tl !== cv.timbre && tl !== "auto-cast" && tl !== "synthetic" && tl !== "neural-twin") {
           tagPills.push(pill(tl, "muted"));
         }
       }
@@ -6232,7 +6234,7 @@ function currentCinemaSharedOptions() {
     speed: Number(/** @type {HTMLSelectElement | null} */ (document.getElementById("dub-speed"))?.value || 1.05),
     scrub_vocals: /** @type {HTMLInputElement | null} */ (document.getElementById("dub-scrub-vocals"))?.checked !== false,
     separator_mode: /** @type {HTMLSelectElement | null} */ (document.getElementById("cinema-separator-mode"))?.value || "cinema_roformer",
-    voice_clone_mode: /** @type {HTMLSelectElement | null} */ (document.getElementById("cinema-voice-clone-mode"))?.value || "acoustic_twin",
+    voice_clone_mode: /** @type {HTMLSelectElement | null} */ (document.getElementById("cinema-voice-clone-mode"))?.value || "neural_twin",
     cinema_dsp: /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-dsp-toggle"))?.checked !== false,
     polish_dialogue: /** @type {HTMLInputElement | null} */ (document.getElementById("dub-polish-dialogue"))?.checked !== false,
     iso_sync: /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-iso-sync"))?.checked !== false,
@@ -6510,7 +6512,7 @@ async function loadCinemaCapabilities() {
     }
     ovBtn?.classList.toggle("hidden", hasOv);
     if (proReady && cloneSelect && !cloneSelect.dataset.userPicked) {
-      cloneSelect.value = "neural_clone";
+      cloneSelect.value = "neural_twin";
     }
   } catch {
     pillEl.textContent = "unavailable";
@@ -6670,9 +6672,9 @@ function renderCinemaCastReviewBoard(sess) {
   if (summaryEl) {
     summaryEl.textContent = isReview
       ? (cast.length > 0
-          ? `Pass 1 heard ${sess.utterances_analyzed || 0} lines across the whole title → ${cast.length} character(s) profiled & saved as tagged synthetic voices in Voice Maker. Preview or swap any voice below, then start Pass 2 from 00:00.`
+          ? `Pass 1 heard ${sess.utterances_analyzed || 0} lines across the whole title → ${cast.length} character(s) profiled & saved to Voice Maker as Neural Voice Twins. Preview or swap any voice below, then start Pass 2 from 00:00.`
           : `Pass 1 completed — no distinct multi-second speech clusters met threshold yet. Click Start Pass 2 to render with automatic speaker detection.`)
-      : `${cast.length} locked synthetic Voice Maker character(s) (${sess.utterances_analyzed || 0} lines analyzed across full title) — 100% synthetic Kokoro blends, never anyone's real voice.`;
+      : `${cast.length} locked Voice Maker character(s) (${sess.utterances_analyzed || 0} lines analyzed across full title) — rendered from 00:00 with real Neural Voice Twins.`;
   }
 
   const customVoices = voiceCreatorUI.customVoices || [];
@@ -6704,7 +6706,7 @@ function renderCinemaCastReviewBoard(sess) {
             el(
               "option",
               { value: cv.id, selected: cv.id === selectedVoice },
-              `★ ${cv.name} (${cv.gender || "neutral"} · ${cv.age_group || "average"}${cv.timbre ? " · " + cv.timbre : ""})`
+              `${cv.engine === "qwen3_twin" || cv.twin_ref_path ? "🧬" : "★"} ${cv.name} (${cv.gender || "neutral"} · ${cv.age_group || "average"}${cv.timbre ? " · " + cv.timbre : ""})`
             )
           ),
           ...builtinVoices.map((v) =>
@@ -6729,13 +6731,16 @@ function renderCinemaCastReviewBoard(sess) {
         el(
           "div",
           { className: "connector-pills" },
+          cm.voice_engine === "qwen3-tts-twin" || cm.twin_ref_path
+            ? pill("🧬 Neural Voice Twin (Qwen3-TTS)", "purple")
+            : pill("Kokoro TTS", "muted"),
           cm.role === "narrator"
             ? pill("🎙 NARRATOR (Voice-Over)", "warn")
             : pill("🎬 ON-SCREEN CHARACTER", "ok"),
           pill(cm.gender || "neutral", cm.gender === "female" ? "purple" : cm.gender === "male" ? "info" : "muted"),
           pill(cm.age_group || "average", "ok"),
           cm.timbre ? pill(cm.timbre, "muted") : null,
-          cm.reused_existing ? pill("♻ Reused Library Voice", "info") : pill("✦ New Synthetic Voice", "purple"),
+          cm.reused_existing ? pill("♻ Reused Library Voice", "info") : pill("✦ New Voice Twin", "purple"),
           cm.pitch_hz ? el("span", { className: "muted small" }, `${Math.round(cm.pitch_hz)} Hz · first @ ${formatCinemaClock(cm.first_seen_sec || 0)}`) : null
         ),
         cm.role_reason ? el("div", { className: "muted small" }, `Role: ${cm.role_reason}`) : null,
@@ -6910,8 +6915,8 @@ function renderCinemaSessionSnapshot(sess) {
     veilProc?.classList.add("hidden");
     veilReady?.classList.remove("hidden");
     const langTag = sess.detected_language ? `${String(sess.detected_language).toUpperCase()} → EN` : "ENGLISH DUB";
-    const engineTag = sess.voice_engine === "qwen3-tts-clone"
-      ? " · 🧬 CLONED ACTORS"
+    const engineTag = (sess.voice_engine === "qwen3-tts-twin" || sess.voice_engine === "qwen3-tts-clone")
+      ? " · 🧬 NEURAL VOICE TWINS"
       : sess.voice_engine === "kokoro-acoustic-twin"
         ? " · 🎙 ACOUSTIC TWIN"
         : "";
@@ -6966,8 +6971,8 @@ function renderCinemaSessionSnapshot(sess) {
                 { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:3px;" },
                 pill(formatCinemaClock((seg.start_sec || 0) + (line.start || 0)), "muted"),
                 pill(
-                  `${line.voice_engine === "qwen3-tts-clone" ? "🧬 " : line.voice_engine === "kokoro-acoustic-twin" ? "🎙 " : ""}${line.speaker_id || "Speaker"} · ${line.voice || "voice"}`,
-                  line.voice_engine === "qwen3-tts-clone" ? "purple" : line.speaker_changed ? "ok" : "info"
+                  `${(line.voice_engine === "qwen3-tts-twin" || line.voice_engine === "qwen3-tts-clone") ? "🧬 " : line.voice_engine === "kokoro-acoustic-twin" ? "🎙 " : ""}${line.speaker_id || "Speaker"} · ${line.voice || "voice"}`,
+                  (line.voice_engine === "qwen3-tts-twin" || line.voice_engine === "qwen3-tts-clone") ? "purple" : line.speaker_changed ? "ok" : "info"
                 ),
                 line.role === "narrator" ? pill("🎙 Narrator", "warn") : null,
                 emotionPillForLine(line),

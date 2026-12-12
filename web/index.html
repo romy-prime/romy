@@ -982,9 +982,10 @@
                 <div class="field">
                   <label for="cinema-voice-clone-mode">Actor Voice Engine</label>
                   <select id="cinema-voice-clone-mode">
-                    <option value="acoustic_twin" selected>🎙 Acoustic Voice Twin (Synthetic Kokoro)</option>
-                    <option value="neural_clone">🧬 Neural Actor Clone (Qwen3-TTS)</option>
-                    <option value="standard">Standard Multi-Voice (Kokoro)</option>
+                    <option value="neural_twin" selected>🧬 Neural Voice Twin (Qwen3-TTS — Real Character Voices)</option>
+                    <option value="neural_clone">🧬 Direct Neural Actor Clone (Qwen3-TTS — Exact Match)</option>
+                    <option value="acoustic_twin">Kokoro Synthetic Blend (Fast TTS Fallback)</option>
+                    <option value="standard">Kokoro Preset Voices (Fastest TTS)</option>
                   </select>
                 </div>
                 <label class="muted small cinema-check-row" title="Multiband Speech-Pocket Dynamic Ducking + Acoustic Room-Match EQ">

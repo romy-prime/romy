@@ -223,7 +223,7 @@ func normalizeCinemaConfig(cfg CinemaConfig) CinemaConfig {
 	cfg.Task = nonEmptyStr(cfg.Task, "translate")
 	cfg.Voice = nonEmptyStr(cfg.Voice, "auto")
 	cfg.SeparatorMode = nonEmptyStr(strings.ToLower(cfg.SeparatorMode), "cinema_roformer")
-	cfg.VoiceCloneMode = nonEmptyStr(strings.ToLower(cfg.VoiceCloneMode), "acoustic_twin")
+	cfg.VoiceCloneMode = nonEmptyStr(strings.ToLower(cfg.VoiceCloneMode), "neural_twin")
 	switch strings.ToLower(strings.TrimSpace(cfg.LipSyncMode)) {
 	case "wav2lip", "wav2lip_gan", "wav2lip-gan":
 		cfg.LipSyncMode = "wav2lip_gan"
@@ -1302,9 +1302,9 @@ func (m *Manager) runCinemaPass1CastDiscovery(sess *cinemaSession) (string, bool
 	sess.updatedAt = time.Now().UTC()
 	sess.mu.Unlock()
 
-	fullWav := filepath.Join(sess.dir, "full_audio_16k.wav")
+	fullWav := filepath.Join(sess.dir, "full_audio_24k.wav")
 	ff := exec.CommandContext(ctx, "ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
-		"-i", localSource, "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", fullWav,
+		"-i", localSource, "-vn", "-ac", "1", "-ar", "24000", "-f", "wav", fullWav,
 	)
 	if out, err := ff.CombinedOutput(); err != nil {
 		m.failCinemaSession(sess, "extract full audio for cast analysis failed: "+strings.TrimSpace(string(out)))
@@ -1322,6 +1322,8 @@ func (m *Manager) runCinemaPass1CastDiscovery(sess *cinemaSession) (string, bool
 		SaveToVoiceMaker:    boolDefault(sess.cfg.SaveCastVoices, true),
 		ReuseExistingVoices: boolDefault(sess.cfg.ReuseExistingVoices, true),
 		NarratorDetection:   boolDefault(sess.cfg.NarratorDetection, true),
+		VoiceCloneMode:      sess.cfg.VoiceCloneMode,
+		SeparatorMode:       sess.cfg.SeparatorMode,
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -1400,6 +1402,12 @@ func applyCastVoiceOverrides(cast []CastMember, overrides map[string]string, cus
 		if cv, found := byID[ov]; found {
 			cast[i].VoiceName = cv.Name
 			cast[i].VoiceSlug = cv.Slug
+			cast[i].TwinRefPath = cv.TwinRefPath
+			if cv.TwinRefPath != "" || cv.Engine == "qwen3_twin" {
+				cast[i].VoiceEngine = "qwen3-tts-twin"
+			} else {
+				cast[i].VoiceEngine = "kokoro"
+			}
 			if cv.Gender != "" {
 				cast[i].Gender = cv.Gender
 			}
@@ -1411,6 +1419,8 @@ func applyCastVoiceOverrides(cast []CastMember, overrides map[string]string, cus
 			}
 		} else {
 			cast[i].VoiceName = ov
+			cast[i].TwinRefPath = ""
+			cast[i].VoiceEngine = "kokoro"
 		}
 	}
 }
