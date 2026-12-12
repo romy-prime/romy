@@ -388,12 +388,18 @@ func (m *Manager) InstallCinemaPro(ctx context.Context, onProgress func(pct floa
 	pipBin := filepath.Join(m.venvDir(), "bin", "pip")
 
 	report(28, "Installing ABI-matched CUDA PyTorch, torchaudio, Qwen3-TTS & BS-RoFormer extras…")
-	// Install torch, torchaudio, qwen-tts, and audio-separator together in ONE pip resolution
-	// with eager upgrades against default PyPI (Linux PyPI torch ships native CUDA 12 wheels
-	// with exact matching nvidia-nccl-cu12 / cublas / cudnn — avoiding cu124 vs PyPI ABI clashes!).
+	// Install torch, torchaudio, qwen-tts, audio-separator, and BS-RoFormer/UVR runtime deps
+	// together in ONE pip resolution with eager upgrades against default PyPI (Linux PyPI torch
+	// ships native CUDA 12 wheels with exact matching nvidia-nccl-cu12 / cublas / cudnn).
+	sepPkg := "audio-separator"
+	if hasNVIDIAGPU() {
+		sepPkg = "audio-separator[gpu]"
+	}
 	installArgs := []string{
 		"install", "--upgrade", "--upgrade-strategy", "eager", "--prefer-binary",
-		"torch", "torchaudio", "qwen-tts", "audio-separator",
+		"torch", "torchaudio", "qwen-tts", sepPkg,
+		"audioread", "librosa", "einops", "rotary-embedding-torch", "beartype",
+		"ml-collections", "pydub", "resampy", "pyyaml", "scipy",
 	}
 	if hasNVIDIAGPU() {
 		installArgs = append(installArgs, "nvidia-nccl-cu12")
@@ -403,8 +409,8 @@ func (m *Manager) InstallCinemaPro(ctx context.Context, onProgress func(pct floa
 		return fmt.Errorf("install Pro Cinema Python stack: %w (%s)", err, tailLines(string(out), 8))
 	}
 
-	report(60, "Verifying CUDA PyTorch & Qwen3-TTS imports…")
-	verifyCmd := exec.CommandContext(ctx, m.venvPython(), "-c", "import torch, torchaudio, qwen_tts, audio_separator; print('PRO_IMPORTS_OK', torch.__version__, 'cuda=', torch.cuda.is_available())")
+	report(60, "Verifying CUDA PyTorch, BS-RoFormer & Qwen3-TTS imports…")
+	verifyCmd := exec.CommandContext(ctx, m.venvPython(), "-c", "import torch, torchaudio, qwen_tts, audioread, einops; from audio_separator.separator import Separator; print('PRO_IMPORTS_OK', torch.__version__, 'cuda=', torch.cuda.is_available())")
 	if ldPath := m.buildCUDALibraryPath(); ldPath != "" {
 		verifyCmd.Env = setEnvVar(append([]string(nil), os.Environ()...), "LD_LIBRARY_PATH", ldPath)
 	}
