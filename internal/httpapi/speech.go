@@ -79,6 +79,9 @@ func (s *Server) dubSpeechAudio(w http.ResponseWriter, r *http.Request) {
 		if strings.EqualFold(strings.TrimSpace(r.FormValue("synthesize")), "false") {
 			req.Synthesize = false
 		}
+		if strings.EqualFold(strings.TrimSpace(r.FormValue("scrub_vocals")), "true") || strings.TrimSpace(r.FormValue("scrub_vocals")) == "1" {
+			req.ScrubVocals = true
+		}
 	} else {
 		var body struct {
 			AudioBase64    string  `json:"audio_base64"`
@@ -89,6 +92,7 @@ func (s *Server) dubSpeechAudio(w http.ResponseWriter, r *http.Request) {
 			Voice          string  `json:"voice"`
 			Speed          float64 `json:"speed"`
 			Synthesize     *bool   `json:"synthesize"`
+			ScrubVocals    bool    `json:"scrub_vocals"`
 		}
 		if err := decodeBody(w, r, &body); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -106,6 +110,7 @@ func (s *Server) dubSpeechAudio(w http.ResponseWriter, r *http.Request) {
 		req.SourceLanguage = body.SourceLanguage
 		req.Voice = body.Voice
 		req.Speed = body.Speed
+		req.ScrubVocals = body.ScrubVocals
 		if body.Synthesize != nil {
 			req.Synthesize = *body.Synthesize
 		}

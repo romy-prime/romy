@@ -246,6 +246,115 @@ def decode_audio_to_16k_mono(raw_bytes: bytes, ext_hint: str = ".wav") -> np.nda
             pass
 
 
+def decode_audio_to_stereo_48k(raw_bytes: bytes, ext_hint: str = ".wav") -> np.ndarray:
+    """Decode any audio/video bytes to float32 stereo (N, 2) 48 kHz numpy array."""
+    try:
+        data, sr = sf.read(io.BytesIO(raw_bytes), dtype="float32", always_2d=True)
+        if sr == 48000:
+            if data.shape[1] == 1:
+                data = np.repeat(data, 2, axis=1)
+            return data[:, :2].astype(np.float32)
+    except Exception:
+        pass
+
+    suffix = ext_hint if ext_hint.startswith(".") else ".bin"
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tf:
+        tf.write(raw_bytes)
+        in_path = tf.name
+    try:
+        proc = subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                "-i", in_path,
+                "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=90,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            raise RuntimeError(f"ffmpeg stereo decode failed: {proc.stderr.decode(errors='ignore').strip()}")
+        arr = np.frombuffer(proc.stdout, dtype=np.float32).copy()
+        n = (len(arr) // 2) * 2
+        return arr[:n].reshape(-1, 2)
+    finally:
+        try:
+            os.unlink(in_path)
+        except OSError:
+            pass
+
+
+def resample_mono(samples: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
+    if src_sr == dst_sr or samples.size == 0:
+        return samples.astype(np.float32)
+    dst_len = max(1, int(round(samples.size * float(dst_sr) / float(src_sr))))
+    x_old = np.linspace(0.0, 1.0, num=samples.size, endpoint=False)
+    x_new = np.linspace(0.0, 1.0, num=dst_len, endpoint=False)
+    return np.interp(x_new, x_old, samples).astype(np.float32)
+
+
+def format_srt_timestamp(sec: float) -> str:
+    sec = max(0.0, float(sec))
+    ms = int(round((sec - int(sec)) * 1000))
+    total = int(sec)
+    h = total // 3600
+    m = (total % 3600) // 60
+    s = total % 60
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def overlay_voice_onto_instrumental(
+    instrumental_48k: np.ndarray,
+    voice_segments: list,
+    duck_gain: float = 0.72,
+) -> np.ndarray:
+    """
+    Mixes synthesized English actor voices seamlessly on top of the vocal-scrubbed
+    48 kHz stereo instrumental/SFX bed with gentle 40ms fade ducking during speech.
+    voice_segments: list of (start_sec, mono_samples_at_sr, sr)
+    """
+    out = instrumental_48k.astype(np.float32).copy()
+    sr_out = 48000
+    total_frames = out.shape[0]
+    if total_frames == 0 or not voice_segments:
+        return out
+
+    # Track next available sample index so consecutive dubbed lines never collide.
+    cursor = 0
+    ramp = int(sr_out * 0.04)  # 40ms smooth ducking fade
+
+    for start_sec, mono_wav, wav_sr in voice_segments:
+        if mono_wav is None or mono_wav.size == 0:
+            continue
+        v48 = resample_mono(mono_wav, wav_sr, sr_out)
+        # Normalize dubbed voice cleanly to broadcast dialogue loudness.
+        peak = float(np.max(np.abs(v48)) + 1e-8)
+        v48 = v48 * (0.82 / peak)
+
+        pos = max(cursor, int(round(max(0.0, start_sec) * sr_out)))
+        end = pos + v48.size
+        # Extend bed slightly with silence only if final utterance runs past clip tail.
+        if end > out.shape[0]:
+            pad = np.zeros((end - out.shape[0], 2), dtype=np.float32)
+            out = np.vstack([out, pad])
+
+        # Apply smooth ducking envelope to background music/SFX under English dialogue.
+        env = np.full(v48.size, duck_gain, dtype=np.float32)
+        r = min(ramp, v48.size // 2)
+        if r > 1:
+            env[:r] = np.linspace(1.0, duck_gain, r, dtype=np.float32)
+            env[-r:] = np.linspace(duck_gain, 1.0, r, dtype=np.float32)
+        out[pos:end, 0] = out[pos:end, 0] * env + v48
+        out[pos:end, 1] = out[pos:end, 1] * env + v48
+        cursor = end + int(sr_out * 0.06)
+
+    # Soft limiter so combined music + voice never clips.
+    max_amp = float(np.max(np.abs(out)) + 1e-8)
+    if max_amp > 0.98:
+        out = out * (0.98 / max_amp)
+    return out
+
+
 class SpeechWorker:
     def __init__(self, models_dir: str):
         self.models_dir = Path(models_dir)
@@ -253,7 +362,88 @@ class SpeechWorker:
         self.whisper_name = ""
         self.whisper_device = "cpu"
         self.kokoro = None
+        self.separator = None
+        self.separator_model_name = "UVR-MDX-NET-Inst_HQ_3.onnx"
         self.tracker = SpeakerTracker()
+
+    def ensure_scrubber(self):
+        if self.separator is not None:
+            return
+        from audio_separator.separator import Separator
+
+        uvr_dir = self.models_dir / "uvr"
+        out_dir = self.models_dir / "uvr-tmp"
+        uvr_dir.mkdir(parents=True, exist_ok=True)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        sep = Separator(
+            log_level=40,  # ERROR only (keep stdout 100% pure JSON!)
+            model_file_dir=str(uvr_dir),
+            output_dir=str(out_dir),
+            output_format="WAV",
+            normalization_threshold=0.95,
+            mdx_params={"hop_length": 1024, "segment_size": 256, "overlap": 0.25, "batch_size": 1, "enable_denoise": False},
+        )
+        sep.load_model(model_filename=self.separator_model_name)
+        self.separator = sep
+
+    def scrub_vocals(self, stereo_48k: np.ndarray):
+        """
+        Separates stereo 48 kHz audio into (instrumental_48k, vocals_16k_mono).
+        Music, SFX, and ambience remain in instrumental_48k; foreign actors'
+        dialogue is cleanly isolated in vocals_16k_mono for Whisper.
+        """
+        self.ensure_scrubber()
+        out_dir = self.models_dir / "uvr-tmp"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(suffix=".wav", dir=str(out_dir), delete=False) as tf:
+            in_path = tf.name
+        sf.write(in_path, stereo_48k, 48000, format="WAV", subtype="PCM_16")
+        produced = []
+        try:
+            produced = self.separator.separate(in_path)
+            inst_path = None
+            vox_path = None
+            for p in produced:
+                full = p if os.path.isabs(p) else str(out_dir / p)
+                low = os.path.basename(full).lower()
+                if "instrumental" in low or "no_vocals" in low:
+                    inst_path = full
+                elif "vocals" in low:
+                    vox_path = full
+            if not inst_path or not os.path.exists(inst_path):
+                raise RuntimeError("vocal scrubber did not produce instrumental stem")
+            inst, inst_sr = sf.read(inst_path, dtype="float32", always_2d=True)
+            if inst.shape[1] == 1:
+                inst = np.repeat(inst, 2, axis=1)
+            if inst_sr != 48000:
+                l = resample_mono(inst[:, 0], inst_sr, 48000)
+                r = resample_mono(inst[:, 1], inst_sr, 48000)
+                inst = np.stack([l, r], axis=1)
+            else:
+                inst = inst[:, :2]
+
+            if vox_path and os.path.exists(vox_path):
+                vox, vox_sr = sf.read(vox_path, dtype="float32", always_2d=False)
+                if vox.ndim == 2:
+                    vox = np.mean(vox, axis=1)
+                vox16 = resample_mono(vox, vox_sr, 16000)
+            else:
+                # Derive vocals by subtracting instrumental from original mix.
+                n = min(stereo_48k.shape[0], inst.shape[0])
+                diff = np.mean(stereo_48k[:n] - inst[:n], axis=1)
+                vox16 = resample_mono(diff, 48000, 16000)
+            return inst.astype(np.float32), vox16.astype(np.float32)
+        finally:
+            try:
+                os.unlink(in_path)
+            except OSError:
+                pass
+            for p in produced:
+                full = p if os.path.isabs(p) else str(out_dir / p)
+                try:
+                    os.unlink(full)
+                except OSError:
+                    pass
 
     def ensure_whisper(self, model_name: str = "small", force_cpu: bool = False):
         model_name = (model_name or "small").strip()
@@ -328,17 +518,48 @@ class SpeechWorker:
         voice_mode = (req.get("voice", "auto") or "auto").strip()
         speed = float(req.get("speed", 1.08) or 1.08)
         do_tts = bool(req.get("synthesize", True))
+        do_scrub = bool(req.get("scrub_vocals", False))
 
-        samples = decode_audio_to_16k_mono(raw, ext)
-        audio_sec = float(len(samples)) / 16000.0
-        if audio_sec < 0.25 or float(np.sqrt(np.mean(samples * samples)) + 1e-8) < 0.003:
-            return {
-                "ok": True,
-                "silent": True,
-                "audio_seconds": round(audio_sec, 2),
-                "duration_ms": int((time.perf_counter() - t0) * 1000),
-                "segments": [],
-            }
+        stereo_48k = None
+        instrumental_48k = None
+        scrubbed_applied = False
+        scrub_warning = ""
+
+        if do_scrub:
+            stereo_48k = decode_audio_to_stereo_48k(raw, ext)
+            audio_sec = float(stereo_48k.shape[0]) / 48000.0
+            mono_check = np.mean(stereo_48k, axis=1)
+            if audio_sec < 0.25 or float(np.sqrt(np.mean(mono_check * mono_check)) + 1e-8) < 0.002:
+                # Pass silent bed straight through when live-streaming so output stays gapless.
+                buf = io.BytesIO()
+                sf.write(buf, stereo_48k, 48000, format="WAV", subtype="PCM_16")
+                return {
+                    "ok": True,
+                    "silent": True,
+                    "scrubbed": False,
+                    "audio_seconds": round(audio_sec, 2),
+                    "duration_ms": int((time.perf_counter() - t0) * 1000),
+                    "audio_wav_base64": base64.b64encode(buf.getvalue()).decode("ascii"),
+                    "segments": [],
+                }
+            try:
+                instrumental_48k, samples = self.scrub_vocals(stereo_48k)
+                scrubbed_applied = True
+            except Exception as sc_err:
+                scrub_warning = f"vocal scrubber fallback ({sc_err})"
+                instrumental_48k = stereo_48k * 0.28
+                samples = resample_mono(mono_check, 48000, 16000)
+        else:
+            samples = decode_audio_to_16k_mono(raw, ext)
+            audio_sec = float(len(samples)) / 16000.0
+            if audio_sec < 0.25 or float(np.sqrt(np.mean(samples * samples)) + 1e-8) < 0.003:
+                return {
+                    "ok": True,
+                    "silent": True,
+                    "audio_seconds": round(audio_sec, 2),
+                    "duration_ms": int((time.perf_counter() - t0) * 1000),
+                    "segments": [],
+                }
 
         self.ensure_whisper(model_name)
         try:
@@ -373,6 +594,8 @@ class SpeechWorker:
         out_segments = []
         combined_texts = []
         combined_audio = []
+        overlay_segments = []
+        srt_lines = []
         tts_sr = 24000
         last_sp = ""
         last_voice = ""
@@ -400,19 +623,42 @@ class SpeechWorker:
                 "speaker_changed": changed,
                 "pitch_hz": f0,
             }
+            srt_idx = len(out_segments) + 1
+            srt_lines.append(
+                f"{srt_idx}\n{format_srt_timestamp(seg.start)} --> {format_srt_timestamp(seg.end)}\n[{sp_id}] {txt}\n"
+            )
             if do_tts:
                 try:
                     self.ensure_kokoro()
+                    seg_dur = max(0.6, float(seg.end) - float(seg.start))
                     tts_samples, tts_sr = self.kokoro.create(txt, voice=sp_voice, speed=speed, lang="en-us")
-                    if len(combined_audio) > 0:
-                        combined_audio.append(np.zeros(int(tts_sr * 0.14), dtype=np.float32))
-                    combined_audio.append(tts_samples.astype(np.float32))
+                    # If English synthesis runs longer than the original foreign line,
+                    # re-render slightly brisker (up to 1.38x) to fit the dialogue slot cleanly.
+                    if do_scrub and tts_samples.size / float(tts_sr) > seg_dur * 1.18 and speed < 1.35:
+                        fit_speed = min(1.38, speed * ((tts_samples.size / float(tts_sr)) / seg_dur))
+                        tts_samples, tts_sr = self.kokoro.create(txt, voice=sp_voice, speed=fit_speed, lang="en-us")
+                    if do_scrub:
+                        overlay_segments.append((float(seg.start), tts_samples.astype(np.float32), tts_sr))
+                    else:
+                        if len(combined_audio) > 0:
+                            combined_audio.append(np.zeros(int(tts_sr * 0.14), dtype=np.float32))
+                        combined_audio.append(tts_samples.astype(np.float32))
                 except Exception as tts_err:
                     seg_entry["tts_error"] = str(tts_err)
             out_segments.append(seg_entry)
 
         wav_b64 = ""
-        if do_tts and combined_audio:
+        if do_scrub and instrumental_48k is not None:
+            # Always return the seamless 48 kHz stereo mix (music/SFX bed + overlaid English voices)
+            # so live PipeWire playback stays continuous even during non-dialogue scenes!
+            if do_tts and overlay_segments:
+                mixed = overlay_voice_onto_instrumental(instrumental_48k, overlay_segments)
+            else:
+                mixed = instrumental_48k
+            buf = io.BytesIO()
+            sf.write(buf, mixed, 48000, format="WAV", subtype="PCM_16")
+            wav_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        elif do_tts and combined_audio:
             merged = np.concatenate(combined_audio)
             buf = io.BytesIO()
             sf.write(buf, merged, tts_sr, format="WAV", subtype="PCM_16")
@@ -421,9 +667,12 @@ class SpeechWorker:
         return {
             "ok": True,
             "silent": len(out_segments) == 0,
+            "scrubbed": scrubbed_applied,
+            "scrub_warning": scrub_warning,
             "detected_language": detected_lang,
             "language_probability": lang_prob,
             "english_text": " ".join(combined_texts).strip(),
+            "srt": "\n".join(srt_lines).strip(),
             "speaker_id": last_sp,
             "speaker_voice": last_voice,
             "speaker_changed": any_changed,

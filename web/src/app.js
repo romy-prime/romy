@@ -3947,10 +3947,23 @@ function appendDubTranscriptEntry(resp) {
       "div",
       { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px;" },
       pill((resp.detected_language || "auto").toUpperCase(), "info"),
+      resp.scrubbed ? pill("voices scrubbed · music kept", "ok") : null,
       ...segs.slice(0, 3).map((sg) =>
         pill(`${sg.speaker_id || "Speaker"} · ${sg.voice || "voice"}${sg.speaker_changed ? " ⇄ shifted" : ""}`, sg.speaker_changed ? "ok" : "muted")
       ),
-      el("span", { className: "muted small" }, `${resp.duration_ms || 0}ms · ${resp.whisper_model || "whisper"} (${resp.whisper_device || "cuda"})`)
+      el("span", { className: "muted small" }, `${resp.duration_ms || 0}ms · ${resp.whisper_model || "whisper"} (${resp.whisper_device || "cuda"})`),
+      resp.srt
+        ? el(
+            "a",
+            {
+              href: "data:text/plain;charset=utf-8," + encodeURIComponent(resp.srt),
+              download: "romy-dub-subtitles.srt",
+              className: "btn btn-sm",
+              style: "margin-left:auto;",
+            },
+            "⬇ .SRT"
+          )
+        : null
     ),
     ...segs.map((sg) =>
       el(
@@ -3978,6 +3991,7 @@ async function submitDubBlob(blob, filename) {
   const voiceEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-voice"));
   const speedEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-speed"));
   const playEl = /** @type {HTMLInputElement | null} */ (document.getElementById("dub-play-audio"));
+  const scrubEl = /** @type {HTMLInputElement | null} */ (document.getElementById("dub-scrub-vocals"));
 
   const fd = new FormData();
   fd.append("audio", blob, filename);
@@ -3986,6 +4000,7 @@ async function submitDubBlob(blob, filename) {
   fd.append("voice", voiceEl?.value || "auto");
   fd.append("speed", speedEl?.value || "1.12");
   fd.append("synthesize", playEl && !playEl.checked ? "false" : "true");
+  fd.append("scrub_vocals", scrubEl && scrubEl.checked ? "true" : "false");
 
   const resp = await api.dubSpeechAudio(fd);
   if (!resp.silent && resp.english_text) {

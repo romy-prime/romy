@@ -784,6 +784,10 @@
               <input type="checkbox" id="dub-play-audio" checked />
               Speak English Dub Live
             </label>
+            <label class="muted small" style="display:flex;align-items:center;gap:6px;padding-bottom:8px;" title="Uses UVR-MDX-NET ONNX to scrub original foreign dialogue while preserving background music & sound effects, then overlays English voices cleanly">
+              <input type="checkbox" id="dub-scrub-vocals" checked />
+              Scrub Old Voices (Keep Music &amp; SFX)
+            </label>
           </div>
 
           <div class="form-actions" style="justify-content: flex-start; gap: 10px; flex-wrap: wrap;">
@@ -798,7 +802,7 @@
             <span class="pill pill-info hidden" id="dub-live-pill">Listening…</span>
           </div>
           <p class="muted small" style="margin-top: 8px;" id="dub-hint">
-            <strong>Linux / Firefox tip:</strong> Firefox on Linux doesn't show a "Share tab audio" checkbox in screen-share. Instead, click <strong>🎙 Start Listening</strong> and pick your <strong>Monitor of …</strong> (desktop/film loopback) in the input selector — or open <code>pavucontrol</code> → <em>Recording</em> while listening and switch Firefox's capture stream to <em>Monitor of your speakers/headphones</em>! (Chromium/Chrome users can also use <em>Capture Chrome Tab Audio</em>.)
+            <strong>PipeWire Live Voice-Scrub &amp; Replace (zero original voice bleed):</strong> Run <code>romy-live-dub</code> (or <code>romy-live-dub --app firefox</code>) in your desktop terminal! It creates a virtual <em>Romy-Live-Dub</em> PipeWire sink, intercepts your selected output silently, scrubs old foreign voices while keeping music &amp; SFX, translates to English, shifts Kokoro voices per speaker, and streams the finished mix straight to your real speakers (restoring PipeWire cleanly on Ctrl+C).
           </p>
         </div>
 

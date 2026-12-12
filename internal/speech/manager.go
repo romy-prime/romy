@@ -37,10 +37,11 @@ var DefaultVoices = []string{
 type Status struct {
 	Installed      bool     `json:"installed"`
 	WorkerRunning  bool     `json:"worker_running"`
-	HasFFmpeg      bool     `json:"has_ffmpeg"`
-	HasEspeak      bool     `json:"has_espeak"`
-	HasKokoroFiles bool     `json:"has_kokoro_files"`
-	PythonBinary   string   `json:"python_binary,omitempty"`
+	HasFFmpeg        bool     `json:"has_ffmpeg"`
+	HasEspeak        bool     `json:"has_espeak"`
+	HasKokoroFiles   bool     `json:"has_kokoro_files"`
+	HasVocalScrubber bool     `json:"has_vocal_scrubber"`
+	PythonBinary     string   `json:"python_binary,omitempty"`
 	VenvDir        string   `json:"venv_dir,omitempty"`
 	ModelsDir      string   `json:"models_dir,omitempty"`
 	Voices         []string `json:"voices"`
@@ -58,6 +59,7 @@ type DubRequest struct {
 	Voice          string  `json:"voice,omitempty"`           // "auto" (shift by speaker) or explicit Kokoro voice
 	Speed          float64 `json:"speed,omitempty"`           // default 1.08
 	Synthesize     bool    `json:"synthesize"`
+	ScrubVocals    bool    `json:"scrub_vocals,omitempty"`    // strip original voices (keep music/SFX) & overlay English voices
 }
 
 // DubSegment describes one speaker-tagged translated utterance inside a chunk/file.
@@ -76,9 +78,12 @@ type DubSegment struct {
 type DubResponse struct {
 	OK                  bool         `json:"ok"`
 	Silent              bool         `json:"silent,omitempty"`
+	Scrubbed            bool         `json:"scrubbed,omitempty"`
+	ScrubWarning        string       `json:"scrub_warning,omitempty"`
 	DetectedLanguage    string       `json:"detected_language,omitempty"`
 	LanguageProbability float64      `json:"language_probability,omitempty"`
 	EnglishText         string       `json:"english_text,omitempty"`
+	SRT                 string       `json:"srt,omitempty"`
 	SpeakerID           string       `json:"speaker_id,omitempty"`
 	SpeakerVoice        string       `json:"speaker_voice,omitempty"`
 	SpeakerChanged      bool         `json:"speaker_changed,omitempty"`
@@ -166,6 +171,12 @@ func (m *Manager) Status() Status {
 	_, venvPyErr := os.Stat(m.venvPython())
 	hasKokoro := m.hasKokoroModelFiles()
 	installed := markerErr == nil && venvPyErr == nil && hasKokoro
+	hasScrubber := false
+	if installed {
+		if matches, _ := filepath.Glob(filepath.Join(m.venvDir(), "lib", "python*", "site-packages", "audio_separator")); len(matches) > 0 {
+			hasScrubber = true
+		}
+	}
 
 	note := "Ready for real-time foreign-language audio translation with automatic speaker-change voice shifting (faster-whisper + Kokoro-82M)."
 	if !installed {
@@ -177,10 +188,11 @@ func (m *Manager) Status() Status {
 	return Status{
 		Installed:      installed,
 		WorkerRunning:  running,
-		HasFFmpeg:      ffmpegErr == nil,
-		HasEspeak:      espeakErr == nil,
-		HasKokoroFiles: hasKokoro,
-		PythonBinary:   pyHost,
+		HasFFmpeg:        ffmpegErr == nil,
+		HasEspeak:        espeakErr == nil,
+		HasKokoroFiles:   hasKokoro,
+		HasVocalScrubber: hasScrubber,
+		PythonBinary:     pyHost,
 		VenvDir:        m.venvDir(),
 		ModelsDir:      m.modelsDir,
 		Voices:         append([]string(nil), DefaultVoices...),
@@ -238,7 +250,7 @@ func (m *Manager) Install(ctx context.Context, onProgress func(pct float64, msg 
 	pipBin := filepath.Join(m.venvDir(), "bin", "pip")
 	pkgs := []string{"faster-whisper", "kokoro-onnx", "soundfile", "numpy"}
 	if hasNVIDIAGPU() {
-		pkgs = append(pkgs, "nvidia-cublas-cu12", "nvidia-cudnn-cu12")
+		pkgs = append(pkgs, "nvidia-cublas-cu12", "nvidia-cudnn-cu12", "onnxruntime-gpu")
 	}
 	report(22, "Installing faster-whisper, kokoro-onnx, soundfile, numpy"+func() string {
 		if hasNVIDIAGPU() {
@@ -251,6 +263,12 @@ func (m *Manager) Install(ctx context.Context, onProgress func(pct float64, msg 
 	if out, err := pipCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("pip install speech packages: %w (%s)", err, tailLines(string(out), 8))
 	}
+
+	// Best-effort install of ONNX vocal scrubber (audio-separator) for scrubbing
+	// original foreign dialogue while keeping movie music & SFX intact.
+	report(48, "Installing ONNX vocal scrubber (audio-separator for music/SFX preservation)…")
+	scrubCmd := exec.CommandContext(ctx, pipBin, "install", "--upgrade", "--prefer-binary", "audio-separator")
+	_, _ = scrubCmd.CombinedOutput()
 
 	// Download Kokoro-82M INT8 ONNX (~92 MB) + voices pack (~28 MB).
 	modelDest := filepath.Join(m.modelsDir, "kokoro-v1.0.int8.onnx")
@@ -301,6 +319,7 @@ func (m *Manager) Dub(ctx context.Context, req DubRequest) (DubResponse, error) 
 		"voice":           nonEmptyStr(req.Voice, "auto"),
 		"speed":           req.Speed,
 		"synthesize":      req.Synthesize,
+		"scrub_vocals":    req.ScrubVocals,
 	}
 	raw, err := m.callWorker(ctx, payload)
 	if err != nil {
