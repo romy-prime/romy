@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -382,6 +383,10 @@ func (a *LocalKnowledgeAdapter) Close() error {
 
 func (a *LocalKnowledgeAdapter) migrate() error {
 	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS kb_meta (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS kb_collections (
 			name TEXT PRIMARY KEY,
 			display_name TEXT NOT NULL,
@@ -438,6 +443,57 @@ func (a *LocalKnowledgeAdapter) migrate() error {
 			return fmt.Errorf("migrate knowledge schema: %w", err)
 		}
 	}
+	return a.ensureChunkerVersionLocked()
+}
+
+const currentChunkerVersion = "2"
+
+// ensureChunkerVersionLocked automatically re-chunks existing documents once
+// when upgrading from older mid-line chunking to line- and heading-aware chunking.
+func (a *LocalKnowledgeAdapter) ensureChunkerVersionLocked() error {
+	rows, err := a.db.Query(`SELECT value FROM kb_meta WHERE key = 'chunker_version' LIMIT 1`)
+	if err == nil && len(rows) > 0 && asStr(rows[0][0]) == currentChunkerVersion {
+		return nil
+	}
+	docRows, err := a.db.Query(
+		`SELECT d.id, d.collection, d.title, d.tags_json, d.current_version,
+		        COALESCE((SELECT content FROM kb_versions WHERE document_id = d.id AND version = d.current_version LIMIT 1), '')
+		 FROM kb_documents d`,
+	)
+	if err == nil {
+		for _, r := range docRows {
+			docID := asStr(r[0])
+			col := asStr(r[1])
+			title := asStr(r[2])
+			var tags []string
+			_ = json.Unmarshal([]byte(asStr(r[3])), &tags)
+			ver := int(asInt(r[4]))
+			content := asStr(r[5])
+			if docID == "" || strings.TrimSpace(content) == "" {
+				continue
+			}
+			_ = a.db.Exec(`DELETE FROM kb_chunks WHERE document_id = ?`, docID)
+			_ = a.db.Exec(`DELETE FROM kb_chunks_fts WHERE document_id = ?`, docID)
+			chunks := chunkDocument(content, 750)
+			tagsStr := strings.Join(tags, " ")
+			for idx, ch := range chunks {
+				chunkID, cErr := newID("kchk")
+				if cErr != nil {
+					continue
+				}
+				label := fmt.Sprintf("section %d", idx+1)
+				_ = a.db.Exec(
+					`INSERT INTO kb_chunks (id, document_id, version, chunk_index, section_label, content) VALUES (?, ?, ?, ?, ?, ?)`,
+					chunkID, docID, ver, idx+1, label, ch,
+				)
+				_ = a.db.Exec(
+					`INSERT INTO kb_chunks_fts (chunk_id, document_id, collection, title, content, tags) VALUES (?, ?, ?, ?, ?, ?)`,
+					chunkID, docID, col, title, ch, tagsStr,
+				)
+			}
+		}
+	}
+	_ = a.db.Exec(`INSERT OR REPLACE INTO kb_meta (key, value) VALUES ('chunker_version', ?)`, currentChunkerVersion)
 	return nil
 }
 
@@ -1127,11 +1183,16 @@ func (a *LocalKnowledgeAdapter) Search(_ context.Context, query, collection stri
 	if limit <= 0 {
 		limit = 8
 	}
-	ftsExpr := buildFTSQuery(query)
+	concepts := expandQueryConcepts(query)
+	ftsExpr := buildConceptFTSQuery(concepts)
 	if ftsExpr == "" {
 		return []KnowledgeSearchHit{}, nil
 	}
 
+	candLimit := limit * 6
+	if candLimit < 24 {
+		candLimit = 24
+	}
 	var args []any
 	sqlStr := `SELECT c.document_id, d.collection, d.title, c.version, c.chunk_index, c.section_label, c.content, d.source_ref, bm25(kb_chunks_fts)
 	           FROM kb_chunks_fts f
@@ -1148,33 +1209,62 @@ func (a *LocalKnowledgeAdapter) Search(_ context.Context, query, collection stri
 		sqlStr += ` AND COALESCE(col.enabled, 1) = 1`
 	}
 	sqlStr += ` ORDER BY bm25(kb_chunks_fts) ASC LIMIT ?`
-	args = append(args, limit)
+	args = append(args, candLimit)
 
 	rows, err := a.db.Query(sqlStr, args...)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]KnowledgeSearchHit, 0, len(rows))
+
+	type scoredHit struct {
+		hit      KnowledgeSearchHit
+		coverage float64
+		bm25Rank int
+	}
+	scored := make([]scoredHit, 0, len(rows))
 	for i, r := range rows {
 		col := asStr(r[1])
 		title := asStr(r[2])
 		ver := int(asInt(r[3]))
 		cIdx := int(asInt(r[4]))
 		secLabel := asStr(r[5])
+		chunkText := asStr(r[6])
 		citation := fmt.Sprintf("kb:%s/%s (v%d, %s)", col, title, ver, secLabel)
-		score := 1.0 / (1.0 + float64(i)*0.25)
-		out = append(out, KnowledgeSearchHit{
-			AdapterID:  a.ID(),
-			DocumentID: asStr(r[0]),
-			Collection: col,
-			Title:      title,
-			Version:    ver,
-			ChunkIndex: cIdx,
-			Excerpt:    truncateRunes(asStr(r[6]), 380),
-			Citation:   citation,
-			SourceRef:  asStr(r[7]),
-			Score:      score,
+
+		covScore, matchedConcepts := scoreChunkConcepts(title+"\n"+chunkText, concepts)
+		// Combine distinct concept coverage (primary) with FTS5 BM25 ordering (tiebreaker).
+		finalScore := covScore + (0.25 / (1.0 + float64(i)*0.2))
+		scored = append(scored, scoredHit{
+			hit: KnowledgeSearchHit{
+				AdapterID:  a.ID(),
+				DocumentID: asStr(r[0]),
+				Collection: col,
+				Title:      title,
+				Version:    ver,
+				ChunkIndex: cIdx,
+				Excerpt:    extractBestExcerpt(chunkText, concepts, 620),
+				Citation:   citation,
+				SourceRef:  asStr(r[7]),
+				Score:      finalScore,
+			},
+			coverage: float64(matchedConcepts),
+			bm25Rank: i,
 		})
+	}
+
+	sort.SliceStable(scored, func(i, j int) bool {
+		if scored[i].hit.Score != scored[j].hit.Score {
+			return scored[i].hit.Score > scored[j].hit.Score
+		}
+		return scored[i].bm25Rank < scored[j].bm25Rank
+	})
+
+	if len(scored) > limit {
+		scored = scored[:limit]
+	}
+	out := make([]KnowledgeSearchHit, 0, len(scored))
+	for _, s := range scored {
+		out = append(out, s.hit)
 	}
 	return out, nil
 }
@@ -1260,48 +1350,279 @@ func (e *ExternalKnowledgeAdapter) Search(ctx context.Context, query, collection
 	return payload.Hits, nil
 }
 
+// chunkDocument splits text on paragraph and line boundaries (never slicing a
+// line mid-word/mid-address) and carries short section headings (e.g. "PCIE",
+// "USB", "# Network") onto continuation chunks so retrieval always knows which
+// section a chunk belongs to.
 func chunkDocument(content string, maxChars int) []string {
 	if maxChars <= 100 {
-		maxChars = 700
+		maxChars = 750
 	}
-	paragraphs := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n\n")
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	var chunks []string
 	var cur strings.Builder
-	for _, rawP := range paragraphs {
-		p := strings.TrimSpace(rawP)
-		if p == "" {
+	activeHeading := ""
+
+	flush := func() {
+		txt := strings.TrimSpace(cur.String())
+		if txt != "" {
+			chunks = append(chunks, txt)
+		}
+		cur.Reset()
+	}
+
+	startWithHeading := func() {
+		if activeHeading != "" {
+			cur.WriteString("[Section: ")
+			cur.WriteString(activeHeading)
+			cur.WriteByte(']')
+		}
+	}
+
+	for _, rawLine := range lines {
+		line := strings.TrimRight(rawLine, " \t")
+		trimmed := strings.TrimSpace(line)
+
+		if trimmed == "" {
+			if cur.Len() > maxChars/2 {
+				flush()
+			} else if cur.Len() > 0 {
+				cur.WriteString("\n")
+			}
 			continue
 		}
-		if cur.Len() > 0 && cur.Len()+len(p)+2 > maxChars {
-			chunks = append(chunks, cur.String())
-			cur.Reset()
-		}
-		if len(p) > maxChars {
+
+		// Detect short standalone headings (e.g. "PCIE", "USB", "# Section", "## Hardware").
+		if looksLikeSectionHeading(trimmed) {
 			if cur.Len() > 0 {
-				chunks = append(chunks, cur.String())
-				cur.Reset()
+				flush()
 			}
-			for len(p) > maxChars {
-				chunks = append(chunks, strings.TrimSpace(p[:maxChars]))
-				p = strings.TrimSpace(p[maxChars:])
-			}
-			if p != "" {
-				cur.WriteString(p)
-			}
+			activeHeading = strings.TrimSpace(strings.TrimLeft(trimmed, "#"))
+			cur.WriteString(trimmed)
 			continue
 		}
-		if cur.Len() > 0 {
-			cur.WriteString("\n\n")
+
+		// If adding this line would overflow maxChars, flush cleanly on the line boundary.
+		if cur.Len() > 0 && cur.Len()+len(line)+1 > maxChars {
+			flush()
+			startWithHeading()
 		}
-		cur.WriteString(p)
+
+		if cur.Len() > 0 {
+			cur.WriteByte('\n')
+		}
+		cur.WriteString(line)
 	}
-	if cur.Len() > 0 {
-		chunks = append(chunks, cur.String())
-	}
+	flush()
 	if len(chunks) == 0 {
-		chunks = append(chunks, content)
+		chunks = append(chunks, strings.TrimSpace(content))
 	}
 	return chunks
+}
+
+func looksLikeSectionHeading(line string) bool {
+	if line == "" || len(line) > 48 {
+		return false
+	}
+	if strings.HasPrefix(line, "#") {
+		return true
+	}
+	// Short standalone heading without PCI addresses or colons (e.g. "PCIE", "USB", "Storage", "GPU").
+	if strings.ContainsAny(line, ":;,.()[]{}/\\=") {
+		return false
+	}
+	words := strings.Fields(line)
+	return len(words) >= 1 && len(words) <= 4
+}
+
+type queryConcept struct {
+	Primary string
+	Terms   []string
+	Weight  float64
+}
+
+var domainSynonyms = map[string][]string{
+	"wireless":  {"wireless", "wi-fi", "wifi", "wlan", "802.11", "network"},
+	"wifi":      {"wi-fi", "wifi", "wireless", "wlan", "802.11", "network"},
+	"wi-fi":     {"wi-fi", "wifi", "wireless", "wlan", "802.11", "network"},
+	"wlan":      {"wlan", "wi-fi", "wifi", "wireless", "network"},
+	"pcie":      {"pcie", "pci"},
+	"pci":       {"pci", "pcie"},
+	"ethernet":  {"ethernet", "gbe", "rtl", "nic", "lan"},
+	"gpu":       {"gpu", "vga", "nvidia", "radeon", "graphics", "geforce"},
+	"graphics":  {"graphics", "vga", "gpu", "nvidia", "radeon"},
+	"ssd":       {"ssd", "nvme", "non-volatile", "micron", "crucial"},
+	"nvme":      {"nvme", "ssd", "non-volatile"},
+	"storage":   {"storage", "nvme", "sata", "ssd", "hdd"},
+	"disk":      {"disk", "nvme", "sata", "ssd", "hdd"},
+	"audio":     {"audio", "sound", "hda"},
+	"sound":     {"sound", "audio", "hda"},
+	"bluetooth": {"bluetooth", "bt", "ax210"},
+	"adapter":   {"adapter", "controller", "card", "receiver", "device"},
+	"card":      {"card", "controller", "adapter", "device"},
+}
+
+var genericQueryTokens = map[string]bool{
+	"tell": true, "device": true, "adapter": true, "card": true, "show": true,
+	"list": true, "find": true, "which": true, "what": true, "machine": true,
+	"system": true, "computer": true, "specs": true, "hardware": true, "teh": true,
+}
+
+func expandQueryConcepts(raw string) []queryConcept {
+	// Lightly repair accidental single-letter splits like "w ireless" -> "wireless".
+	normalized := strings.ReplaceAll(strings.ToLower(raw), "w ireless", "wireless")
+	normalized = strings.ReplaceAll(normalized, "dadapter", "adapter")
+	tokens := extractSearchTokens(normalized)
+	if len(tokens) == 0 {
+		return nil
+	}
+	concepts := make([]queryConcept, 0, len(tokens))
+	for _, tok := range tokens {
+		if tok == "tell" || tok == "teh" {
+			continue
+		}
+		terms := []string{tok}
+		if syns, ok := domainSynonyms[tok]; ok {
+			terms = append([]string(nil), syns...)
+		}
+		weight := 1.0
+		if genericQueryTokens[tok] {
+			weight = 0.25
+		}
+		concepts = append(concepts, queryConcept{Primary: tok, Terms: terms, Weight: weight})
+	}
+	if len(concepts) == 0 {
+		for _, tok := range tokens {
+			concepts = append(concepts, queryConcept{Primary: tok, Terms: []string{tok}, Weight: 1.0})
+		}
+	}
+	return concepts
+}
+
+func buildConceptFTSQuery(concepts []queryConcept) string {
+	seen := map[string]bool{}
+	var parts []string
+	for _, c := range concepts {
+		for _, t := range c.Terms {
+			clean := strings.TrimSpace(t)
+			if clean == "" || seen[clean] {
+				continue
+			}
+			seen[clean] = true
+			parts = append(parts, `"`+strings.ReplaceAll(clean, `"`, "")+`"*`)
+		}
+	}
+	return strings.Join(parts, " OR ")
+}
+
+func scoreChunkConcepts(text string, concepts []queryConcept) (float64, int) {
+	if len(concepts) == 0 {
+		return 0, 0
+	}
+	low := strings.ToLower(text)
+	var score float64
+	var totalWeight float64
+	matched := 0
+	for _, c := range concepts {
+		totalWeight += c.Weight
+		bestTermScore := 0.0
+		for idx, t := range c.Terms {
+			if strings.Contains(low, t) {
+				// Exact primary term gets full weight; close synonym gets 0.9x.
+				mult := 1.0
+				if idx > 0 {
+					mult = 0.9
+				}
+				if mult > bestTermScore {
+					bestTermScore = mult
+				}
+			}
+		}
+		if bestTermScore > 0 {
+			matched++
+			score += c.Weight * bestTermScore
+		}
+	}
+	if totalWeight > 0 {
+		score = score / totalWeight
+	}
+	// Bonus for matching multiple distinct concepts in the same chunk (e.g. BOTH PCIE and Wi-Fi!).
+	if matched >= 2 {
+		score += float64(matched-1) * 0.45
+	}
+	return score, matched
+}
+
+// extractBestExcerpt centers the returned snippet window around the line(s)
+// matching the most specific query concepts (using inverse line frequency so
+// rare answer terms like "wi-fi" beat repeated background terms like "pcie" or
+// "devices" when choosing which lines of a chunk to display).
+func extractBestExcerpt(chunk string, concepts []queryConcept, maxChars int) string {
+	chunk = strings.TrimSpace(chunk)
+	if len([]rune(chunk)) <= maxChars {
+		return chunk
+	}
+	lines := strings.Split(chunk, "\n")
+	if len(lines) <= 2 {
+		return truncateRunes(chunk, maxChars)
+	}
+
+	// Count how many lines in this chunk match each concept (inverse line frequency).
+	lineHits := make([]int, len(concepts))
+	lineMatched := make([][]bool, len(lines))
+	for i, line := range lines {
+		low := strings.ToLower(line)
+		lineMatched[i] = make([]bool, len(concepts))
+		for ci, c := range concepts {
+			for _, t := range c.Terms {
+				if strings.Contains(low, t) {
+					lineMatched[i][ci] = true
+					lineHits[ci]++
+					break
+				}
+			}
+		}
+	}
+
+	bestIdx := 0
+	bestScore := -1.0
+	for i := range lines {
+		s := 0.0
+		for ci, c := range concepts {
+			if !lineMatched[i][ci] || lineHits[ci] == 0 {
+				continue
+			}
+			// Lines matching a concept that occurs on only 1 line in the chunk get full IDF boost!
+			idf := 1.0 / float64(lineHits[ci])
+			s += c.Weight * (0.3 + 2.0*idf)
+		}
+		if s > bestScore {
+			bestScore = s
+			bestIdx = i
+		}
+	}
+
+	// Build a clean window starting 1 line before bestIdx (and preserving [Section: ...] header if present).
+	var out strings.Builder
+	start := bestIdx - 1
+	if start < 0 {
+		start = 0
+	}
+	if start > 0 && strings.HasPrefix(lines[0], "[Section:") {
+		out.WriteString(lines[0])
+		out.WriteByte('\n')
+	}
+	for i := start; i < len(lines); i++ {
+		if out.Len()+len(lines[i])+1 > maxChars && i > bestIdx {
+			out.WriteString("\n…")
+			break
+		}
+		if out.Len() > 0 {
+			out.WriteByte('\n')
+		}
+		out.WriteString(lines[i])
+	}
+	return truncateRunes(out.String(), maxChars)
 }
 
 func truncateRunes(s string, max int) string {

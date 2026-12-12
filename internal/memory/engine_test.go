@@ -393,3 +393,69 @@ func TestTopicKnowledgeBaseBuilderAndFolderImport(t *testing.T) {
 		t.Fatalf("UpdateDocument immutable v2 failed: doc=%+v err=%v", updated, err)
 	}
 }
+
+func TestLspciKnowledgeRetrievalFindsPCIeWirelessAdapterFirst(t *testing.T) {
+	root := t.TempDir()
+	eng, err := OpenEngine(Options{
+		WarmDir:      filepath.Join(root, "warm"),
+		KnowledgeDir: filepath.Join(root, "kb"),
+		Policy:       config.DefaultMemoryTierSettings(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	hardwareNote := `PCIE
+00:00.0 Host bridge: Advanced Micro Devices, Inc. [AMD] Raphael/Granite Ridge Root Complex
+00:00.2 IOMMU: Advanced Micro Devices, Inc. [AMD] Raphael/Granite Ridge IOMMU
+01:00.0 VGA compatible controller: NVIDIA Corporation AD107 [GeForce RTX 4060] (rev a1)
+01:00.1 Audio device: NVIDIA Corporation AD107 High Definition Audio Controller (rev a1)
+02:00.0 Non-Volatile memory controller: Micron/Crucial Technology P5 Plus NVMe PCIe SSD
+04:05.0 PCI bridge: Advanced Micro Devices, Inc. [AMD] 600 Series Chipset PCIe Switch Downstream Port (rev 01)
+04:06.0 PCI bridge: Advanced Micro Devices, Inc. [AMD] 600 Series Chipset PCIe Switch Downstream Port (rev 01)
+04:07.0 PCI bridge: Advanced Micro Devices, Inc. [AMD] 600 Series Chipset PCIe Switch Downstream Port (rev 01)
+04:08.0 PCI bridge: Advanced Micro Devices, Inc. [AMD] 600 Series Chipset PCIe Switch Downstream Port (rev 01)
+05:00.0 Non-Volatile memory controller: Micron/Crucial Technology P310 M.2 2230/2280 NVMe PCIe SSD (DRAM-less) (rev 01)
+06:00.0 Ethernet controller: Realtek Semiconductor Co., Ltd. RTL8125 2.5GbE Controller (rev 05)
+0a:00.0 PCI bridge: Advanced Micro Devices, Inc. [AMD] 600 Series Chipset PCIe Switch Upstream Port (rev 01)
+0b:00.0 PCI bridge: Advanced Micro Devices, Inc. [AMD] 600 Series Chipset PCIe Switch Downstream Port (rev 01)
+0b:07.0 PCI bridge: Advanced Micro Devices, Inc. [AMD] 600 Series Chipset PCIe Switch Downstream Port (rev 01)
+0b:08.0 PCI bridge: Advanced Micro Devices, Inc. [AMD] 600 Series Chipset PCIe Switch Downstream Port (rev 01)
+0b:0c.0 PCI bridge: Advanced Micro Devices, Inc. [AMD] 600 Series Chipset PCIe Switch Downstream Port (rev 01)
+12:00.0 USB controller: Advanced Micro Devices, Inc. [AMD] 600 Series Chipset USB 3.2 Controller
+13:00.0 SATA controller: Advanced Micro Devices, Inc. [AMD] 600 Series Chipset SATA Controller
+16:00.0 Network controller: Intel Corporation Wi-Fi 6E(802.11ax) AX210/AX1675* 2x2 [Typhoon Peak] (rev 1a)
+17:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] Raphael (rev c1)
+17:00.1 Audio device: Advanced Micro Devices, Inc. [AMD/ATI] Rembrandt Radeon High Definition Audio Controller
+
+USB
+Bus 001 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub
+Bus 001 Device 002: ID 32c2:0018 HS6209 2.4G Wireless Receiver
+Bus 001 Device 003: ID 0db0:0076 Micro Star International MYSTIC LIGHT
+Bus 003 Device 002: ID 8087:0032 Intel Corp. AX210 Bluetooth`
+
+	if _, _, err := eng.Know().Ingest(KnowledgeIngestInput{
+		Collection: "self",
+		Title:      "Hardware ROMY Specs",
+		Content:    hardwareNote,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, q := range []string{
+		"what pcie device is the wireless adapter",
+		"tell me what pcie device was teh w ireless dadapter",
+	} {
+		hits, err := eng.Know().Search(context.Background(), q, "self", 5)
+		if err != nil || len(hits) == 0 {
+			t.Fatalf("search %q failed: err=%v hits=%+v", q, err, hits)
+		}
+		if !strings.Contains(hits[0].Excerpt, "16:00.0 Network controller: Intel Corporation Wi-Fi 6E") {
+			t.Fatalf("expected #1 hit for %q to contain 16:00.0 Intel Wi-Fi 6E, got:\n%s", q, hits[0].Excerpt)
+		}
+		if !strings.Contains(hits[0].Excerpt, "PCIE") {
+			t.Fatalf("expected #1 hit to retain [Section: PCIE] context, got:\n%s", hits[0].Excerpt)
+		}
+	}
+}
