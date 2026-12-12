@@ -579,4 +579,20 @@ Number   Module Pin     Pin Function Description
 	if len(irHits) != 0 {
 		t.Fatalf("expected 0 irrelevant KB hits for Ireland weather/time query, got %+v", irHits)
 	}
+
+	// Short acronym "USA" must NEVER falsely match "USART" or "usable"!
+	if _, _, err := eng.Know().Ingest(KnowledgeIngestInput{
+		Collection: "general",
+		Title:      "CH32F10x_FWLib/inc/ch32f10x_usart",
+		Content:    "#define USART_FLAG_PE 0x0001\nvoid USART_Init(USART_TypeDef* USARTx); // usable serial port",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	usaHits, err := eng.Know().Search(context.Background(), "USA, American Football", "", 4)
+	if err != nil {
+		t.Fatalf("USA search error: %v", err)
+	}
+	if len(usaHits) != 0 {
+		t.Fatalf("expected 0 KB hits for 'USA, American Football' (must not match USART/usable), got %+v", usaHits)
+	}
 }

@@ -108,3 +108,22 @@ func (s *Server) listVisionIntakeJobs(w http.ResponseWriter, r *http.Request) {
 		"jobs": s.app.ListVisionIntakeJobs(25),
 	})
 }
+
+func (s *Server) translateKnowledgeDocument(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	job, lang, err := s.app.TranslateKnowledgeDocument(ctx, r.PathValue("id"))
+	if err != nil {
+		code := http.StatusBadRequest
+		if strings.Contains(strings.ToLower(err.Error()), "not found") {
+			code = http.StatusNotFound
+		}
+		writeError(w, code, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":                true,
+		"detected_language": lang,
+		"job":               job,
+	})
+}

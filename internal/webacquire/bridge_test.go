@@ -27,6 +27,9 @@ func TestWebBridgeIntentDetectionAndLocationExtraction(t *testing.T) {
 	if !QueryNeedsWebBridge("search the web for latest Linux 6.12 kernel features") {
 		t.Fatal("explicit web search query must trigger WebBridge")
 	}
+	if !QueryNeedsWebBridge("can you tell me if any football games are on tv tomorrow") {
+		t.Fatal("TV/schedule tomorrow query must trigger WebBridge")
+	}
 	if u := ExtractFirstURL("Can you summarize https://wiki.gentoo.org/wiki/Handbook:AMD64 please?"); u != "https://wiki.gentoo.org/wiki/Handbook:AMD64" {
 		t.Fatalf("ExtractFirstURL got %q", u)
 	}

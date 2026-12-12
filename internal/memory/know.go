@@ -1721,7 +1721,12 @@ func buildConceptFTSQuery(concepts []queryConcept) string {
 				continue
 			}
 			seen[clean] = true
-			parts = append(parts, `"`+strings.ReplaceAll(clean, `"`, "")+`"*`)
+			quoted := `"` + strings.ReplaceAll(clean, `"`, "") + `"`
+			if len(clean) >= 5 {
+				parts = append(parts, quoted+"*")
+			} else {
+				parts = append(parts, quoted)
+			}
 		}
 	}
 	return strings.Join(parts, " OR ")
@@ -1734,6 +1739,40 @@ func hasSpecificConcepts(concepts []queryConcept) bool {
 		}
 	}
 	return false
+}
+
+func isWordASCII(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+// containsTerm matches short acronyms/tokens (<=4 chars like "usa", "pin", "use",
+// "spi") on word boundaries so "usa" never falsely matches "usart" or "usable",
+// while longer terms allow natural suffix/stem matches.
+func containsTerm(lowText, term string) bool {
+	if term == "" {
+		return false
+	}
+	if len(term) > 4 || strings.ContainsAny(term, ".-_/") {
+		return strings.Contains(lowText, term)
+	}
+	offset := 0
+	for {
+		idx := strings.Index(lowText[offset:], term)
+		if idx < 0 {
+			return false
+		}
+		abs := offset + idx
+		leftOK := abs == 0 || !isWordASCII(lowText[abs-1])
+		end := abs + len(term)
+		rightOK := end >= len(lowText) || !isWordASCII(lowText[end])
+		if leftOK && rightOK {
+			return true
+		}
+		offset = abs + 1
+		if offset >= len(lowText) {
+			return false
+		}
+	}
 }
 
 func scoreChunkConcepts(text string, concepts []queryConcept) (float64, int, int) {
@@ -1749,7 +1788,7 @@ func scoreChunkConcepts(text string, concepts []queryConcept) (float64, int, int
 		totalWeight += c.Weight
 		bestTermScore := 0.0
 		for idx, t := range c.Terms {
-			if strings.Contains(low, t) {
+			if containsTerm(low, t) {
 				// Exact primary term gets full weight; close synonym gets 0.9x.
 				mult := 1.0
 				if idx > 0 {
@@ -1800,7 +1839,7 @@ func extractBestExcerpt(chunk string, concepts []queryConcept, maxChars int) str
 		lineMatched[i] = make([]bool, len(concepts))
 		for ci, c := range concepts {
 			for _, t := range c.Terms {
-				if strings.Contains(low, t) {
+				if containsTerm(low, t) {
 					lineMatched[i][ci] = true
 					lineHits[ci]++
 					break

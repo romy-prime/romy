@@ -35,7 +35,7 @@ const api = new RomyCoreClient("/api/v1");
  */
 
 const state = {
-  /** @type {"studio"|"kb"|"connections"|"connectors"|"models"|"memory"|"router"|"system"} */
+  /** @type {"studio"|"kb"|"dub"|"connections"|"connectors"|"models"|"memory"|"router"|"system"} */
   view: "studio",
   /** @type {import("./types.js").ConnectorTypeProfile[]} */
   connectorTypes: [],
@@ -159,7 +159,7 @@ function showToast(message, kind = "info") {
 }
 
 /**
- * @param {"studio"|"kb"|"connections"|"connectors"|"models"|"memory"|"router"|"system"} nextView
+ * @param {"studio"|"kb"|"dub"|"connections"|"connectors"|"models"|"memory"|"router"|"system"} nextView
  */
 function setView(nextView) {
   state.view = nextView;
@@ -187,6 +187,9 @@ function setView(nextView) {
   }
   if (nextView === "connections") {
     void loadConnectionsData();
+  }
+  if (nextView === "dub") {
+    void loadSpeechDubStatus();
   }
 }
 
@@ -1493,11 +1496,13 @@ function bindEvents() {
   document.querySelectorAll(".ws-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = btn.getAttribute("data-view");
-      if (target === "studio" || target === "kb" || target === "connections") {
+      if (target === "studio" || target === "kb" || target === "dub" || target === "connections") {
         setView(target);
       }
     });
   });
+
+  bindLiveDubEvents();
 
   byId("kbcc-manage-routes-btn").addEventListener("click", () => {
     setView("connections");
@@ -3411,7 +3416,25 @@ function renderKBCCDocs() {
             el("td", { className: "small muted" }, d.excerpt || ""),
             el(
               "td",
-              null,
+              { style: "white-space:nowrap;display:flex;gap:6px;" },
+              el(
+                "button",
+                {
+                  type: "button",
+                  className: "btn btn-sm",
+                  title: "Auto-translate foreign document to English (immutable new version)",
+                  onClick: async () => {
+                    try {
+                      const res = await api.translateKnowledgeDocument(d.id);
+                      showToast(`Queued English translation (${res.detected_language} → EN) on ${res.job?.model || "CUDA"}.`, "ok");
+                      void loadIntakeJobsAndCaps();
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : "Could not queue translation", "err");
+                    }
+                  },
+                },
+                "🌐 EN"
+              ),
               el(
                 "button",
                 {
@@ -3703,6 +3726,410 @@ function renderMemoryRecords() {
       )
     )
   );
+}
+
+/* ==================== LIVE AUDIO TRANSLATOR & VOICE DUBBER ==================== */
+
+const dubRuntime = {
+  /** @type {MediaStream | null} */
+  stream: null,
+  /** @type {AudioContext | null} */
+  audioCtx: null,
+  /** @type {ScriptProcessorNode | null} */
+  processor: null,
+  /** @type {Float32Array[]} */
+  pcmChunks: [],
+  pcmSamples: 0,
+  sampleRate: 48000,
+  silenceMs: 0,
+  hasSpeech: false,
+  inFlight: false,
+  /** @type {string[]} */
+  playQueue: [],
+  playing: false,
+  /** @type {number | null} */
+  installPollTimer: null,
+};
+
+async function loadSpeechDubStatus() {
+  const pillEl = document.getElementById("dub-engine-pill");
+  const installBtn = document.getElementById("dub-install-btn");
+  const metaEl = document.getElementById("dub-status-meta");
+  if (!pillEl || !metaEl) return;
+  try {
+    const res = await api.speechStatus();
+    const st = res.speech || {};
+    const job = res.install_job || null;
+    if (job && (job.status === "queued" || job.status === "running")) {
+      pillEl.textContent = `installing ${Math.round(job.progress || 0)}%`;
+      pillEl.className = "pill pill-info";
+      metaEl.textContent = job.message || "Installing faster-whisper + Kokoro-82M…";
+      if (installBtn) installBtn.classList.add("hidden");
+      if (dubRuntime.installPollTimer === null) {
+        dubRuntime.installPollTimer = window.setInterval(() => {
+          void loadSpeechDubStatus();
+        }, 2500);
+      }
+      return;
+    }
+    if (dubRuntime.installPollTimer !== null) {
+      window.clearInterval(dubRuntime.installPollTimer);
+      dubRuntime.installPollTimer = null;
+    }
+    if (st.installed) {
+      pillEl.textContent = st.worker_running ? "live · warm" : "ready";
+      pillEl.className = "pill pill-ok";
+      metaEl.textContent = st.note || "faster-whisper + Kokoro-82M ready.";
+      if (installBtn) installBtn.classList.add("hidden");
+    } else {
+      pillEl.textContent = "not installed";
+      pillEl.className = "pill pill-warn";
+      metaEl.textContent =
+        (job && job.status === "failed" && job.error)
+          ? `Last install failed: ${job.error}`
+          : (st.note || "Click Install Live Speech Engine (~120 MB) to set up automatically.");
+      if (installBtn) installBtn.classList.remove("hidden");
+    }
+  } catch (err) {
+    pillEl.textContent = "error";
+    pillEl.className = "pill pill-err";
+    metaEl.textContent = err instanceof Error ? err.message : "Could not check speech status";
+  }
+}
+
+function enqueueDubAudioPlayback(wavBase64) {
+  const playToggle = /** @type {HTMLInputElement | null} */ (document.getElementById("dub-play-audio"));
+  if (!wavBase64 || (playToggle && !playToggle.checked)) return;
+  dubRuntime.playQueue.push(wavBase64);
+  if (!dubRuntime.playing) {
+    void drainDubAudioQueue();
+  }
+}
+
+async function drainDubAudioQueue() {
+  dubRuntime.playing = true;
+  while (dubRuntime.playQueue.length > 0) {
+    const b64 = dubRuntime.playQueue.shift();
+    if (!b64) continue;
+    await new Promise((resolve) => {
+      const audio = new Audio(`data:audio/wav;base64,${b64}`);
+      audio.onended = () => resolve(null);
+      audio.onerror = () => resolve(null);
+      void audio.play().catch(() => resolve(null));
+    });
+  }
+  dubRuntime.playing = false;
+}
+
+/**
+ * Downsamples Float32 PCM chunks to 16 kHz mono 16-bit WAV Blob.
+ * @param {Float32Array[]} chunks
+ * @param {number} totalSamples
+ * @param {number} srcRate
+ * @returns {Blob}
+ */
+function encodeChunksToWAV16k(chunks, totalSamples, srcRate) {
+  const merged = new Float32Array(totalSamples);
+  let off = 0;
+  for (const c of chunks) {
+    merged.set(c, off);
+    off += c.length;
+  }
+  const dstRate = 16000;
+  const ratio = srcRate / dstRate;
+  const dstLen = Math.max(1, Math.floor(merged.length / ratio));
+  const out = new Int16Array(dstLen);
+  for (let i = 0; i < dstLen; i++) {
+    const srcIdx = Math.min(merged.length - 1, Math.floor(i * ratio));
+    const s = Math.max(-1, Math.min(1, merged[srcIdx]));
+    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  const buf = new ArrayBuffer(44 + out.byteLength);
+  const view = new DataView(buf);
+  const writeStr = (pos, str) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(pos + i, str.charCodeAt(i));
+  };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + out.byteLength, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, dstRate, true);
+  view.setUint32(28, dstRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, out.byteLength, true);
+  new Int16Array(buf, 44).set(out);
+  return new Blob([buf], { type: "audio/wav" });
+}
+
+function appendDubTranscriptEntry(resp) {
+  const box = document.getElementById("dub-transcript");
+  if (!box || !resp || resp.silent || !resp.english_text) return;
+  if (box.children.length === 1 && box.firstElementChild?.classList.contains("muted")) {
+    box.innerHTML = "";
+  }
+  const segs = Array.isArray(resp.segments) && resp.segments.length > 0
+    ? resp.segments
+    : [{
+        text: resp.english_text,
+        speaker_id: resp.speaker_id || "Speaker 1",
+        voice: resp.speaker_voice || "af_heart",
+        speaker_changed: !!resp.speaker_changed,
+      }];
+
+  const card = el(
+    "div",
+    {
+      className: "card",
+      style: "padding: 10px 12px; margin: 0; border-left: 3px solid var(--accent);",
+    },
+    el(
+      "div",
+      { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px;" },
+      pill((resp.detected_language || "auto").toUpperCase(), "info"),
+      ...segs.slice(0, 3).map((sg) =>
+        pill(`${sg.speaker_id || "Speaker"} · ${sg.voice || "voice"}${sg.speaker_changed ? " ⇄ shifted" : ""}`, sg.speaker_changed ? "ok" : "muted")
+      ),
+      el("span", { className: "muted small" }, `${resp.duration_ms || 0}ms · ${resp.whisper_model || "whisper"} (${resp.whisper_device || "cuda"})`)
+    ),
+    ...segs.map((sg) =>
+      el(
+        "div",
+        { style: "margin: 2px 0; line-height: 1.45;" },
+        el("strong", null, `${sg.speaker_id || "Speaker"}: `),
+        el("span", null, sg.text || "")
+      )
+    ),
+    resp.audio_wav_base64
+      ? el("audio", {
+          controls: true,
+          src: `data:audio/wav;base64,${resp.audio_wav_base64}`,
+          style: "width:100%;height:30px;margin-top:6px;",
+        })
+      : null
+  );
+  box.appendChild(card);
+  box.scrollTop = box.scrollHeight;
+}
+
+async function submitDubBlob(blob, filename) {
+  const modelEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-whisper-model"));
+  const taskEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-task"));
+  const voiceEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-voice"));
+  const speedEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-speed"));
+  const playEl = /** @type {HTMLInputElement | null} */ (document.getElementById("dub-play-audio"));
+
+  const fd = new FormData();
+  fd.append("audio", blob, filename);
+  fd.append("whisper_model", modelEl?.value || "small");
+  fd.append("task", taskEl?.value || "translate");
+  fd.append("voice", voiceEl?.value || "auto");
+  fd.append("speed", speedEl?.value || "1.12");
+  fd.append("synthesize", playEl && !playEl.checked ? "false" : "true");
+
+  const resp = await api.dubSpeechAudio(fd);
+  if (!resp.silent && resp.english_text) {
+    appendDubTranscriptEntry(resp);
+    if (resp.audio_wav_base64) {
+      enqueueDubAudioPlayback(resp.audio_wav_base64);
+    }
+  }
+  return resp;
+}
+
+async function flushLiveDubChunk() {
+  if (dubRuntime.inFlight || dubRuntime.pcmSamples < dubRuntime.sampleRate * 0.7 || !dubRuntime.hasSpeech) {
+    dubRuntime.pcmChunks = [];
+    dubRuntime.pcmSamples = 0;
+    dubRuntime.silenceMs = 0;
+    dubRuntime.hasSpeech = false;
+    return;
+  }
+  const chunks = dubRuntime.pcmChunks;
+  const total = dubRuntime.pcmSamples;
+  const sr = dubRuntime.sampleRate;
+  dubRuntime.pcmChunks = [];
+  dubRuntime.pcmSamples = 0;
+  dubRuntime.silenceMs = 0;
+  dubRuntime.hasSpeech = false;
+  dubRuntime.inFlight = true;
+
+  const livePill = document.getElementById("dub-live-pill");
+  if (livePill) livePill.textContent = "Translating + voicing…";
+  try {
+    const wav = encodeChunksToWAV16k(chunks, total, sr);
+    await submitDubBlob(wav, "live-chunk.wav");
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "Live dubbing chunk failed", "err");
+  } finally {
+    dubRuntime.inFlight = false;
+    if (livePill && dubRuntime.stream) livePill.textContent = "Listening live…";
+  }
+}
+
+function stopLiveDubCapture() {
+  if (dubRuntime.processor) {
+    try { dubRuntime.processor.disconnect(); } catch {}
+    dubRuntime.processor = null;
+  }
+  if (dubRuntime.audioCtx) {
+    try { void dubRuntime.audioCtx.close(); } catch {}
+    dubRuntime.audioCtx = null;
+  }
+  if (dubRuntime.stream) {
+    dubRuntime.stream.getTracks().forEach((t) => t.stop());
+    dubRuntime.stream = null;
+  }
+  dubRuntime.pcmChunks = [];
+  dubRuntime.pcmSamples = 0;
+  dubRuntime.silenceMs = 0;
+  dubRuntime.hasSpeech = false;
+  document.getElementById("dub-stop-btn")?.classList.add("hidden");
+  document.getElementById("dub-live-pill")?.classList.add("hidden");
+  document.getElementById("dub-capture-tab-btn")?.removeAttribute("disabled");
+  document.getElementById("dub-capture-mic-btn")?.removeAttribute("disabled");
+}
+
+async function startLiveDubCapture(sourceType) {
+  stopLiveDubCapture();
+  try {
+    /** @type {MediaStream} */
+    let stream;
+    if (sourceType === "tab") {
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+      // Drop video tracks immediately — we only want the tab/film's audio stream!
+      stream.getVideoTracks().forEach((t) => {
+        t.stop();
+        stream.removeTrack(t);
+      });
+      if (stream.getAudioTracks().length === 0) {
+        stopLiveDubCapture();
+        showToast("No audio track shared — be sure to check 'Share tab audio' in the browser picker!", "err");
+        return;
+      }
+    } else {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    }
+
+    const audioCtx = new AudioContext();
+    const src = audioCtx.createMediaStreamSource(stream);
+    const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+
+    dubRuntime.stream = stream;
+    dubRuntime.audioCtx = audioCtx;
+    dubRuntime.processor = processor;
+    dubRuntime.sampleRate = audioCtx.sampleRate;
+    dubRuntime.pcmChunks = [];
+    dubRuntime.pcmSamples = 0;
+    dubRuntime.silenceMs = 0;
+    dubRuntime.hasSpeech = false;
+
+    const chunkMs = (4096 / audioCtx.sampleRate) * 1000;
+    processor.onaudioprocess = (ev) => {
+      const input = ev.inputBuffer.getChannelData(0);
+      let sumSq = 0;
+      for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
+      const rms = Math.sqrt(sumSq / input.length);
+
+      if (rms >= 0.008) {
+        dubRuntime.hasSpeech = true;
+        dubRuntime.silenceMs = 0;
+      } else {
+        dubRuntime.silenceMs += chunkMs;
+      }
+
+      if (dubRuntime.hasSpeech) {
+        dubRuntime.pcmChunks.push(new Float32Array(input));
+        dubRuntime.pcmSamples += input.length;
+      }
+
+      const bufferedSec = dubRuntime.pcmSamples / dubRuntime.sampleRate;
+      // Flush cleanly at natural speech pauses (>= 650ms silence after >= 1.5s speech)
+      // or at 5.5s max segment length so live dubbing stays snappy!
+      if ((bufferedSec >= 1.5 && dubRuntime.silenceMs >= 650) || bufferedSec >= 5.5) {
+        void flushLiveDubChunk();
+      }
+    };
+
+    src.connect(processor);
+    // Route through a muted GainNode so onaudioprocess ticks with zero mic/tab echo.
+    const muteGain = audioCtx.createGain();
+    muteGain.gain.value = 0;
+    processor.connect(muteGain);
+    muteGain.connect(audioCtx.destination);
+    stream.getAudioTracks()[0].onended = () => stopLiveDubCapture();
+
+    document.getElementById("dub-stop-btn")?.classList.remove("hidden");
+    const livePill = document.getElementById("dub-live-pill");
+    if (livePill) {
+      livePill.textContent = "Listening live…";
+      livePill.classList.remove("hidden");
+    }
+    document.getElementById("dub-capture-tab-btn")?.setAttribute("disabled", "true");
+    document.getElementById("dub-capture-mic-btn")?.setAttribute("disabled", "true");
+    showToast(sourceType === "tab" ? "Listening to shared tab/film audio live!" : "Listening to microphone live!", "ok");
+  } catch (err) {
+    stopLiveDubCapture();
+    showToast(err instanceof Error ? err.message : "Could not capture audio stream", "err");
+  }
+}
+
+function bindLiveDubEvents() {
+  document.getElementById("dub-refresh-btn")?.addEventListener("click", () => {
+    void loadSpeechDubStatus();
+  });
+  document.getElementById("dub-install-btn")?.addEventListener("click", async () => {
+    try {
+      await api.installSpeechRuntime();
+      showToast("Installing faster-whisper + Kokoro-82M (~120 MB)…", "ok");
+      void loadSpeechDubStatus();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Speech install failed", "err");
+    }
+  });
+  document.getElementById("dub-capture-tab-btn")?.addEventListener("click", () => {
+    void startLiveDubCapture("tab");
+  });
+  document.getElementById("dub-capture-mic-btn")?.addEventListener("click", () => {
+    void startLiveDubCapture("mic");
+  });
+  document.getElementById("dub-stop-btn")?.addEventListener("click", () => {
+    stopLiveDubCapture();
+    showToast("Live dubbing stopped.", "ok");
+  });
+  document.getElementById("dub-reset-speakers-btn")?.addEventListener("click", async () => {
+    try {
+      await api.resetSpeechSpeakers();
+      showToast("Speaker voice profiles cleared for a new film/stream.", "ok");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not reset speakers", "err");
+    }
+  });
+  document.getElementById("dub-clear-transcript-btn")?.addEventListener("click", () => {
+    const box = document.getElementById("dub-transcript");
+    if (box) box.innerHTML = '<div class="muted small">Transcript cleared.</div>';
+  });
+  document.getElementById("dub-file-input")?.addEventListener("change", async (e) => {
+    const input = /** @type {HTMLInputElement} */ (e.target);
+    const file = input.files?.[0];
+    if (!file) return;
+    input.value = "";
+    showToast(`Translating & dubbing "${file.name}"…`, "ok");
+    try {
+      const resp = await submitDubBlob(file, file.name);
+      if (resp.silent) {
+        showToast("No speech detected in uploaded clip.", "err");
+      } else {
+        showToast(`Dubbed "${file.name}" (${resp.detected_language || "auto"} → EN, ${resp.active_speakers || 1} speaker(s))!`, "ok");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "File dubbing failed", "err");
+    }
+  });
 }
 
 bindEvents();

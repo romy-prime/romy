@@ -464,4 +464,48 @@ export class RomyCoreClient {
   queryWebBridge(payload) {
     return this.request("POST", "/web/bridge/query", payload);
   }
+
+  /** @param {string} id @returns {Promise<{ ok: boolean, detected_language: string, job: any }>} */
+  translateKnowledgeDocument(id) {
+    return this.request("POST", `/knowledge/documents/${encodeURIComponent(id)}/translate`, {});
+  }
+
+  /** @returns {Promise<{ ok: boolean, speech: any, install_job: any }>} */
+  speechStatus() {
+    return this.request("GET", "/speech/status");
+  }
+
+  /** @returns {Promise<{ ok: boolean, job: any }>} */
+  installSpeechRuntime() {
+    return this.request("POST", "/speech/install", {});
+  }
+
+  /** @param {FormData} formData @returns {Promise<any>} */
+  async dubSpeechAudio(formData) {
+    const response = await fetch(this.basePath + "/speech/dub", {
+      method: "POST",
+      headers: { Accept: "application/json" },
+      body: formData,
+    });
+    const text = await response.text();
+    let payload = null;
+    if (text.trim().length > 0) {
+      try { payload = JSON.parse(text); } catch { payload = null; }
+    }
+    if (!response.ok) {
+      const msg = (payload && typeof payload.error === "string" && payload.error) || text.trim() || `HTTP ${response.status}`;
+      throw new Error(msg);
+    }
+    return payload;
+  }
+
+  /** @param {object} payload @returns {Promise<any>} */
+  synthesizeSpeech(payload) {
+    return this.request("POST", "/speech/synthesize", payload);
+  }
+
+  /** @returns {Promise<{ ok: boolean, message: string }>} */
+  resetSpeechSpeakers() {
+    return this.request("POST", "/speech/speakers/reset", {});
+  }
 }

@@ -175,7 +175,8 @@ func RunWebBridge(ctx context.Context, req WebBridgeRequest, proxyProfile *crede
 
 	// 4. Live Web Search over WireGuard pool (DuckDuckGo HTML/Lite + Wikipedia fallback).
 	if wantsSearch && client != nil && query != "" {
-		searchHits, warn := searchWebOverClient(ctx, client, query, req.MaxResults, req.ReadTopResult, nowUTC)
+		searchQ := enrichTemporalSearchQuery(query, nowUTC.Local())
+		searchHits, warn := searchWebOverClient(ctx, client, searchQ, req.MaxResults, req.ReadTopResult, nowUTC)
 		if warn != "" {
 			res.Warnings = append(res.Warnings, warn)
 		}
@@ -235,16 +236,32 @@ func QueryWantsWebSearch(prompt string) bool {
 		"google ", "check online", "find online", "on the internet",
 		"latest news", "current news", "news about", "news in ", "breaking news",
 		"latest release", "latest version of", "newest version of",
-		"right now", "currently ", "today's ", "this week's ",
+		"right now", "currently ", "today's ", "this week's ", "tonight", "tomorrow",
+		"on tv", "tv schedule", "tv listings", "what channel", "games on", "playing today",
+		"playing tomorrow", "schedule for", "when is the next", "what time does",
 		"stock price", "share price", "exchange rate", "bitcoin price", "btc price",
-		"who won ", "score of ", "who is the current ", "current president",
-		"current prime minister", "release date of",
+		"who won ", "score of ", "scores", "standings", "who is the current ",
+		"current president", "current prime minister", "release date of",
+		"nfl ", "nba ", "nhl ", "mlb ", "premier league", "champions league",
 	} {
 		if strings.Contains(low, p) {
 			return true
 		}
 	}
 	return false
+}
+
+func enrichTemporalSearchQuery(query string, localNow time.Time) string {
+	low := strings.ToLower(query)
+	switch {
+	case strings.Contains(low, "tomorrow"):
+		tmrw := localNow.AddDate(0, 0, 1)
+		return query + " " + tmrw.Format("January 2 2006")
+	case strings.Contains(low, "today") || strings.Contains(low, "tonight"):
+		return query + " " + localNow.Format("January 2 2006")
+	default:
+		return query
+	}
 }
 
 func ExtractFirstURL(text string) string {

@@ -359,15 +359,16 @@ func (s *Service) enrichChatSystemPrompt(ctx context.Context, req PipelineExecut
 		webMode = "auto"
 	}
 	if webMode != "off" {
-		triggerWeb := webMode == "on" || webacquire.QueryNeedsWebBridge(query)
+		webQuery, followUpTriggered := buildContextualWebQuery(req, query)
+		triggerWeb := webMode == "on" || webacquire.QueryNeedsWebBridge(webQuery) || followUpTriggered
 		if triggerWeb {
 			bridgeMode := "auto"
-			if webMode == "on" && !webacquire.QueryWantsTime(query) && !webacquire.QueryWantsWeather(query) && webacquire.ExtractFirstURL(query) == "" {
+			if (webMode == "on" || followUpTriggered) && !webacquire.QueryWantsTime(webQuery) && !webacquire.QueryWantsWeather(webQuery) && webacquire.ExtractFirstURL(webQuery) == "" {
 				bridgeMode = "search"
 			}
 			wCtx, cancel := context.WithTimeout(ctx, 11*time.Second)
 			wRes, wErr := s.QueryWebBridge(wCtx, webacquire.WebBridgeRequest{
-				Query:         query,
+				Query:         webQuery,
 				Mode:          bridgeMode,
 				MaxResults:    4,
 				ReadTopResult: true,
@@ -398,6 +399,30 @@ func (s *Service) enrichChatSystemPrompt(ctx context.Context, req PipelineExecut
 		return "", allHits
 	}
 	return strings.Join(blocks, "\n\n"), allHits
+}
+
+// buildContextualWebQuery combines a short clarification follow-up (e.g.
+// "USA, American Football") with the immediately preceding live-web user turn
+// (e.g. "can you tell me if any football games are on tv tomorrow") so
+// WebBridge searches the full intent instead of just the 3-word clarification.
+func buildContextualWebQuery(req PipelineExecuteRequest, latest string) (string, bool) {
+	if webacquire.QueryNeedsWebBridge(latest) || len(latest) > 90 || len(req.Messages) == 0 {
+		return latest, false
+	}
+	for i := len(req.Messages) - 1; i >= 0; i-- {
+		if !strings.EqualFold(req.Messages[i].Role, "user") {
+			continue
+		}
+		prev := strings.TrimSpace(req.Messages[i].Content)
+		if prev == "" || strings.EqualFold(prev, latest) {
+			continue
+		}
+		if webacquire.QueryNeedsWebBridge(prev) {
+			return prev + " " + latest, true
+		}
+		break
+	}
+	return latest, false
 }
 
 func (s *Service) captureGeneratedMedia(sessionID, prompt, negativePrompt, model string, seed int64, images []connectors.GeneratedImage) {

@@ -30,6 +30,7 @@ import (
 	"romy/internal/providers"
 	"romy/internal/runtimes"
 	"romy/internal/sessions"
+	"romy/internal/speech"
 	"romy/internal/storage"
 	"romy/internal/webacquire"
 )
@@ -60,6 +61,9 @@ type Service struct {
 	coachMu             sync.Mutex
 	coachInFlight       map[string]int
 	coachOverflowTimers map[string]*time.Timer
+
+	speechMu  sync.Mutex
+	speechMgr *speech.Manager
 }
 
 func NewService(configPath, jobsPath string) (*Service, error) {
@@ -295,6 +299,7 @@ func (s *Service) Close(ctx context.Context) error {
 			firstErr = err
 		}
 	}
+	s.closeSpeechManager()
 	return firstErr
 }
 

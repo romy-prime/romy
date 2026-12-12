@@ -83,6 +83,9 @@
               ◈ Knowledge Bases
               <span class="ws-tab-count" id="topbar-kb-count">0</span>
             </button>
+            <button type="button" class="ws-tab" data-view="dub" role="tab" aria-selected="false">
+              🎙 Live Dub
+            </button>
             <button type="button" class="ws-tab" data-view="connections" role="tab" aria-selected="false">
               ☍ Connections
               <span class="ws-tab-count" id="topbar-conn-count">0</span>
@@ -631,6 +634,95 @@
                 </div>
               </form>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- LIVE AUDIO TRANSLATOR & SPEAKER-AWARE VOICE DUBBER -->
+      <section class="view" id="view-dub">
+        <header class="view-header">
+          <div>
+            <h1>🎙 Live Audio Translator &amp; Multi-Voice Dubber</h1>
+            <p class="muted">Hear a foreign-language film, tab audio stream, microphone, or video clip — translate live into English via <strong>faster-whisper (CUDA)</strong>, detect speaker voice changes automatically, and speak back using distinct natural <strong>Kokoro-82M</strong> English voices.</p>
+          </div>
+          <div class="header-actions">
+            <span class="pill pill-muted" id="dub-engine-pill">checking…</span>
+            <button type="button" class="btn btn-primary btn-sm hidden" id="dub-install-btn">Install Live Speech Engine (~120 MB)</button>
+            <button type="button" class="btn btn-sm" id="dub-refresh-btn">Refresh</button>
+          </div>
+        </header>
+
+        <div class="card" style="margin-bottom: 14px;">
+          <div class="card-header">
+            <h2>Live Capture &amp; Dubbing Controls</h2>
+            <span class="muted small" id="dub-status-meta">Checking speech runtime…</span>
+          </div>
+          <div class="form-row" style="gap: 10px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 12px;">
+            <div class="field" style="min-width: 150px;">
+              <label for="dub-whisper-model">Whisper Model</label>
+              <select id="dub-whisper-model">
+                <option value="small" selected>small (fastest · ~1.2 GiB)</option>
+                <option value="medium">medium (balanced · ~1.8 GiB)</option>
+                <option value="large-v3-turbo">large-v3-turbo (best · ~2.1 GiB)</option>
+              </select>
+            </div>
+            <div class="field" style="min-width: 165px;">
+              <label for="dub-task">Mode</label>
+              <select id="dub-task">
+                <option value="translate" selected>Translate → English</option>
+                <option value="transcribe">Transcribe (same lang)</option>
+              </select>
+            </div>
+            <div class="field" style="min-width: 195px;">
+              <label for="dub-voice">Voice Selection</label>
+              <select id="dub-voice">
+                <option value="auto" selected>Auto-Shift by Speaker (Recommended)</option>
+                <option value="af_heart">af_heart (US Female · Warm)</option>
+                <option value="bf_emma">bf_emma (UK Female · Crisp)</option>
+                <option value="af_bella">af_bella (US Female · Clear)</option>
+                <option value="am_michael">am_michael (US Male · Natural)</option>
+                <option value="bm_george">bm_george (UK Male · Deep)</option>
+                <option value="am_adam">am_adam (US Male · Smooth)</option>
+              </select>
+            </div>
+            <div class="field" style="min-width: 105px;">
+              <label for="dub-speed">Speed</label>
+              <select id="dub-speed">
+                <option value="0.95">0.95×</option>
+                <option value="1.05">1.05×</option>
+                <option value="1.12" selected>1.12× (sync)</option>
+                <option value="1.22">1.22× (fast)</option>
+              </select>
+            </div>
+            <label class="muted small" style="display:flex;align-items:center;gap:6px;padding-bottom:8px;">
+              <input type="checkbox" id="dub-play-audio" checked />
+              Speak English Dub Live
+            </label>
+          </div>
+
+          <div class="form-actions" style="justify-content: flex-start; gap: 10px; flex-wrap: wrap;">
+            <button type="button" class="btn btn-primary" id="dub-capture-tab-btn">🎬 Capture Tab / Film Audio</button>
+            <button type="button" class="btn" id="dub-capture-mic-btn">🎙 Listen via Microphone</button>
+            <button type="button" class="btn btn-danger hidden" id="dub-stop-btn">⏹ Stop Live Dub</button>
+            <button type="button" class="btn btn-sm" id="dub-reset-speakers-btn">↻ Reset Speakers</button>
+            <label class="btn btn-sm" style="cursor:pointer;">
+              📁 Dub Audio / Video File…
+              <input type="file" id="dub-file-input" accept="audio/*,video/*,.mp3,.wav,.ogg,.flac,.m4a,.mp4,.mkv,.webm" style="display:none;" />
+            </label>
+            <span class="pill pill-info hidden" id="dub-live-pill">Listening…</span>
+          </div>
+          <p class="muted small" style="margin-top: 8px;" id="dub-hint">
+            Tip: Click <strong>Capture Tab / Film Audio</strong> and pick the browser tab or window playing a French/foreign film (enable "Share tab audio"). Romy segments sentences at pauses, detects speaker voice changes, and speaks English back with distinct Kokoro voices!
+          </p>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Live Speaker-Tagged English Transcript</h2>
+            <button type="button" class="btn btn-sm" id="dub-clear-transcript-btn">Clear</button>
+          </div>
+          <div id="dub-transcript" style="display:flex;flex-direction:column;gap:10px;max-height:460px;overflow-y:auto;">
+            <div class="muted small">No dubbed lines yet. Start live tab/mic capture or drop a foreign audio/video clip above.</div>
           </div>
         </div>
       </section>

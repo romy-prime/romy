@@ -61,10 +61,13 @@ type IntakeFileReport struct {
 	AssetID       string   `json:"asset_id,omitempty"`
 	AssetURL      string   `json:"asset_url,omitempty"`
 	PreviewURL    string   `json:"preview_url,omitempty"`
-	VisualCount   int      `json:"visual_count"`
-	VisionJobID   string   `json:"vision_job_id,omitempty"`
-	VisionModel   string   `json:"vision_model,omitempty"`
-	Notes         []string `json:"notes,omitempty"`
+	VisualCount      int      `json:"visual_count"`
+	VisionJobID      string   `json:"vision_job_id,omitempty"`
+	VisionModel      string   `json:"vision_model,omitempty"`
+	DetectedLanguage string   `json:"detected_language,omitempty"`
+	TranslateJobID   string   `json:"translate_job_id,omitempty"`
+	TranslateModel   string   `json:"translate_model,omitempty"`
+	Notes            []string `json:"notes,omitempty"`
 	Error         string   `json:"error,omitempty"`
 }
 
@@ -308,6 +311,7 @@ func (s *Service) KnowledgeIntakeUpload(ctx context.Context, collection, storage
 	if visionPass {
 		visionBackendID, visionEndpoint, visionModel, hasVision = s.findVisionModel(ctx)
 	}
+	transBackendID, transEndpoint, transModel, hasTranslator := s.findMultilingualModel(ctx)
 
 	type expandedUpload struct {
 		Filename   string
@@ -452,6 +456,18 @@ func (s *Service) KnowledgeIntakeUpload(ctx context.Context, collection, storage
 				}
 			} else {
 				rep.Notes = append(rep.Notes, "No local vision model detected for 2nd-pass visual captioning (install granite3.2-vision or llava in Romy Manager).")
+			}
+		}
+
+		// Trigger async English Translation 2nd Pass when non-English text is detected.
+		if lang, nonEng := intake.DetectNonEnglishLanguage(processed.Markdown); nonEng {
+			rep.DetectedLanguage = lang
+			if hasTranslator && s.Jobs != nil && !strings.Contains(processed.Markdown, "## English Translation") {
+				if tJob, tErr := s.startTranslationEnrichmentJob(doc.ID, col, processed.Title, lang, processed.Markdown, transBackendID, transEndpoint, transModel); tErr == nil {
+					rep.TranslateJobID = tJob.ID
+					rep.TranslateModel = transModel
+					rep.Notes = append(rep.Notes, fmt.Sprintf("Detected %s document — queued automatic English translation on %s.", lang, transModel))
+				}
 			}
 		}
 
@@ -666,7 +682,277 @@ func callOllamaVision(ctx context.Context, endpoint, model, prompt string, imgBy
 	return text, nil
 }
 
-// ListVisionIntakeJobs returns recent knowledge.vision 2nd-pass jobs.
+// TranslateKnowledgeDocument queues an on-demand English translation 2nd pass
+// for any existing Knowledge Base document (preserving the original in v1 and
+// appending the English translation as an immutable new version).
+func (s *Service) TranslateKnowledgeDocument(ctx context.Context, docID string) (jobs.Job, string, error) {
+	eng := s.memoryEngine()
+	if eng == nil || eng.Know() == nil {
+		return jobs.Job{}, "", errors.New("knowledge subsystem is not initialized")
+	}
+	if s.Jobs == nil {
+		return jobs.Job{}, "", errors.New("job manager is not initialized")
+	}
+	doc, found, err := eng.Know().GetDocument(docID)
+	if err != nil {
+		return jobs.Job{}, "", err
+	}
+	if !found || len(doc.Versions) == 0 {
+		return jobs.Job{}, "", fmt.Errorf("knowledge document %q not found", docID)
+	}
+	latest := doc.Versions[len(doc.Versions)-1].Content
+	lang, _ := intake.DetectNonEnglishLanguage(latest)
+	if lang == "English" {
+		lang = "foreign text"
+	}
+	backendID, endpoint, model, ok := s.findMultilingualModel(ctx)
+	if !ok {
+		return jobs.Job{}, "", errors.New("no managed local multilingual Ollama model available for translation")
+	}
+	job, err := s.startTranslationEnrichmentJob(doc.ID, doc.Collection, doc.Title, lang, latest, backendID, endpoint, model)
+	return job, lang, err
+}
+
+func (s *Service) findMultilingualModel(ctx context.Context) (backendID, endpoint, model string, ok bool) {
+	if s == nil {
+		return "", "", "", false
+	}
+	cat := s.ModelCatalogue(ctx)
+	backendsByID := map[string]struct {
+		endpoint string
+		target   string
+		enabled  bool
+	}{}
+	for _, b := range s.Backends() {
+		if b.Provider == "ollama" && b.Enabled && s.IsManagedBackend(b.ID) {
+			backendsByID[b.ID] = struct {
+				endpoint string
+				target   string
+				enabled  bool
+			}{endpoint: strings.TrimRight(b.BaseURL, "/"), target: strings.ToLower(b.ExecutionTarget), enabled: true}
+		}
+	}
+
+	bestScore := -1
+	for _, entry := range cat.Entries {
+		for _, art := range entry.Artifacts {
+			for _, inst := range art.Installations {
+				if inst.Provider != "ollama" {
+					continue
+				}
+				bInfo, found := backendsByID[inst.BackendID]
+				if !found || !bInfo.enabled || bInfo.endpoint == "" {
+					continue
+				}
+				if looksLikeEmbeddingOnlyModel(inst.ModelID) || looksLikeVisionOnlyModel(inst.ModelID) || looksLikeGrammarOnlyModel(inst.ModelID) {
+					continue
+				}
+				score := multilingualModelScore(inst.ModelID, inst.BackendID, bInfo.target)
+				if score > bestScore {
+					bestScore = score
+					backendID = inst.BackendID
+					endpoint = bInfo.endpoint
+					model = inst.ModelID
+					ok = true
+				}
+			}
+		}
+	}
+	return backendID, endpoint, model, ok
+}
+
+func multilingualModelScore(modelID, backendID, execTarget string) int {
+	low := strings.ToLower(strings.TrimSpace(modelID))
+	score := 40
+	switch {
+	case strings.Contains(low, "qwen2.5:7b") || strings.Contains(low, "qwen3:8b"):
+		score = 100
+	case strings.Contains(low, "gemma4"):
+		score = 96
+	case strings.Contains(low, "llama3.1:8b"):
+		score = 92
+	case strings.Contains(low, "qwen2.5:3b"):
+		score = 88
+	case strings.Contains(low, "qwen2.5:14b"):
+		score = 80
+	case strings.Contains(low, "qwen2.5:32b") || strings.Contains(low, "mixtral"):
+		score = 55 // too slow for background translation on 8 GiB VRAM
+	case looksLikeCodeModel(low):
+		return -1
+	}
+	t := strings.ToLower(execTarget + " " + backendID)
+	switch {
+	case strings.Contains(t, "cuda") || strings.Contains(t, "nvidia") || strings.Contains(t, "ollama-local"):
+		score += 25
+	case strings.Contains(t, "rocm") || strings.Contains(t, "discrete"):
+		score += 18
+	case strings.Contains(t, "igpu") || strings.Contains(t, "vulkan"):
+		score += 8
+	}
+	return score
+}
+
+func (s *Service) startTranslationEnrichmentJob(docID, collection, title, sourceLang, baseMarkdown, backendID, endpoint, model string) (jobs.Job, error) {
+	chunks := intake.SplitMarkdownForTranslation(baseMarkdown, 2600, 15000)
+	if len(chunks) == 0 {
+		return jobs.Job{}, errors.New("document has no translatable text")
+	}
+	job, err := s.Jobs.Create(jobs.Job{
+		Type:      "knowledge.translate",
+		Name:      fmt.Sprintf("Translate (%s → EN): %s", sourceLang, title),
+		BackendID: backendID,
+		Model:     model,
+		Status:    "queued",
+		Message:   fmt.Sprintf("Queued %d section(s) for English translation on %s", len(chunks), model),
+	})
+	if err != nil {
+		return jobs.Job{}, err
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		s.pullsMu.Lock()
+		s.pullCancels[job.ID] = cancel
+		s.pullsMu.Unlock()
+		defer func() {
+			cancel()
+			s.pullsMu.Lock()
+			delete(s.pullCancels, job.ID)
+			s.pullsMu.Unlock()
+		}()
+
+		s.visionMu.Lock()
+		defer s.visionMu.Unlock()
+		if ctx.Err() != nil {
+			_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+				j.Status = "cancelled"
+				j.FinishedAt = time.Now().UTC()
+			})
+			return
+		}
+		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+			j.Status = "running"
+			j.StartedAt = time.Now().UTC()
+		})
+
+		var translated strings.Builder
+		translated.WriteString(fmt.Sprintf("\n\n## English Translation (Auto-Translated from %s — %s)\n\n", sourceLang, model))
+		doneCount := 0
+		var errs []string
+		for idx, ch := range chunks {
+			if ctx.Err() != nil {
+				break
+			}
+			_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+				j.Progress = float64(idx) / float64(len(chunks)) * 100.0
+				j.Message = fmt.Sprintf("Translating section %d/%d (%s → English) via %s…", idx+1, len(chunks), sourceLang, model)
+			})
+			out, tErr := callOllamaTranslate(ctx, endpoint, model, sourceLang, ch)
+			if tErr != nil {
+				errs = append(errs, fmt.Sprintf("section %d: %v", idx+1, tErr))
+				continue
+			}
+			doneCount++
+			if doneCount > 1 {
+				translated.WriteString("\n\n")
+			}
+			translated.WriteString(strings.TrimSpace(out))
+		}
+
+		if doneCount > 0 {
+			if eng := s.memoryEngine(); eng != nil && eng.Know() != nil {
+				// Re-read latest version so we don't clobber a concurrent Vision 2nd pass!
+				currentContent := baseMarkdown
+				if curDoc, found, gErr := eng.Know().GetDocument(docID); gErr == nil && found && len(curDoc.Versions) > 0 {
+					currentContent = curDoc.Versions[len(curDoc.Versions)-1].Content
+				}
+				enriched := currentContent + translated.String()
+				_, _ = eng.Know().UpdateDocument(docID, memory.KnowledgeDocumentUpdateInput{
+					Content:    &enriched,
+					ChangeNote: fmt.Sprintf("Auto-translated %s → English (%s, %d section(s))", sourceLang, model, doneCount),
+				})
+			}
+		}
+
+		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+			if ctx.Err() != nil {
+				j.Status = "cancelled"
+				j.Message = fmt.Sprintf("Translation cancelled (%d/%d sections done)", doneCount, len(chunks))
+			} else if doneCount == 0 && len(errs) > 0 {
+				j.Status = "failed"
+				j.Error = strings.Join(errs, "; ")
+				j.Message = "English translation failed"
+			} else {
+				j.Status = "succeeded"
+				j.Progress = 100
+				j.Message = fmt.Sprintf("Translated %d/%d %s section(s) to English in %s via %s", doneCount, len(chunks), sourceLang, collection, model)
+			}
+			j.FinishedAt = time.Now().UTC()
+		})
+	}()
+
+	return job, nil
+}
+
+func callOllamaTranslate(ctx context.Context, endpoint, model, sourceLang, chunk string) (string, error) {
+	reqPayload := map[string]any{
+		"model":  model,
+		"stream": false,
+		"messages": []map[string]any{
+			{
+				"role":    "system",
+				"content": fmt.Sprintf("You are a precise technical translator. Translate the following %s technical/reference document excerpt into clear, accurate English. Preserve Markdown headings, bullet lists, tables, pin numbers, part numbers, commands, URLs, and units verbatim. Output ONLY the English translation with no commentary.", sourceLang),
+			},
+			{
+				"role":    "user",
+				"content": chunk,
+			},
+		},
+		"options": map[string]any{
+			"temperature": 0.1,
+			"num_predict": 1400,
+		},
+	}
+	raw, err := json.Marshal(reqPayload)
+	if err != nil {
+		return "", err
+	}
+	cctx, cancel := context.WithTimeout(ctx, 180*time.Second)
+	defer cancel()
+	httpReq, err := http.NewRequestWithContext(cctx, http.MethodPost, strings.TrimRight(endpoint, "/")+"/api/chat", bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 185 * time.Second}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("ollama translate HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var parsed struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", err
+	}
+	text := strings.TrimSpace(parsed.Message.Content)
+	if text == "" {
+		return "", errors.New("translator returned empty text")
+	}
+	return text, nil
+}
+
+// ListVisionIntakeJobs returns recent knowledge.vision & knowledge.translate 2nd-pass jobs.
 func (s *Service) ListVisionIntakeJobs(limit int) []jobs.Job {
 	if s == nil || s.Jobs == nil {
 		return []jobs.Job{}
@@ -677,7 +963,7 @@ func (s *Service) ListVisionIntakeJobs(limit int) []jobs.Job {
 	all := s.Jobs.List("", 0)
 	out := make([]jobs.Job, 0, limit)
 	for _, j := range all {
-		if j.Type != "knowledge.vision" {
+		if j.Type != "knowledge.vision" && j.Type != "knowledge.translate" {
 			continue
 		}
 		out = append(out, j)

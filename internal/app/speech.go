@@ -1,0 +1,168 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"romy/internal/jobs"
+	"romy/internal/speech"
+)
+
+func (s *Service) speechManager() *speech.Manager {
+	if s == nil {
+		return nil
+	}
+	s.speechMu.Lock()
+	defer s.speechMu.Unlock()
+	if s.speechMgr != nil {
+		return s.speechMgr
+	}
+	cfg := s.Config.Snapshot()
+	layout := currentStorageLayout(cfg)
+	runtimesRoot := strings.TrimSpace(layout.Runtimes)
+	modelsRoot := strings.TrimSpace(layout.ModelsRoot)
+	if runtimesRoot == "" && strings.TrimSpace(s.stateDir) != "" {
+		runtimesRoot = filepath.Join(s.stateDir, "runtimes")
+	}
+	if modelsRoot == "" && strings.TrimSpace(s.stateDir) != "" {
+		modelsRoot = filepath.Join(s.stateDir, "models")
+	}
+	s.speechMgr = speech.NewManager(runtimesRoot, modelsRoot)
+	return s.speechMgr
+}
+
+func (s *Service) closeSpeechManager() {
+	if s == nil {
+		return
+	}
+	s.speechMu.Lock()
+	mgr := s.speechMgr
+	s.speechMgr = nil
+	s.speechMu.Unlock()
+	if mgr != nil {
+		_ = mgr.Close()
+	}
+}
+
+// SpeechStatus reports whether Romy's managed Live Audio Translator & Voice
+// Dubber (faster-whisper + Kokoro-82M) is installed and ready.
+func (s *Service) SpeechStatus() (speech.Status, *jobs.Job) {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return speech.Status{Note: "Romy Core service is not initialized"}, nil
+	}
+	st := mgr.Status()
+	var activeJob *jobs.Job
+	if s.Jobs != nil {
+		for _, j := range s.Jobs.List("", 15) {
+			if j.Type == "speech.install" {
+				cp := j
+				activeJob = &cp
+				break
+			}
+		}
+	}
+	return st, activeJob
+}
+
+// InstallSpeechRuntime kicks off a background job to install Romy's managed
+// faster-whisper + Kokoro-82M Python venv and ~120 MB ONNX voice weights.
+func (s *Service) InstallSpeechRuntime() (jobs.Job, error) {
+	if s == nil || s.Jobs == nil {
+		return jobs.Job{}, errors.New("job manager is not initialized")
+	}
+	mgr := s.speechManager()
+	if mgr == nil {
+		return jobs.Job{}, errors.New("speech manager is unavailable")
+	}
+	for _, j := range s.Jobs.List("", 15) {
+		if j.Type == "speech.install" && (j.Status == "queued" || j.Status == "running") {
+			return j, nil
+		}
+	}
+
+	job, err := s.Jobs.Create(jobs.Job{
+		Type:    "speech.install",
+		Name:    "Install Live Speech Translator & Dubber (faster-whisper + Kokoro-82M)",
+		Status:  "queued",
+		Message: "Preparing managed speech virtual environment…",
+	})
+	if err != nil {
+		return jobs.Job{}, err
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		s.pullsMu.Lock()
+		s.pullCancels[job.ID] = cancel
+		s.pullsMu.Unlock()
+		defer func() {
+			cancel()
+			s.pullsMu.Lock()
+			delete(s.pullCancels, job.ID)
+			s.pullsMu.Unlock()
+		}()
+
+		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+			j.Status = "running"
+			j.StartedAt = time.Now().UTC()
+		})
+
+		installErr := mgr.Install(ctx, func(pct float64, msg string) {
+			_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+				j.Progress = pct
+				j.Message = msg
+			})
+		})
+		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+			if installErr != nil {
+				if errors.Is(installErr, context.Canceled) {
+					j.Status = "cancelled"
+					j.Message = "Speech engine install cancelled"
+				} else {
+					j.Status = "failed"
+					j.Error = installErr.Error()
+					j.Message = "Speech engine install failed"
+				}
+			} else {
+				j.Status = "succeeded"
+				j.Progress = 100
+				j.Message = "Live Speech Engine (faster-whisper + Kokoro-82M) ready!"
+			}
+			j.FinishedAt = time.Now().UTC()
+		})
+	}()
+
+	return job, nil
+}
+
+// DubAudio translates an audio/video chunk or file into English with speaker
+// voice-change detection and dynamic Kokoro-82M multi-voice synthesis.
+func (s *Service) DubAudio(ctx context.Context, req speech.DubRequest) (speech.DubResponse, error) {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return speech.DubResponse{}, errors.New("speech manager is unavailable")
+	}
+	return mgr.Dub(ctx, req)
+}
+
+// SynthesizeSpeech renders English text using Kokoro-82M.
+func (s *Service) SynthesizeSpeech(ctx context.Context, text, voice string, speed float64) (speech.SynthesizeResponse, error) {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return speech.SynthesizeResponse{}, errors.New("speech manager is unavailable")
+	}
+	return mgr.Synthesize(ctx, text, voice, speed)
+}
+
+// ResetSpeechSpeakers clears tracked speaker voice fingerprints for a new stream/film.
+func (s *Service) ResetSpeechSpeakers(ctx context.Context) error {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return nil
+	}
+	return mgr.ResetSpeakers(ctx)
+}

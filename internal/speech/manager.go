@@ -1,0 +1,555 @@
+package speech
+
+import (
+	"bufio"
+	"context"
+	_ "embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+//go:embed worker.py
+var embeddedWorkerPy []byte
+
+const (
+	KokoroModelURL  = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx"
+	KokoroVoicesURL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
+	workerIdleTTL   = 10 * time.Minute
+)
+
+// DefaultVoices enumerates the built-in natural English voices shipped in Kokoro-82M v1.0.
+var DefaultVoices = []string{
+	"af_heart", "bf_emma", "af_bella", "af_nova", "af_sarah", "bf_isabella", "af_nicole", "af_sky",
+	"am_michael", "bm_george", "am_adam", "am_echo", "bm_lewis", "am_fenrir", "am_onyx", "am_eric",
+}
+
+// Status reports live readiness of Romy's managed Live Audio Translator & Dubber.
+type Status struct {
+	Installed      bool     `json:"installed"`
+	WorkerRunning  bool     `json:"worker_running"`
+	HasFFmpeg      bool     `json:"has_ffmpeg"`
+	HasEspeak      bool     `json:"has_espeak"`
+	HasKokoroFiles bool     `json:"has_kokoro_files"`
+	PythonBinary   string   `json:"python_binary,omitempty"`
+	VenvDir        string   `json:"venv_dir,omitempty"`
+	ModelsDir      string   `json:"models_dir,omitempty"`
+	Voices         []string `json:"voices"`
+	WhisperModels  []string `json:"whisper_models"`
+	Note           string   `json:"note"`
+}
+
+// DubRequest configures one live audio chunk or file translation & dubbing pass.
+type DubRequest struct {
+	AudioBytes     []byte  `json:"-"`
+	Filename       string  `json:"filename,omitempty"`
+	WhisperModel   string  `json:"whisper_model,omitempty"`   // small, medium, large-v3-turbo
+	Task           string  `json:"task,omitempty"`            // translate (-> English) or transcribe
+	SourceLanguage string  `json:"source_language,omitempty"` // "" = auto-detect
+	Voice          string  `json:"voice,omitempty"`           // "auto" (shift by speaker) or explicit Kokoro voice
+	Speed          float64 `json:"speed,omitempty"`           // default 1.08
+	Synthesize     bool    `json:"synthesize"`
+}
+
+// DubSegment describes one speaker-tagged translated utterance inside a chunk/file.
+type DubSegment struct {
+	Start          float64 `json:"start"`
+	End            float64 `json:"end"`
+	Text           string  `json:"text"`
+	SpeakerID      string  `json:"speaker_id"`
+	Voice          string  `json:"voice"`
+	SpeakerChanged bool    `json:"speaker_changed"`
+	PitchHz        float64 `json:"pitch_hz,omitempty"`
+	TTSError       string  `json:"tts_error,omitempty"`
+}
+
+// DubResponse returns translated English text, speaker tracking metadata, and synthesized WAV audio.
+type DubResponse struct {
+	OK                  bool         `json:"ok"`
+	Silent              bool         `json:"silent,omitempty"`
+	DetectedLanguage    string       `json:"detected_language,omitempty"`
+	LanguageProbability float64      `json:"language_probability,omitempty"`
+	EnglishText         string       `json:"english_text,omitempty"`
+	SpeakerID           string       `json:"speaker_id,omitempty"`
+	SpeakerVoice        string       `json:"speaker_voice,omitempty"`
+	SpeakerChanged      bool         `json:"speaker_changed,omitempty"`
+	ActiveSpeakers      int          `json:"active_speakers,omitempty"`
+	WhisperModel        string       `json:"whisper_model,omitempty"`
+	WhisperDevice       string       `json:"whisper_device,omitempty"`
+	AudioSeconds        float64      `json:"audio_seconds,omitempty"`
+	DurationMS          int64        `json:"duration_ms,omitempty"`
+	AudioWAVBase64      string       `json:"audio_wav_base64,omitempty"`
+	Segments            []DubSegment `json:"segments,omitempty"`
+	Error               string       `json:"error,omitempty"`
+}
+
+// SynthesizeResponse returns synthesized English WAV speech for a text string.
+type SynthesizeResponse struct {
+	OK             bool   `json:"ok"`
+	SampleRate     int    `json:"sample_rate,omitempty"`
+	DurationMS     int64  `json:"duration_ms,omitempty"`
+	AudioWAVBase64 string `json:"audio_wav_base64,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+// Manager supervises Romy's managed speech venv, Kokoro/Whisper model weights,
+// and persistent warm worker process.
+type Manager struct {
+	mu           sync.Mutex
+	runtimesRoot string
+	modelsDir    string
+
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	scanner   *bufio.Scanner
+	idleTimer *time.Timer
+}
+
+func NewManager(runtimesRoot, modelsRoot string) *Manager {
+	return &Manager{
+		runtimesRoot: strings.TrimSpace(runtimesRoot),
+		modelsDir:    filepath.Join(strings.TrimSpace(modelsRoot), "speech"),
+	}
+}
+
+func (m *Manager) venvDir() string {
+	return filepath.Join(m.runtimesRoot, "speech-venv")
+}
+
+func (m *Manager) venvPython() string {
+	return filepath.Join(m.venvDir(), "bin", "python3")
+}
+
+func (m *Manager) workerScriptPath() string {
+	return filepath.Join(m.runtimesRoot, "speech", "worker.py")
+}
+
+func (m *Manager) installMarkerPath() string {
+	return filepath.Join(m.venvDir(), ".romy-speech-installed")
+}
+
+func (m *Manager) hasKokoroModelFiles() bool {
+	voices := filepath.Join(m.modelsDir, "voices-v1.0.bin")
+	if st, err := os.Stat(voices); err != nil || st.Size() < 1_000_000 {
+		return false
+	}
+	for _, name := range []string{"kokoro-v1.0.int8.onnx", "kokoro-v1.0.onnx"} {
+		if st, err := os.Stat(filepath.Join(m.modelsDir, name)); err == nil && st.Size() > 10_000_000 {
+			return true
+		}
+	}
+	return false
+}
+
+// Status inspects installation state without starting the worker.
+func (m *Manager) Status() Status {
+	m.mu.Lock()
+	running := m.cmd != nil && m.cmd.Process != nil
+	m.mu.Unlock()
+
+	_, ffmpegErr := exec.LookPath("ffmpeg")
+	_, espeakErr := exec.LookPath("espeak-ng")
+	if espeakErr != nil {
+		_, espeakErr = exec.LookPath("espeak")
+	}
+	pyHost := findBestHostPython()
+	_, markerErr := os.Stat(m.installMarkerPath())
+	_, venvPyErr := os.Stat(m.venvPython())
+	hasKokoro := m.hasKokoroModelFiles()
+	installed := markerErr == nil && venvPyErr == nil && hasKokoro
+
+	note := "Ready for real-time foreign-language audio translation with automatic speaker-change voice shifting (faster-whisper + Kokoro-82M)."
+	if !installed {
+		note = "Not installed yet (~120 MB Kokoro-82M + faster-whisper Python venv). Click Install Live Speech Engine to set up automatically."
+	} else if !running {
+		note = "Installed and ready (worker warms up automatically on first audio chunk and unloads after 10m idle to keep VRAM free)."
+	}
+
+	return Status{
+		Installed:      installed,
+		WorkerRunning:  running,
+		HasFFmpeg:      ffmpegErr == nil,
+		HasEspeak:      espeakErr == nil,
+		HasKokoroFiles: hasKokoro,
+		PythonBinary:   pyHost,
+		VenvDir:        m.venvDir(),
+		ModelsDir:      m.modelsDir,
+		Voices:         append([]string(nil), DefaultVoices...),
+		WhisperModels:  []string{"small", "medium", "large-v3-turbo"},
+		Note:           note,
+	}
+}
+
+func findBestHostPython() string {
+	// Prefer Python 3.12 / 3.13 for guaranteed prebuilt manylinux wheels (ctranslate2, onnxruntime).
+	for _, cand := range []string{"python3.12", "python3.13", "python3.11", "python3"} {
+		if p, err := exec.LookPath(cand); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// Install sets up Romy's managed speech Python virtual environment, installs
+// faster-whisper + kokoro-onnx + soundfile + numpy, and downloads the Kokoro-82M
+// ONNX weights (~120 MB total) cleanly with progress callbacks.
+func (m *Manager) Install(ctx context.Context, onProgress func(pct float64, msg string)) error {
+	report := func(pct float64, msg string) {
+		if onProgress != nil {
+			onProgress(pct, msg)
+		}
+	}
+	if m.runtimesRoot == "" || m.modelsDir == "" {
+		return errors.New("speech manager storage paths are not configured")
+	}
+	pyBin := findBestHostPython()
+	if pyBin == "" {
+		return errors.New("python3 is required to install Romy's managed speech engine")
+	}
+
+	report(5, "Preparing managed speech workspace ("+filepath.Base(pyBin)+")…")
+	if err := os.MkdirAll(filepath.Dir(m.workerScriptPath()), 0o750); err != nil {
+		return fmt.Errorf("create speech script dir: %w", err)
+	}
+	if err := os.MkdirAll(m.modelsDir, 0o750); err != nil {
+		return fmt.Errorf("create speech models dir: %w", err)
+	}
+	if err := os.WriteFile(m.workerScriptPath(), embeddedWorkerPy, 0o750); err != nil {
+		return fmt.Errorf("write speech worker script: %w", err)
+	}
+
+	if _, err := os.Stat(m.venvPython()); err != nil {
+		report(12, "Creating managed Python virtual environment…")
+		cmd := exec.CommandContext(ctx, pyBin, "-m", "venv", m.venvDir())
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("create speech venv: %w (%s)", err, strings.TrimSpace(string(out)))
+		}
+	}
+
+	pipBin := filepath.Join(m.venvDir(), "bin", "pip")
+	report(22, "Installing faster-whisper, kokoro-onnx, soundfile, and numpy…")
+	pipCmd := exec.CommandContext(ctx, pipBin, "install", "--upgrade", "--prefer-binary",
+		"faster-whisper", "kokoro-onnx", "soundfile", "numpy")
+	if out, err := pipCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("pip install speech packages: %w (%s)", err, tailLines(string(out), 8))
+	}
+
+	// Download Kokoro-82M INT8 ONNX (~92 MB) + voices pack (~28 MB).
+	modelDest := filepath.Join(m.modelsDir, "kokoro-v1.0.int8.onnx")
+	if st, err := os.Stat(modelDest); err != nil || st.Size() < 50_000_000 {
+		report(62, "Downloading Kokoro-82M INT8 ONNX voice model (~92 MB)…")
+		if err := downloadFileAtomic(ctx, KokoroModelURL, modelDest); err != nil {
+			return fmt.Errorf("download kokoro model: %w", err)
+		}
+	}
+	voicesDest := filepath.Join(m.modelsDir, "voices-v1.0.bin")
+	if st, err := os.Stat(voicesDest); err != nil || st.Size() < 10_000_000 {
+		report(84, "Downloading Kokoro-82M multi-speaker voice pack (~28 MB)…")
+		if err := downloadFileAtomic(ctx, KokoroVoicesURL, voicesDest); err != nil {
+			return fmt.Errorf("download kokoro voices: %w", err)
+		}
+	}
+
+	report(95, "Verifying speech engine imports…")
+	checkCmd := exec.CommandContext(ctx, m.venvPython(), "-c", "import faster_whisper, kokoro_onnx, soundfile, numpy; print('OK')")
+	if out, err := checkCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("verify speech imports: %w (%s)", err, tailLines(string(out), 6))
+	}
+
+	if err := os.WriteFile(m.installMarkerPath(), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o640); err != nil {
+		return fmt.Errorf("write install marker: %w", err)
+	}
+	report(100, "Live Speech Engine (faster-whisper + Kokoro-82M) installed and ready!")
+	return nil
+}
+
+// Dub translates an audio chunk or file into English with speaker-change detection
+// and dynamic multi-voice Kokoro-82M English synthesis.
+func (m *Manager) Dub(ctx context.Context, req DubRequest) (DubResponse, error) {
+	if len(req.AudioBytes) == 0 {
+		return DubResponse{}, errors.New("audio data is required")
+	}
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(req.Filename)))
+	if ext == "" {
+		ext = ".wav"
+	}
+	payload := map[string]any{
+		"action":          "dub",
+		"audio_base64":    base64.StdEncoding.EncodeToString(req.AudioBytes),
+		"ext":             ext,
+		"whisper_model":   nonEmptyStr(req.WhisperModel, "small"),
+		"task":            nonEmptyStr(req.Task, "translate"),
+		"source_language": strings.TrimSpace(req.SourceLanguage),
+		"voice":           nonEmptyStr(req.Voice, "auto"),
+		"speed":           req.Speed,
+		"synthesize":      req.Synthesize,
+	}
+	raw, err := m.callWorker(ctx, payload)
+	if err != nil {
+		return DubResponse{}, err
+	}
+	var resp DubResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return DubResponse{}, fmt.Errorf("decode speech worker response: %w", err)
+	}
+	if !resp.OK {
+		return resp, errors.New(nonEmptyStr(resp.Error, "speech worker error"))
+	}
+	return resp, nil
+}
+
+// Synthesize converts English text into natural Kokoro-82M WAV speech.
+func (m *Manager) Synthesize(ctx context.Context, text, voice string, speed float64) (SynthesizeResponse, error) {
+	if strings.TrimSpace(text) == "" {
+		return SynthesizeResponse{}, errors.New("text is required")
+	}
+	payload := map[string]any{
+		"action": "synthesize",
+		"text":   text,
+		"voice":  nonEmptyStr(voice, "af_heart"),
+		"speed":  speed,
+	}
+	raw, err := m.callWorker(ctx, payload)
+	if err != nil {
+		return SynthesizeResponse{}, err
+	}
+	var resp SynthesizeResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return SynthesizeResponse{}, fmt.Errorf("decode synthesize response: %w", err)
+	}
+	if !resp.OK {
+		return resp, errors.New(nonEmptyStr(resp.Error, "speech synthesize failed"))
+	}
+	return resp, nil
+}
+
+// ResetSpeakers clears tracked speaker voice fingerprints (e.g. starting a new film).
+func (m *Manager) ResetSpeakers(ctx context.Context) error {
+	m.mu.Lock()
+	running := m.cmd != nil && m.cmd.Process != nil
+	m.mu.Unlock()
+	if !running {
+		return nil
+	}
+	_, err := m.callWorker(ctx, map[string]any{"action": "reset_speakers"})
+	return err
+}
+
+// Close stops any warm speech worker subprocess cleanly.
+func (m *Manager) Close() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stopLocked()
+	return nil
+}
+
+func (m *Manager) callWorker(ctx context.Context, payload map[string]any) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.ensureWorkerLocked(ctx); err != nil {
+		return nil, err
+	}
+	if m.idleTimer != nil {
+		m.idleTimer.Stop()
+	}
+
+	line, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	line = append(line, '\n')
+	if _, err := m.stdin.Write(line); err != nil {
+		m.stopLocked()
+		return nil, fmt.Errorf("write to speech worker: %w", err)
+	}
+
+	type readRes struct {
+		data []byte
+		err  error
+	}
+	ch := make(chan readRes, 1)
+	go func() {
+		if !m.scanner.Scan() {
+			sErr := m.scanner.Err()
+			if sErr == nil {
+				sErr = errors.New("speech worker exited unexpectedly")
+			}
+			ch <- readRes{err: sErr}
+			return
+		}
+		cp := append([]byte(nil), m.scanner.Bytes()...)
+		ch <- readRes{data: cp}
+	}()
+
+	select {
+	case <-ctx.Done():
+		m.stopLocked()
+		return nil, ctx.Err()
+	case r := <-ch:
+		if r.err != nil {
+			m.stopLocked()
+			return nil, r.err
+		}
+		m.idleTimer = time.AfterFunc(workerIdleTTL, func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.stopLocked()
+		})
+		return r.data, nil
+	}
+}
+
+func (m *Manager) ensureWorkerLocked(ctx context.Context) error {
+	if m.cmd != nil && m.cmd.Process != nil {
+		return nil
+	}
+	if _, err := os.Stat(m.venvPython()); err != nil {
+		return errors.New("Romy Live Speech Engine is not installed yet — click Install Live Speech Engine first")
+	}
+	if err := os.MkdirAll(filepath.Dir(m.workerScriptPath()), 0o750); err != nil {
+		return err
+	}
+	// Always refresh embedded worker.py so updates take effect immediately on restart.
+	if err := os.WriteFile(m.workerScriptPath(), embeddedWorkerPy, 0o750); err != nil {
+		return fmt.Errorf("write speech worker script: %w", err)
+	}
+
+	cmd := exec.Command(m.venvPython(), "-u", m.workerScriptPath(), m.modelsDir)
+	cmd.Env = append(os.Environ(), "PYTHONUNBUFFERED=1")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start speech worker: %w", err)
+	}
+
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 64*1024), 32*1024*1024) // up to 32 MiB WAV JSON line
+
+	readyCh := make(chan error, 1)
+	go func() {
+		if !scanner.Scan() {
+			sErr := scanner.Err()
+			if sErr == nil {
+				sErr = errors.New("speech worker terminated during startup")
+			}
+			readyCh <- sErr
+			return
+		}
+		var hello struct {
+			OK    bool   `json:"ok"`
+			Ready bool   `json:"ready"`
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &hello); err != nil || !hello.OK {
+			readyCh <- fmt.Errorf("speech worker startup failed: %s", strings.TrimSpace(string(scanner.Bytes())))
+			return
+		}
+		readyCh <- nil
+	}()
+
+	select {
+	case <-ctx.Done():
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return ctx.Err()
+	case err := <-readyCh:
+		if err != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return err
+		}
+	case <-time.After(15 * time.Second):
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return errors.New("timed out waiting for speech worker startup")
+	}
+
+	m.cmd = cmd
+	m.stdin = stdin
+	m.scanner = scanner
+	return nil
+}
+
+func (m *Manager) stopLocked() {
+	if m.idleTimer != nil {
+		m.idleTimer.Stop()
+		m.idleTimer = nil
+	}
+	if m.stdin != nil {
+		_ = m.stdin.Close()
+		m.stdin = nil
+	}
+	if m.cmd != nil {
+		if m.cmd.Process != nil {
+			_ = m.cmd.Process.Kill()
+		}
+		_ = m.cmd.Wait()
+		m.cmd = nil
+	}
+	m.scanner = nil
+}
+
+func downloadFileAtomic(ctx context.Context, rawURL, dest string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "RomySpeechInstaller/1.0")
+	client := &http.Client{Timeout: 10 * time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d downloading %s", resp.StatusCode, rawURL)
+	}
+	tmp := dest + ".part"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o640)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(f, resp.Body)
+	closeErr := f.Close()
+	if copyErr != nil {
+		_ = os.Remove(tmp)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmp)
+		return closeErr
+	}
+	return os.Rename(tmp, dest)
+}
+
+func nonEmptyStr(s, fallback string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return fallback
+	}
+	return s
+}
+
+func tailLines(s string, max int) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	if len(lines) <= max {
+		return strings.TrimSpace(s)
+	}
+	return strings.Join(lines[len(lines)-max:], "\n")
+}
