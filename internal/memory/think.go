@@ -575,13 +575,16 @@ func (e *Engine) RecallWithCollection(ctx context.Context, query, sessionID, col
 
 	res.Hits = hits
 	if len(hits) > 0 {
-		res.ContextBlock = buildDeterministicContextBlock(hits)
+		verbatimBlock := buildDeterministicContextBlock(hits)
+		res.ContextBlock = verbatimBlock
 		// Optional fast LLM enrichment pass (Role 1) when enabled and a managed pipe is available.
+		// Always retain verbatim structured knowledge excerpts (pinouts, tables, specs) so
+		// summarization can never drop exact rows or technical facts.
 		if e.policy.IsEnrichmentEnabled() && e.runner != nil && len(hits) >= 2 {
 			eCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 			defer cancel()
 			if brief, modelUsed, ok := e.synthesizeEnrichment(eCtx, res.Query, hits); ok {
-				res.ContextBlock = brief
+				res.ContextBlock = brief + "\n\n" + verbatimBlock
 				res.EnrichedByLLM = true
 				res.ModelUsed = modelUsed
 			}

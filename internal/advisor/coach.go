@@ -203,7 +203,7 @@ func RecommendForTask(task string, pipes []LivePipe, coachBackendID, coachModel 
 				reasons = append(reasons, "idle pipe")
 			}
 
-			// Model specialization fit
+			// Model specialization & capability fit
 			if isVisionOnlyModel(modelID) && (pipelineID == "chat.general" || pipelineID == "code.assist" || pipelineID == "text.proofread") {
 				score -= 45
 				reasons = append(reasons, "vision-specialized model (reserved for visual analysis)")
@@ -215,6 +215,11 @@ func RecommendForTask(task string, pipes []LivePipe, coachBackendID, coachModel 
 			} else if pipelineID == "chat.general" {
 				score += 15
 				reasons = append(reasons, "general chat fit")
+				if coachModel != "" && strings.EqualFold(modelID, coachModel) {
+					score -= 10
+					reasons = append(reasons, "assigned Coach model (prefer larger chat LLM)")
+				}
+				score += chatCapabilitySizeBonus(modelID)
 			}
 
 			suitable = append(suitable, CoachCandidateRow{
@@ -272,6 +277,20 @@ func containsFold(items []string, needle string) bool {
 		}
 	}
 	return false
+}
+
+func chatCapabilitySizeBonus(modelID string) int {
+	l := strings.ToLower(modelID)
+	switch {
+	case strings.Contains(l, ":0.5b") || strings.Contains(l, ":1b") || strings.Contains(l, ":1.5b"):
+		return -10
+	case strings.Contains(l, ":24b") || strings.Contains(l, ":27b") || strings.Contains(l, ":32b") || strings.Contains(l, "mixtral"):
+		return 22
+	case strings.Contains(l, ":7b") || strings.Contains(l, ":8b") || strings.Contains(l, ":9b") || strings.Contains(l, ":12b") || strings.Contains(l, ":14b") || strings.Contains(l, "gemma3n"):
+		return 16
+	default:
+		return 0
+	}
 }
 
 func isVisionOnlyModel(modelID string) bool {

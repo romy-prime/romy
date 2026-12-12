@@ -446,7 +446,7 @@ func (a *LocalKnowledgeAdapter) migrate() error {
 	return a.ensureChunkerVersionLocked()
 }
 
-const currentChunkerVersion = "2"
+const currentChunkerVersion = "3"
 
 // ensureChunkerVersionLocked automatically re-chunks existing documents once
 // when upgrading from older mid-line chunking to line- and heading-aware chunking.
@@ -474,7 +474,7 @@ func (a *LocalKnowledgeAdapter) ensureChunkerVersionLocked() error {
 			}
 			_ = a.db.Exec(`DELETE FROM kb_chunks WHERE document_id = ?`, docID)
 			_ = a.db.Exec(`DELETE FROM kb_chunks_fts WHERE document_id = ?`, docID)
-			chunks := chunkDocument(content, 750)
+			chunks := chunkDocument(content, 1600)
 			tagsStr := strings.Join(tags, " ")
 			for idx, ch := range chunks {
 				chunkID, cErr := newID("kchk")
@@ -637,7 +637,7 @@ func (a *LocalKnowledgeAdapter) Ingest(in KnowledgeIngestInput) (KnowledgeDocume
 	_ = a.db.Exec(`DELETE FROM kb_chunks WHERE document_id = ?`, docID)
 	_ = a.db.Exec(`DELETE FROM kb_chunks_fts WHERE document_id = ?`, docID)
 
-	chunks := chunkDocument(content, 700)
+	chunks := chunkDocument(content, 1600)
 	tagsStr := strings.Join(tags, " ")
 	for idx, ch := range chunks {
 		chunkID, cErr := newID("kchk")
@@ -868,7 +868,7 @@ func (a *LocalKnowledgeAdapter) UpdateDocument(id string, in KnowledgeDocumentUp
 	if contentChanged || title != doc.Title || col != doc.Collection || in.Tags != nil {
 		_ = a.db.Exec(`DELETE FROM kb_chunks WHERE document_id = ?`, doc.ID)
 		_ = a.db.Exec(`DELETE FROM kb_chunks_fts WHERE document_id = ?`, doc.ID)
-		chunks := chunkDocument(latestContent, 700)
+		chunks := chunkDocument(latestContent, 1600)
 		tagsStr := strings.Join(tags, " ")
 		for idx, ch := range chunks {
 			chunkID, cErr := newID("kchk")
@@ -1249,7 +1249,7 @@ func (a *LocalKnowledgeAdapter) Search(_ context.Context, query, collection stri
 				Title:      title,
 				Version:    ver,
 				ChunkIndex: cIdx,
-				Excerpt:    extractBestExcerpt(chunkText, concepts, 620),
+				Excerpt:    extractBestExcerpt(chunkText, concepts, 1400),
 				Citation:   citation,
 				SourceRef:  asStr(r[7]),
 				Score:      finalScore,
@@ -1381,8 +1381,9 @@ func (e *ExternalKnowledgeAdapter) Search(ctx context.Context, query, collection
 // section a chunk belongs to.
 func chunkDocument(content string, maxChars int) []string {
 	if maxChars <= 100 {
-		maxChars = 750
+		maxChars = 1600
 	}
+	content = compactTablePadding(content)
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	var chunks []string
 	var cur strings.Builder
@@ -1443,6 +1444,37 @@ func chunkDocument(content string, maxChars int) []string {
 		chunks = append(chunks, strings.TrimSpace(content))
 	}
 	return chunks
+}
+
+func compactTablePadding(raw string) string {
+	// Collapse excessive horizontal whitespace from `pdftotext -layout` tables
+	// (e.g. 40 spaces between pin number, name, and description) into compact
+	// " | " separators so full multi-row pinout tables fit cleanly in one chunk.
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	for i, ln := range lines {
+		trimmed := strings.TrimSpace(ln)
+		if trimmed == "" {
+			lines[i] = ""
+			continue
+		}
+		var b strings.Builder
+		spaces := 0
+		for _, r := range trimmed {
+			if r == ' ' || r == '\t' {
+				spaces++
+				continue
+			}
+			if spaces >= 3 {
+				b.WriteString(" | ")
+			} else if spaces > 0 {
+				b.WriteByte(' ')
+			}
+			spaces = 0
+			b.WriteRune(r)
+		}
+		lines[i] = b.String()
+	}
+	return strings.Join(lines, "\n")
 }
 
 func looksLikeSectionHeading(line string) bool {
@@ -1509,11 +1541,16 @@ func knowledgeDocumentQualityBias(title, sourceType string) float64 {
 	if strings.Contains(lowSrc, "pdf") || strings.Contains(lowSrc, "document") || strings.Contains(lowSrc, "ebook") || strings.Contains(lowSrc, "mesh3d") || lowSrc == "note" {
 		bias += 0.30
 	}
-	for _, good := range []string{"instruction", "manual", "datasheet", "schematic", "pinout", "readme", "spec", "_en"} {
+	for _, good := range []string{"instruction", "manual", "datasheet", "schematic", "pinout", "readme", "spec"} {
 		if strings.Contains(lowTitle, good) {
 			bias += 0.25
 			break
 		}
+	}
+	if strings.HasSuffix(lowTitle, "_en") || strings.Contains(lowTitle, "_en_") {
+		bias += 0.22
+	} else if strings.HasSuffix(lowTitle, "_cn") || strings.Contains(lowTitle, "_cn_") {
+		bias -= 0.12
 	}
 	for _, boiler := range []string{"fwlib/", "/fwlib", "core_cm", "cmsis", "stdperiph", "hal_driver"} {
 		if strings.Contains(lowTitle, boiler) {
