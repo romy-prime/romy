@@ -133,6 +133,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/speech/cinema/{id}/ingest", s.ingestCinemaChunk)
 	s.mux.HandleFunc("POST /api/v1/speech/cinema/{id}/finish", s.finishCinemaIngest)
 	s.mux.HandleFunc("POST /api/v1/speech/cinema/{id}/stop", s.stopCinemaSession)
+	s.mux.HandleFunc("GET /api/v1/speech/cinema/{id}/poster", s.serveCinemaPoster)
 	s.mux.HandleFunc("GET /api/v1/speech/cinema/{id}/segments/{file}", s.serveCinemaSegment)
 	s.mux.HandleFunc("GET /api/v1/speech/cinema/{id}/download.mp4", s.downloadCinemaMP4)
 	s.mux.HandleFunc("GET /api/v1/speech/cinema/{id}/playlist.m3u", s.serveCinemaPlaylist)

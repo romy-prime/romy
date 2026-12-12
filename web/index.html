@@ -974,13 +974,51 @@
             </div>
 
             <!-- Double-Buffered Seamless Video Stage -->
-            <div id="cinema-video-stage" style="position:relative;width:100%;aspect-ratio:16/9;max-height:560px;background:#07090e;border-radius:10px;overflow:hidden;border:1px solid var(--border);">
+            <div id="cinema-video-stage" class="cinema-stage">
               <video id="cinema-video-a" controls playsinline preload="auto" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;"></video>
               <video id="cinema-video-b" controls playsinline preload="auto" class="hidden" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;"></video>
               <div id="cinema-subtitle-overlay" style="position:absolute;left:6%;right:6%;bottom:54px;text-align:center;pointer-events:none;z-index:5;"></div>
-              <div id="cinema-buffering-veil" class="hidden" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(7,9,14,0.78);z-index:6;gap:8px;padding:20px;text-align:center;">
-                <strong style="font-size:1.05rem;" id="cinema-veil-title">Filling Cinema Buffer…</strong>
-                <span class="muted small" id="cinema-veil-sub">Scrubbing foreign voices, keeping music &amp; SFX, matching mouth timing…</span>
+              <div id="cinema-buffering-veil" class="cinema-veil hidden">
+                <img id="cinema-poster-bg" class="cinema-poster-bg hidden" alt="" />
+                <div class="cinema-veil-scrim"></div>
+
+                <!-- Animated Processing Graphics Overlay -->
+                <div id="cinema-veil-processing" class="cinema-veil-card">
+                  <div class="cinema-orb" aria-hidden="true">
+                    <div class="cinema-orb-ring cinema-orb-ring-a"></div>
+                    <div class="cinema-orb-ring cinema-orb-ring-b"></div>
+                    <div class="cinema-eq">
+                      <span></span><span></span><span></span><span></span><span></span>
+                    </div>
+                  </div>
+                  <div class="cinema-proc-badge">
+                    <span class="cinema-proc-dot"></span>
+                    <span id="cinema-veil-kicker">PROCESSING</span>
+                    <span class="cinema-proc-pct" id="cinema-veil-pct">0%</span>
+                  </div>
+                  <strong class="cinema-veil-title" id="cinema-veil-title">Preparing Clean Cinema Stream…</strong>
+                  <span class="cinema-veil-sub" id="cinema-veil-sub">Extracting clean video, scrubbing foreign voices, mixing English actors into background music &amp; SFX…</span>
+                  <div class="cinema-veil-track">
+                    <div class="cinema-veil-fill" id="cinema-veil-progress-fill" style="width:0%;"></div>
+                  </div>
+                  <div class="cinema-stage-steps" id="cinema-stage-steps">
+                    <span class="cinema-step active" data-step="1">1. Clean Stream</span>
+                    <span class="cinema-step" data-step="2">2. Scrub Voices</span>
+                    <span class="cinema-step" data-step="3">3. Natural English</span>
+                    <span class="cinema-step" data-step="4">4. Background Mix</span>
+                  </div>
+                </div>
+
+                <!-- Ready-to-Play Launch Overlay -->
+                <div id="cinema-veil-ready" class="cinema-veil-card cinema-ready-card hidden">
+                  <div class="cinema-ready-pill" id="cinema-ready-meta">DUBBED &amp; SYNCED · READY TO WATCH</div>
+                  <strong class="cinema-veil-title" id="cinema-ready-title">Dubbed Video Ready</strong>
+                  <button type="button" class="cinema-big-play" id="cinema-big-play-btn">
+                    <span class="cinema-big-play-icon">▶</span>
+                    <span>Play Dubbed Video</span>
+                  </button>
+                  <span class="cinema-veil-sub" id="cinema-ready-sub">Pure overlay-free video · Original voices scrubbed · English actors mixed into original music &amp; SFX</span>
+                </div>
               </div>
             </div>
 

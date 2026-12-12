@@ -5019,6 +5019,15 @@ function resetCinemaPlayerElements() {
   cinemaUI.renderedLinesCount = 0;
   const subEl = document.getElementById("cinema-subtitle-overlay");
   if (subEl) subEl.innerHTML = "";
+  const posterEl = /** @type {HTMLImageElement | null} */ (document.getElementById("cinema-poster-bg"));
+  if (posterEl) {
+    posterEl.removeAttribute("src");
+    posterEl.classList.add("hidden");
+  }
+  const veil = document.getElementById("cinema-buffering-veil");
+  veil?.classList.remove("is-ready");
+  document.getElementById("cinema-veil-processing")?.classList.remove("hidden");
+  document.getElementById("cinema-veil-ready")?.classList.add("hidden");
   const stripEl = document.getElementById("cinema-segment-strip");
   if (stripEl) stripEl.innerHTML = "";
   const logEl = document.getElementById("cinema-script-log");
@@ -5156,8 +5165,23 @@ function renderCinemaSessionSnapshot(sess) {
   const mpvBtn = document.getElementById("cinema-mpv-btn");
   const stopBtn = document.getElementById("cinema-stop-btn");
   const veil = document.getElementById("cinema-buffering-veil");
+  const veilProc = document.getElementById("cinema-veil-processing");
+  const veilReady = document.getElementById("cinema-veil-ready");
   const veilTitle = document.getElementById("cinema-veil-title");
   const veilSub = document.getElementById("cinema-veil-sub");
+  const veilPct = document.getElementById("cinema-veil-pct");
+  const veilFill = document.getElementById("cinema-veil-progress-fill");
+  const posterEl = /** @type {HTMLImageElement | null} */ (document.getElementById("cinema-poster-bg"));
+  const readyMeta = document.getElementById("cinema-ready-meta");
+  const readyTitle = document.getElementById("cinema-ready-title");
+  const readySub = document.getElementById("cinema-ready-sub");
+
+  if (posterEl && sess.poster_url) {
+    if (!posterEl.getAttribute("src") || !posterEl.getAttribute("src").includes(sess.poster_url)) {
+      posterEl.src = sess.poster_url;
+    }
+    posterEl.classList.remove("hidden");
+  }
 
   if (titleEl) titleEl.textContent = sess.title || "Cinema Player";
   if (statePill) {
@@ -5200,13 +5224,43 @@ function renderCinemaSessionSnapshot(sess) {
   mpvBtn?.classList.toggle("hidden", !hasSegs);
   stopBtn?.classList.toggle("hidden", sess.state === "stopped" || sess.state === "completed");
 
+  const pctNum = Math.min(100, Math.max(0, Number(sess.buffer_pct || 0)));
+  if (veilPct) veilPct.textContent = `${Math.round(pctNum)}%`;
+  if (veilFill) veilFill.style.width = `${Math.max(pctNum, sess.state === "buffering" ? 6 : 0)}%`;
+
+  // Light up the 4 animated Cinema processing stages live as chunks arrive.
+  const stepsHost = document.getElementById("cinema-stage-steps");
+  if (stepsHost) {
+    const activeStep = sess.ready_to_play ? 5 : segs.length > 0 ? 4 : Number(sess.ingested_chunks || 0) > 0 ? 2 : 1;
+    stepsHost.querySelectorAll(".cinema-step").forEach((node) => {
+      const n = Number(node.getAttribute("data-step") || 0);
+      node.classList.toggle("done", n < activeStep);
+      node.classList.toggle("active", n === activeStep);
+    });
+  }
+
   if (!cinemaUI.autoStarted && sess.state === "buffering") {
-    veil?.classList.remove("hidden");
-    if (veilTitle) veilTitle.textContent = `Filling Cinema Buffer (${Number(sess.buffered_sec || 0).toFixed(1)}s / ${Number(sess.buffer_target_sec || 20).toFixed(0)}s)…`;
+    veil?.classList.remove("hidden", "is-ready");
+    veilProc?.classList.remove("hidden");
+    veilReady?.classList.add("hidden");
+    if (veilTitle) {
+      veilTitle.textContent = sess.title && !sess.title.startsWith("http")
+        ? sess.title
+        : `Filling Cinema Buffer (${Number(sess.buffered_sec || 0).toFixed(1)}s / ${Number(sess.buffer_target_sec || 20).toFixed(0)}s)…`;
+    }
     if (veilSub) veilSub.textContent = sess.note || "Scrubbing old voices, translating natural spoken English, locking mouth timing…";
   } else if (sess.ready_to_play && !cinemaUI.autoStarted && hasSegs) {
-    cinemaUI.autoStarted = true;
-    playCinemaSegment(segs[0].index);
+    // Pre-buffer complete! Show sleek glowing Play Dubbed Video launch screen over the poster.
+    veil?.classList.remove("hidden");
+    veil?.classList.add("is-ready");
+    veilProc?.classList.add("hidden");
+    veilReady?.classList.remove("hidden");
+    const langTag = sess.detected_language ? `${String(sess.detected_language).toUpperCase()} → EN` : "ENGLISH DUB";
+    if (readyMeta) readyMeta.textContent = `${langTag} · ${Number(sess.buffered_sec || 0).toFixed(1)}s PRE-BUFFERED · READY`;
+    if (readyTitle) readyTitle.textContent = sess.title || "Dubbed Video Ready";
+    if (readySub) {
+      readySub.textContent = `Pure overlay-free video · Original voices scrubbed · English actors mixed into original music & SFX${sess.polished_by ? ` (${sess.polished_by})` : ""}`;
+    }
   } else if (cinemaUI.waitingForNext) {
     const nextSeg = segs.find((s) => s.index === cinemaUI.playingIndex + 1);
     if (nextSeg) {
@@ -5214,6 +5268,12 @@ function renderCinemaSessionSnapshot(sess) {
     } else if (sess.source_eof) {
       cinemaUI.waitingForNext = false;
       veil?.classList.add("hidden");
+    } else {
+      veil?.classList.remove("hidden", "is-ready");
+      veilProc?.classList.remove("hidden");
+      veilReady?.classList.add("hidden");
+      if (veilTitle) veilTitle.textContent = "Dubbing Next Scene…";
+      if (veilSub) veilSub.textContent = "Syncing English voices with background audio…";
     }
   } else if (cinemaUI.playingIndex >= 0) {
     preloadCinemaSegment(cinemaUI.playingIndex + 1);
@@ -5443,8 +5503,10 @@ function bindBufferedCinemaEvents() {
         cinemaUI.waitingForNext = true;
         const veil = document.getElementById("cinema-buffering-veil");
         const vt = document.getElementById("cinema-veil-title");
-        if (vt) vt.textContent = "Buffering next synchronized segment…";
-        veil?.classList.remove("hidden");
+        if (vt) vt.textContent = "Dubbing Next Scene…";
+        document.getElementById("cinema-veil-processing")?.classList.remove("hidden");
+        document.getElementById("cinema-veil-ready")?.classList.add("hidden");
+        veil?.classList.remove("hidden", "is-ready");
       }
     });
   }
@@ -5537,7 +5599,7 @@ function bindBufferedCinemaEvents() {
     showToast("Stopped window capture — remaining buffered segments will finish playing.", "ok");
   });
 
-  document.getElementById("cinema-play-btn")?.addEventListener("click", () => {
+  const triggerCinemaPlay = () => {
     const segs = Array.isArray(cinemaUI.session?.segments) ? cinemaUI.session.segments : [];
     if (segs.length === 0) return;
     if (cinemaUI.playingIndex < 0) {
@@ -5547,7 +5609,9 @@ function bindBufferedCinemaEvents() {
       const { active } = getCinemaVideos();
       if (active) void active.play().catch(() => {});
     }
-  });
+  };
+  document.getElementById("cinema-play-btn")?.addEventListener("click", triggerCinemaPlay);
+  document.getElementById("cinema-big-play-btn")?.addEventListener("click", triggerCinemaPlay);
 
   document.getElementById("cinema-mpv-btn")?.addEventListener("click", async () => {
     if (!cinemaUI.session?.playlist_url) return;

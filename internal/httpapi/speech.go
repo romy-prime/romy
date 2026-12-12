@@ -513,6 +513,17 @@ func (s *Server) stopCinemaSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stopped": id, "cleaned": cleanup})
 }
 
+func (s *Server) serveCinemaPoster(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	path, err := s.app.CinemaPosterPath(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	http.ServeFile(w, r, path)
+}
+
 func (s *Server) serveCinemaSegment(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	filePart := strings.TrimSpace(r.PathValue("file"))

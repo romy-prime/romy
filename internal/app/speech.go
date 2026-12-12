@@ -291,6 +291,14 @@ func (s *Service) ListCinemaSessions() []speech.CinemaSnapshot {
 	return mgr.ListCinemaSessions()
 }
 
+func (s *Service) CinemaPosterPath(id string) (string, error) {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return "", errors.New("speech manager is unavailable")
+	}
+	return mgr.CinemaPosterPath(id)
+}
+
 func (s *Service) CinemaSegmentPath(id string, idx int) (string, error) {
 	mgr := s.speechManager()
 	if mgr == nil {

@@ -6,9 +6,11 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,6 +81,7 @@ type CinemaSnapshot struct {
 	HasFFmpeg        bool            `json:"has_ffmpeg"`
 	HasMPV           bool            `json:"has_mpv"`
 	LipSyncMode      string          `json:"lip_sync_mode"`
+	PosterURL        string          `json:"poster_url,omitempty"`
 	DownloadURL      string          `json:"download_url"`
 	PlaylistURL      string          `json:"playlist_url"`
 	Segments         []CinemaSegment `json:"segments"`
@@ -102,6 +105,7 @@ type cinemaSession struct {
 	polishedBy       string
 	lastError        string
 	note             string
+	posterPath       string
 	segments         []CinemaSegment
 	createdAt        time.Time
 	updatedAt        time.Time
@@ -440,6 +444,21 @@ func (m *Manager) ListCinemaSessions() []CinemaSnapshot {
 	return out
 }
 
+// CinemaPosterPath returns the on-disk poster/thumbnail image path if available.
+func (m *Manager) CinemaPosterPath(id string) (string, error) {
+	sess := m.getCinemaSession(id)
+	if sess == nil {
+		return "", fmt.Errorf("cinema session %q not found", id)
+	}
+	sess.mu.Lock()
+	p := sess.posterPath
+	sess.mu.Unlock()
+	if p == "" {
+		return "", errors.New("poster not available yet")
+	}
+	return p, nil
+}
+
 // CinemaSegmentPath returns the on-disk MP4 path for a specific dubbed segment.
 func (m *Manager) CinemaSegmentPath(id string, idx int) (string, error) {
 	sess := m.getCinemaSession(id)
@@ -616,6 +635,10 @@ func (m *Manager) snapshotCinema(sess *cinemaSession) CinemaSnapshot {
 		}
 	}
 	ready := sess.bufferedSec >= sess.cfg.BufferTargetSec || (sess.sourceEOF && len(segs) > 0)
+	posterURL := ""
+	if sess.posterPath != "" {
+		posterURL = fmt.Sprintf("/api/v1/speech/cinema/%s/poster", sess.id)
+	}
 	return CinemaSnapshot{
 		ID:               sess.id,
 		SourceType:       sess.cfg.SourceType,
@@ -639,6 +662,7 @@ func (m *Manager) snapshotCinema(sess *cinemaSession) CinemaSnapshot {
 		HasFFmpeg:        caps.HasFFmpeg,
 		HasMPV:           caps.HasMPV,
 		LipSyncMode:      "isochronous_mouth_timed",
+		PosterURL:        posterURL,
 		DownloadURL:      fmt.Sprintf("/api/v1/speech/cinema/%s/download.mp4", sess.id),
 		PlaylistURL:      fmt.Sprintf("/api/v1/speech/cinema/%s/playlist.m3u", sess.id),
 		Segments:         segs,
@@ -695,6 +719,7 @@ func (m *Manager) runCinemaFileOrURL(sess *cinemaSession) {
 			sess.totalDurationSec = dur
 			sess.mu.Unlock()
 		}
+		go m.extractLocalPoster(sess, sess.cfg.Source)
 	}
 
 	rawList := filepath.Join(sess.dir, "raw_segments.txt")
@@ -712,35 +737,39 @@ func (m *Manager) runCinemaFileOrURL(sess *cinemaSession) {
 			return
 		}
 		sess.mu.Lock()
-		sess.note = "Resolving HD video & audio tracks with yt-dlp…"
+		sess.note = "Resolving clean 1080p HD stream & audio tracks…"
 		sess.updatedAt = time.Now().UTC()
 		sess.mu.Unlock()
 
-		resolvedTitle, resolvedDur, streamURLs, resolveErr := resolveYTDLPStreams(ctx, sess.cfg.Source)
+		resolved, resolveErr := resolveYTDLPStreams(ctx, sess.cfg.Source)
 		if ctx.Err() != nil {
 			return
 		}
-		if resolvedTitle != "" || resolvedDur > 0 {
+		if resolved.Thumbnail != "" {
+			go m.fetchRemotePoster(sess, resolved.Thumbnail, resolved.UserAgent)
+		}
+		if resolved.Title != "" || resolved.Duration > 0 {
 			sess.mu.Lock()
-			if resolvedTitle != "" && (sess.cfg.Title == "" || strings.HasPrefix(strings.ToLower(sess.cfg.Title), "http://") || strings.HasPrefix(strings.ToLower(sess.cfg.Title), "https://")) {
-				sess.cfg.Title = resolvedTitle
+			if resolved.Title != "" && (sess.cfg.Title == "" || strings.HasPrefix(strings.ToLower(sess.cfg.Title), "http://") || strings.HasPrefix(strings.ToLower(sess.cfg.Title), "https://")) {
+				sess.cfg.Title = resolved.Title
 			}
-			if resolvedDur > 0 {
-				sess.totalDurationSec = resolvedDur
+			if resolved.Duration > 0 {
+				sess.totalDurationSec = resolved.Duration
 			}
-			sess.note = fmt.Sprintf("Streaming %s — filling %.0fs time-shifted buffer…", sess.cfg.Title, sess.cfg.BufferTargetSec)
+			sess.note = fmt.Sprintf("Streaming %s — scrubbing foreign voices & syncing English dub…", sess.cfg.Title)
 			sess.updatedAt = time.Now().UTC()
 			sess.mu.Unlock()
 		}
 
-		if len(streamURLs) >= 2 {
-			// Optimal YouTube / DASH path: feed separate 1080p H.264 video + audio URLs directly to ffmpeg.
-			ffCmd = exec.CommandContext(ctx, "ffmpeg",
-				"-nostdin", "-hide_banner", "-loglevel", "error",
-				"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
-				"-i", streamURLs[0],
-				"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
-				"-i", streamURLs[1],
+		if len(resolved.Streams) >= 2 {
+			// Optimal YouTube / HLS / DASH path: pass resolved HD video + audio URLs with matching
+			// browser User-Agent & HTTP headers directly to ffmpeg (zero 403s, zero browser chrome!).
+			ffArgs := []string{"-nostdin", "-hide_banner", "-loglevel", "error"}
+			for _, st := range resolved.Streams[:2] {
+				ffArgs = append(ffArgs, buildFFmpegInputHeaderArgs(st.Headers, resolved.UserAgent)...)
+				ffArgs = append(ffArgs, "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-i", st.URL)
+			}
+			ffArgs = append(ffArgs,
 				"-map", "0:v:0", "-map", "1:a:0",
 				"-c", "copy",
 				"-f", "segment",
@@ -750,16 +779,19 @@ func (m *Manager) runCinemaFileOrURL(sess *cinemaSession) {
 				"-segment_list_type", "flat",
 				rawPattern,
 			)
+			ffCmd = exec.CommandContext(ctx, "ffmpeg", ffArgs...)
 			ffCmd.Stderr = stderrCap
 			if err := ffCmd.Start(); err != nil {
 				m.failCinemaSession(sess, "start ffmpeg dual-stream segmenter: "+err.Error())
 				return
 			}
-		} else if len(streamURLs) == 1 {
-			ffCmd = exec.CommandContext(ctx, "ffmpeg",
-				"-nostdin", "-hide_banner", "-loglevel", "error",
+		} else if len(resolved.Streams) == 1 {
+			st := resolved.Streams[0]
+			ffArgs := []string{"-nostdin", "-hide_banner", "-loglevel", "error"}
+			ffArgs = append(ffArgs, buildFFmpegInputHeaderArgs(st.Headers, resolved.UserAgent)...)
+			ffArgs = append(ffArgs,
 				"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
-				"-i", streamURLs[0],
+				"-i", st.URL,
 				"-map", "0:v:0", "-map", "0:a:0?",
 				"-c", "copy",
 				"-f", "segment",
@@ -769,6 +801,7 @@ func (m *Manager) runCinemaFileOrURL(sess *cinemaSession) {
 				"-segment_list_type", "flat",
 				rawPattern,
 			)
+			ffCmd = exec.CommandContext(ctx, "ffmpeg", ffArgs...)
 			ffCmd.Stderr = stderrCap
 			if err := ffCmd.Start(); err != nil {
 				m.failCinemaSession(sess, "start ffmpeg stream segmenter: "+err.Error())
@@ -1242,49 +1275,193 @@ func round2(v float64) float64 {
 	return float64(int(v*100+0.5)) / 100.0
 }
 
-func resolveYTDLPStreams(ctx context.Context, pageURL string) (title string, duration float64, urls []string, err error) {
+type resolvedStreamTrack struct {
+	URL     string
+	Headers map[string]string
+}
+
+type ytdlpResolvedMedia struct {
+	Title     string
+	Duration  float64
+	Thumbnail string
+	UserAgent string
+	Streams   []resolvedStreamTrack
+}
+
+func resolveYTDLPStreams(ctx context.Context, pageURL string) (ytdlpResolvedMedia, error) {
 	rCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
+	// Prefer native HLS (m3u8_native) H.264 1080p + high audio first: YouTube serves HLS
+	// manifests cleanly to ffmpeg with browser User-Agent (no DASH 403/throttling!), with
+	// automatic fallback to HTTPS DASH or progressive formats for other sites.
 	cmd := exec.CommandContext(rCtx, "yt-dlp",
 		"--no-playlist",
 		"--no-warnings",
-		"--print", "%(title)s",
-		"--print", "%(duration)s",
-		"--print", "%(urls)s",
-		"-f", "bv*[vcodec^=avc1][height<=1080][protocol^=http]+ba[protocol^=http]/bv*[height<=1080][protocol^=http]+ba[protocol^=http]/b[height<=1080]",
+		"-J",
+		"-f", "bv*[vcodec^=avc1][height<=1080][protocol=m3u8_native]+ba[protocol=m3u8_native]/bv*[height<=1080][protocol=m3u8_native]+ba[protocol=m3u8_native]/bv*[vcodec^=avc1][height<=1080]+ba/b[height<=1080]",
 		pageURL,
 	)
-	out, runErr := cmd.CombinedOutput()
+	out, runErr := cmd.Output()
 	if runErr != nil {
-		return "", 0, nil, fmt.Errorf("yt-dlp metadata resolve: %s", tailLines(string(out), 3))
-	}
-	rawLines := strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n")
-	var clean []string
-	for _, l := range rawLines {
-		l = strings.TrimSpace(l)
-		if l != "" {
-			clean = append(clean, l)
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) && len(exitErr.Stderr) > 0 {
+			return ytdlpResolvedMedia{}, fmt.Errorf("yt-dlp metadata resolve: %s", tailLines(string(exitErr.Stderr), 3))
 		}
+		return ytdlpResolvedMedia{}, fmt.Errorf("yt-dlp metadata resolve: %w", runErr)
 	}
-	if len(clean) < 3 {
-		return "", 0, nil, errors.New("yt-dlp returned incomplete stream info")
+	var payload struct {
+		Title            string            `json:"title"`
+		Duration         float64           `json:"duration"`
+		Thumbnail        string            `json:"thumbnail"`
+		URL              string            `json:"url"`
+		HTTPHeaders      map[string]string `json:"http_headers"`
+		RequestedFormats []struct {
+			URL         string            `json:"url"`
+			HTTPHeaders map[string]string `json:"http_headers"`
+		} `json:"requested_formats"`
 	}
-	if clean[0] != "NA" && !strings.HasPrefix(strings.ToLower(clean[0]), "http") {
-		title = clean[0]
+	if err := json.Unmarshal(out, &payload); err != nil {
+		return ytdlpResolvedMedia{}, fmt.Errorf("parse yt-dlp metadata JSON: %w", err)
 	}
-	if d, pErr := strconv.ParseFloat(clean[1], 64); pErr == nil && d > 0 {
-		duration = d
+	res := ytdlpResolvedMedia{
+		Title:     strings.TrimSpace(payload.Title),
+		Duration:  payload.Duration,
+		Thumbnail: strings.TrimSpace(payload.Thumbnail),
+		UserAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
 	}
-	for _, cand := range clean[2:] {
-		low := strings.ToLower(cand)
+	if ua := strings.TrimSpace(payload.HTTPHeaders["User-Agent"]); ua != "" {
+		res.UserAgent = ua
+	}
+	for _, rf := range payload.RequestedFormats {
+		u := strings.TrimSpace(rf.URL)
+		low := strings.ToLower(u)
 		if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
-			urls = append(urls, cand)
+			if ua := strings.TrimSpace(rf.HTTPHeaders["User-Agent"]); ua != "" {
+				res.UserAgent = ua
+			}
+			res.Streams = append(res.Streams, resolvedStreamTrack{
+				URL:     u,
+				Headers: rf.HTTPHeaders,
+			})
 		}
 	}
-	if len(urls) == 0 {
-		return title, duration, nil, errors.New("yt-dlp did not return direct HTTP stream URLs")
+	if len(res.Streams) == 0 {
+		u := strings.TrimSpace(payload.URL)
+		low := strings.ToLower(u)
+		if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
+			res.Streams = append(res.Streams, resolvedStreamTrack{
+				URL:     u,
+				Headers: payload.HTTPHeaders,
+			})
+		}
 	}
-	return title, duration, urls, nil
+	if len(res.Streams) == 0 {
+		return res, errors.New("yt-dlp did not return direct HTTP stream URLs")
+	}
+	return res, nil
+}
+
+func buildFFmpegInputHeaderArgs(headers map[string]string, fallbackUA string) []string {
+	ua := strings.TrimSpace(fallbackUA)
+	var extra []string
+	for k, v := range headers {
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if k == "" || v == "" {
+			continue
+		}
+		if strings.EqualFold(k, "User-Agent") {
+			ua = v
+			continue
+		}
+		// Avoid newlines/header injection and pass standard headers cleanly.
+		if strings.ContainsAny(k+v, "\r\n") {
+			continue
+		}
+		extra = append(extra, k+": "+v)
+	}
+	var args []string
+	if ua != "" {
+		args = append(args, "-user_agent", ua)
+	}
+	if len(extra) > 0 {
+		args = append(args, "-headers", strings.Join(extra, "\r\n")+"\r\n")
+	}
+	return args
+}
+
+func (m *Manager) fetchRemotePoster(sess *cinemaSession, rawURL, userAgent string) {
+	if sess == nil || strings.TrimSpace(rawURL) == "" {
+		return
+	}
+	pCtx, cancel := context.WithTimeout(sess.ctx, 12*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(pCtx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return
+	}
+	if userAgent != "" {
+		req.Header.Set("User-Agent", userAgent)
+	}
+	resp, err := (&http.Client{Timeout: 12 * time.Second}).Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil || len(data) < 256 {
+		return
+	}
+	ext := ".jpg"
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(ct, "webp") || strings.Contains(strings.ToLower(rawURL), ".webp") {
+		ext = ".webp"
+	} else if strings.Contains(ct, "png") {
+		ext = ".png"
+	}
+	dst := filepath.Join(sess.dir, "poster"+ext)
+	if os.WriteFile(dst, data, 0o640) != nil {
+		return
+	}
+	sess.mu.Lock()
+	sess.posterPath = dst
+	sess.updatedAt = time.Now().UTC()
+	sess.mu.Unlock()
+}
+
+func (m *Manager) extractLocalPoster(sess *cinemaSession, mediaPath string) {
+	if sess == nil || strings.TrimSpace(mediaPath) == "" {
+		return
+	}
+	pCtx, cancel := context.WithTimeout(sess.ctx, 10*time.Second)
+	defer cancel()
+	dst := filepath.Join(sess.dir, "poster.jpg")
+	cmd := exec.CommandContext(pCtx, "ffmpeg",
+		"-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+		"-ss", "2", "-i", mediaPath,
+		"-frames:v", "1", "-q:v", "4", dst,
+	)
+	if cmd.Run() != nil {
+		// Short clips (<2s): retry at 0s.
+		cmd0 := exec.CommandContext(pCtx, "ffmpeg",
+			"-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+			"-i", mediaPath,
+			"-frames:v", "1", "-q:v", "4", dst,
+		)
+		if cmd0.Run() != nil {
+			return
+		}
+	}
+	if st, err := os.Stat(dst); err != nil || st.Size() < 256 {
+		return
+	}
+	sess.mu.Lock()
+	sess.posterPath = dst
+	sess.updatedAt = time.Now().UTC()
+	sess.mu.Unlock()
 }
 
 type cappedWriter struct {
