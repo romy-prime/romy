@@ -957,11 +957,13 @@
                 <span class="pill pill-info" id="cinema-caps-pill">checking tools…</span>
                 <span class="pill pill-muted hidden" id="cinema-pro-pill">Pro Audio</span>
                 <span class="pill pill-muted hidden" id="cinema-lipsync-pill">Lip-Sync</span>
+                <span class="pill pill-muted hidden" id="cinema-overlap-pill">Overlap Sep</span>
               </div>
               <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
                 <button type="button" class="btn btn-primary btn-sm hidden" id="cinema-install-pro-btn" title="Installs CUDA PyTorch, BS-RoFormer (12.98 SDR) & Qwen3-TTS">✨ Install Pro Audio</button>
                 <button type="button" class="btn btn-sm hidden" id="cinema-install-wav2lip-btn" title="Installs YuNet ASD + Wav2Lip-GAN ONNX (~145 MB)">👄 + Wav2Lip</button>
                 <button type="button" class="btn btn-sm hidden" id="cinema-install-musetalk-btn" title="Installs MuseTalk 1.5 Cinema HD (~3.4 GB)">🎬 + MuseTalk 1.5</button>
+                <button type="button" class="btn btn-sm hidden" id="cinema-install-overlap-btn" title="Installs SpeechBrain SepFormer-WHAMR-16k (~110 MB) for Narrator-over-Character overlapping speech separation">🔀 + SepFormer Overlap</button>
                 <button type="button" class="btn btn-sm btn-secondary" id="cinema-settings-close-btn">✕ Done</button>
               </div>
             </div>
@@ -1049,6 +1051,18 @@
                   <input type="checkbox" id="cinema-reuse-voices" checked />
                   ♻ Reuse Matching Voice Maker Voices (~15 Hz)
                 </label>
+                <label class="muted small cinema-check-row" title="Uses YuNet mouth-motion + studio acoustic dryness (DRR) to distinguish off-screen Narrators from on-screen Characters, and separates & restores buried original-language speech when a narrator talks over an interviewee">
+                  <input type="checkbox" id="cinema-narrator-overlap" checked />
+                  🎙 Narrator Detection &amp; Overlap Restoration
+                </label>
+                <div class="field">
+                  <label for="cinema-overlap-mix">When Narrator Talks Over Character</label>
+                  <select id="cinema-overlap-mix">
+                    <option value="sequence" selected>Sequence Both Voices (Narrator + Restored)</option>
+                    <option value="dual_duck">Duck Narrator + Speak Restored Character</option>
+                    <option value="subtitles_only">Keep Narrator Audio + Restored Subtitles</option>
+                  </select>
+                </div>
                 <div style="display:flex;gap:6px;align-items:center;margin-top:4px;">
                   <input id="cinema-path-input" type="text" style="flex:1;min-width:120px;" placeholder="Server path (or paste in top bar)" />
                   <button type="button" class="btn btn-sm" id="cinema-start-path-btn">📂 Load</button>

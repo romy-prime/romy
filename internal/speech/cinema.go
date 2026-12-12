@@ -49,6 +49,10 @@ type CinemaConfig struct {
 	MaxSpeakers       int               `json:"max_speakers,omitempty"`        // Max distinct cast members to discover in Pass 1 (default 8)
 	SaveCastVoices      *bool             `json:"save_cast_voices,omitempty"`      // Permanently save generated synthetic voices to Voice Maker (default true)
 	ReuseExistingVoices *bool             `json:"reuse_existing_voices,omitempty"` // Reuse matching Voice Maker synthetic voices (~15 Hz) before creating duplicates (default true)
+	NarratorDetection   *bool             `json:"narrator_detection,omitempty"`    // Visual YuNet + acoustic studio-dryness Narrator vs On-Screen Character detection (default true)
+	SeparateOverlaps    *bool             `json:"separate_overlaps,omitempty"`     // Separate Narrator-over-Character overlaps & restore buried original-language speech (default true)
+	OverlapMixMode      string            `json:"overlap_mix_mode,omitempty"`      // "sequence" (default), "dual_duck", "subtitles_only"
+	LipReadAssist       bool              `json:"lip_read_assist,omitempty"`       // Optional AVSR visual lip-reading assist for muted close-ups
 	VoiceOverrides      map[string]string `json:"voice_overrides,omitempty"`       // Optional speaker_id -> custom:<slug> overrides
 	OllamaURL         string            `json:"-"`                             // populated by app.Service
 	PolishModel       string            `json:"-"`                             // populated by app.Service
@@ -164,9 +168,11 @@ type CinemaCapabilities struct {
 	HasRoFormer    bool   `json:"has_roformer"`
 	HasVoiceCloner bool   `json:"has_voice_cloner"`
 	HasOpenCV      bool   `json:"has_opencv"`
-	HasWav2Lip     bool   `json:"has_wav2lip"`
-	HasMuseTalk    bool   `json:"has_musetalk"`
-	CacheRoot      string `json:"cache_root"`
+	HasWav2Lip          bool   `json:"has_wav2lip"`
+	HasMuseTalk         bool   `json:"has_musetalk"`
+	HasOverlapSeparator bool   `json:"has_overlap_separator"`
+	HasLipReader        bool   `json:"has_lip_reader"`
+	CacheRoot           string `json:"cache_root"`
 }
 
 func (m *Manager) cinemaCacheRoot() string {
@@ -193,9 +199,11 @@ func (m *Manager) CinemaCapabilities() CinemaCapabilities {
 		HasRoFormer:    st.HasRoFormer,
 		HasVoiceCloner: st.HasVoiceCloner,
 		HasOpenCV:      st.HasOpenCV,
-		HasWav2Lip:     st.HasWav2Lip,
-		HasMuseTalk:    st.HasMuseTalk,
-		CacheRoot:      m.cinemaCacheRoot(),
+		HasWav2Lip:          st.HasWav2Lip,
+		HasMuseTalk:         st.HasMuseTalk,
+		HasOverlapSeparator: st.HasOverlapSeparator,
+		HasLipReader:        st.HasLipReader,
+		CacheRoot:           m.cinemaCacheRoot(),
 	}
 }
 
@@ -1302,12 +1310,14 @@ func (m *Manager) runCinemaPass1CastDiscovery(sess *cinemaSession) (string, bool
 
 	castRes, err := m.AnalyzeFullCast(ctx, AnalyzeFullCastRequest{
 		AudioPath:           fullWav,
+		VideoPath:           localSource,
 		WhisperModel:        sess.cfg.WhisperModel,
 		SourceLanguage:      sess.cfg.SourceLanguage,
 		Title:               sess.cfg.Title,
 		MaxSpeakers:         sess.cfg.MaxSpeakers,
 		SaveToVoiceMaker:    boolDefault(sess.cfg.SaveCastVoices, true),
 		ReuseExistingVoices: boolDefault(sess.cfg.ReuseExistingVoices, true),
+		NarratorDetection:   boolDefault(sess.cfg.NarratorDetection, true),
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -1461,10 +1471,15 @@ func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx 
 				DuckGain:        sess.cfg.DuckGain,
 				PolishDialogue:  boolDefault(sess.cfg.PolishDialogue, true),
 				IsoSync:         boolDefault(sess.cfg.IsoSync, true),
-				PreserveLength:  true,
-				ReturnSpeechBus: wantLipSync,
-				OllamaURL:       sess.cfg.OllamaURL,
-				PolishModel:     sess.cfg.PolishModel,
+				PreserveLength:    true,
+				ReturnSpeechBus:   wantLipSync,
+				VideoPath:         rawPath,
+				NarratorDetection: boolDefault(sess.cfg.NarratorDetection, true),
+				SeparateOverlaps:  boolDefault(sess.cfg.SeparateOverlaps, true),
+				OverlapMixMode:    nonEmptyStr(sess.cfg.OverlapMixMode, "sequence"),
+				LipReadAssist:     sess.cfg.LipReadAssist,
+				OllamaURL:         sess.cfg.OllamaURL,
+				PolishModel:       sess.cfg.PolishModel,
 			}
 			resp, dErr := m.Dub(ctx, dReq)
 			if dErr != nil {

@@ -27,6 +27,9 @@ var embeddedWorkerPy []byte
 //go:embed lipsync.py
 var embeddedLipSyncPy []byte
 
+//go:embed narrator.py
+var embeddedNarratorPy []byte
+
 const (
 	KokoroModelURL  = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx"
 	KokoroVoicesURL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
@@ -54,9 +57,11 @@ type Status struct {
 	HasRoFormer      bool     `json:"has_roformer"`
 	HasVoiceCloner   bool     `json:"has_voice_cloner"`
 	HasOpenCV        bool     `json:"has_opencv"`
-	HasWav2Lip       bool     `json:"has_wav2lip"`
-	HasMuseTalk      bool     `json:"has_musetalk"`
-	PythonBinary     string   `json:"python_binary,omitempty"`
+	HasWav2Lip          bool     `json:"has_wav2lip"`
+	HasMuseTalk         bool     `json:"has_musetalk"`
+	HasOverlapSeparator bool     `json:"has_overlap_separator"`
+	HasLipReader        bool     `json:"has_lip_reader"`
+	PythonBinary        string   `json:"python_binary,omitempty"`
 	VenvDir          string   `json:"venv_dir,omitempty"`
 	ModelsDir        string   `json:"models_dir,omitempty"`
 	Voices           []string `json:"voices"`
@@ -84,9 +89,14 @@ type DubRequest struct {
 	PolishDialogue bool    `json:"polish_dialogue,omitempty"` // translate via fast local CUDA LLM into natural spoken movie English
 	IsoSync        bool    `json:"iso_sync,omitempty"`        // isochronous mouth-duration matching (LLM target words + atempo/rubberband fit)
 	PreserveLength  bool    `json:"preserve_length,omitempty"`   // lock output WAV sample length to input chunk (zero A/V drift in Cinema mode)
-	ReturnSpeechBus bool    `json:"return_speech_bus,omitempty"` // also return isolated 16k mono English speech track for Stage 2 Neural Lip-Sync
-	OllamaURL       string  `json:"ollama_url,omitempty"`
-	PolishModel     string  `json:"polish_model,omitempty"`
+	ReturnSpeechBus   bool    `json:"return_speech_bus,omitempty"` // also return isolated 16k mono English speech track for Stage 2 Neural Lip-Sync
+	VideoPath         string  `json:"video_path,omitempty"`        // optional chunk video path for visual narrator & lip-envelope overlap matching
+	NarratorDetection bool    `json:"narrator_detection,omitempty"`
+	SeparateOverlaps  bool    `json:"separate_overlaps,omitempty"`
+	OverlapMixMode    string  `json:"overlap_mix_mode,omitempty"` // "sequence", "dual_duck", "subtitles_only"
+	LipReadAssist     bool    `json:"lip_read_assist,omitempty"`
+	OllamaURL         string  `json:"ollama_url,omitempty"`
+	PolishModel       string  `json:"polish_model,omitempty"`
 }
 
 // LipSyncChunkRequest drives Stage 2 Neural Lip-Sync on one video chunk using clean dubbed dialogue audio.
@@ -145,6 +155,10 @@ type CustomVoice struct {
 // voice analysis, mapped to a unique tagged synthetic Voice Maker profile.
 type CastMember struct {
 	SpeakerID      string    `json:"speaker_id"`
+	Role           string    `json:"role,omitempty"`           // "character" or "narrator"
+	RoleReason     string    `json:"role_reason,omitempty"`    // e.g. "off-screen voice-over (4% face visible)"
+	OnScreenRatio  float64   `json:"on_screen_ratio,omitempty"`
+	StudioDryness  float64   `json:"studio_dryness,omitempty"`
 	VoiceID        string    `json:"voice_id"`
 	VoiceSlug      string    `json:"voice_slug,omitempty"`
 	VoiceName      string    `json:"voice_name"`
@@ -170,12 +184,14 @@ type CastMember struct {
 // AnalyzeFullCastRequest runs Pass 1 whole-title voice discovery & synthetic cast generation.
 type AnalyzeFullCastRequest struct {
 	AudioPath           string
+	VideoPath           string
 	WhisperModel        string
 	SourceLanguage      string
 	Title               string
 	MaxSpeakers         int
 	SaveToVoiceMaker    bool
 	ReuseExistingVoices bool
+	NarratorDetection   bool
 }
 
 // AnalyzeFullCastResponse returns the resolved whole-title cast and updated Voice Maker library.
@@ -202,16 +218,19 @@ type SynthesizeRequest struct {
 
 // DubSegment describes one speaker-tagged translated utterance inside a chunk/file.
 type DubSegment struct {
-	Start          float64 `json:"start"`
-	End            float64 `json:"end"`
-	Text           string  `json:"text"`
-	SourceText     string  `json:"source_text,omitempty"`
-	SpeakerID      string  `json:"speaker_id"`
-	Voice          string  `json:"voice"`
-	VoiceEngine    string  `json:"voice_engine,omitempty"`
-	SpeakerChanged bool    `json:"speaker_changed"`
-	PitchHz        float64 `json:"pitch_hz,omitempty"`
-	TTSError       string  `json:"tts_error,omitempty"`
+	Start               float64 `json:"start"`
+	End                 float64 `json:"end"`
+	Text                string  `json:"text"`
+	SourceText          string  `json:"source_text,omitempty"`
+	SpeakerID           string  `json:"speaker_id"`
+	Role                string  `json:"role,omitempty"` // "character", "narrator", "restored_character"
+	Voice               string  `json:"voice"`
+	VoiceEngine         string  `json:"voice_engine,omitempty"`
+	RestoredFromOverlap bool    `json:"restored_from_overlap,omitempty"`
+	OverlapSeparator    string  `json:"overlap_separator,omitempty"`
+	SpeakerChanged      bool    `json:"speaker_changed"`
+	PitchHz             float64 `json:"pitch_hz,omitempty"`
+	TTSError            string  `json:"tts_error,omitempty"`
 }
 
 // DubResponse returns translated English text, speaker tracking metadata, and synthesized WAV audio.
@@ -291,6 +310,10 @@ func (m *Manager) lipSyncScriptPath() string {
 	return filepath.Join(m.runtimesRoot, "speech", "lipsync.py")
 }
 
+func (m *Manager) narratorScriptPath() string {
+	return filepath.Join(m.runtimesRoot, "speech", "narrator.py")
+}
+
 func (m *Manager) installMarkerPath() string {
 	return filepath.Join(m.venvDir(), ".romy-speech-installed")
 }
@@ -330,6 +353,8 @@ func (m *Manager) Status() Status {
 	hasOpenCV := false
 	hasWav2Lip := false
 	hasMuseTalk := false
+	hasOverlapSep := false
+	hasLipReader := false
 	if installed {
 		if matches, _ := filepath.Glob(filepath.Join(m.venvDir(), "lib", "python*", "site-packages", "audio_separator")); len(matches) > 0 {
 			hasScrubber = true
@@ -354,6 +379,14 @@ func (m *Manager) Status() Status {
 				hasMuseTalk = true
 			}
 		}
+		if sbMatches, _ := filepath.Glob(filepath.Join(m.venvDir(), "lib", "python*", "site-packages", "speechbrain")); len(sbMatches) > 0 {
+			if ckpts, _ := filepath.Glob(filepath.Join(m.modelsDir, "overlap-sep", "sepformer-whamr16k", "*.ckpt")); len(ckpts) > 0 {
+				hasOverlapSep = true
+			}
+		}
+		if avMatches, _ := filepath.Glob(filepath.Join(m.modelsDir, "avsr", "*")); len(avMatches) > 0 {
+			hasLipReader = true
+		}
 	}
 
 	note := "Ready for real-time foreign-language audio translation with automatic speaker-change voice shifting (faster-whisper + Kokoro-82M)."
@@ -375,8 +408,10 @@ func (m *Manager) Status() Status {
 		HasRoFormer:      hasRoFormer,
 		HasVoiceCloner:   hasVoiceCloner,
 		HasOpenCV:        hasOpenCV,
-		HasWav2Lip:       hasWav2Lip,
-		HasMuseTalk:      hasMuseTalk,
+		HasWav2Lip:          hasWav2Lip,
+		HasMuseTalk:         hasMuseTalk,
+		HasOverlapSeparator: hasOverlapSep,
+		HasLipReader:        hasLipReader,
 		PythonBinary:     pyHost,
 		VenvDir:          m.venvDir(),
 		ModelsDir:        m.modelsDir,
@@ -425,6 +460,9 @@ func (m *Manager) Install(ctx context.Context, onProgress func(pct float64, msg 
 	}
 	if err := os.WriteFile(m.lipSyncScriptPath(), embeddedLipSyncPy, 0o750); err != nil {
 		return fmt.Errorf("write lipsync helper script: %w", err)
+	}
+	if err := os.WriteFile(m.narratorScriptPath(), embeddedNarratorPy, 0o750); err != nil {
+		return fmt.Errorf("write narrator helper script: %w", err)
 	}
 
 	if _, err := os.Stat(m.venvPython()); err != nil {
@@ -679,6 +717,63 @@ print("MUSETALK_OK")`, hfCache, lsDir)
 	return nil
 }
 
+// InstallOverlapSeparator installs SpeechBrain + SepFormer-WHAMR-16k (~110 MB)
+// into Romy's managed speech-venv for 2-speaker Narrator-over-Character vocal separation.
+func (m *Manager) InstallOverlapSeparator(ctx context.Context, onProgress func(pct float64, msg string)) error {
+	report := func(pct float64, msg string) {
+		if onProgress != nil {
+			onProgress(pct, msg)
+		}
+	}
+	if _, err := os.Stat(m.venvPython()); err != nil {
+		return errors.New("install the base Live Speech Engine first before adding the Overlap Speech Separator")
+	}
+
+	report(12, "Installing SpeechBrain (2-speaker neural overlap separator) into speech-venv…")
+	pipBin := filepath.Join(m.venvDir(), "bin", "pip")
+	pipArgs := []string{"install", "--upgrade", "--no-cache-dir", "speechbrain", "huggingface-hub"}
+	pipCmd := exec.CommandContext(ctx, pipBin, pipArgs...)
+	if ldPath := m.buildCUDALibraryPath(); ldPath != "" {
+		pipCmd.Env = setEnvVar(append([]string(nil), os.Environ()...), "LD_LIBRARY_PATH", ldPath)
+	}
+	if out, err := pipCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("install speechbrain: %w (%s)", err, tailLines(string(out), 8))
+	}
+
+	sepDir := filepath.Join(m.modelsDir, "overlap-sep", "sepformer-whamr16k")
+	if err := os.MkdirAll(sepDir, 0o750); err != nil {
+		return err
+	}
+
+	report(55, "Downloading SepFormer-WHAMR-16k (~110 MB) for Narrator-over-Character separation…")
+	hfCache := filepath.Join(m.modelsDir, "hf-cache")
+	_ = os.MkdirAll(hfCache, 0o750)
+	dlScript := fmt.Sprintf(`import os
+os.environ["HF_HOME"] = %q
+from huggingface_hub import snapshot_download
+snapshot_download("speechbrain/sepformer-whamr16k", local_dir=%q)
+print("SEPFORMER_OK")`, hfCache, sepDir)
+	dlCmd := exec.CommandContext(ctx, m.venvPython(), "-c", dlScript)
+	if ldPath := m.buildCUDALibraryPath(); ldPath != "" {
+		dlCmd.Env = setEnvVar(append([]string(nil), os.Environ()...), "LD_LIBRARY_PATH", ldPath)
+	}
+	if out, err := dlCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("download sepformer-whamr16k: %w (%s)", err, tailLines(string(out), 8))
+	}
+
+	report(92, "Verifying SepFormer overlap separator…")
+	chk := exec.CommandContext(ctx, m.venvPython(), "-c", "import speechbrain; print('SB_OK', speechbrain.__version__)")
+	if out, err := chk.CombinedOutput(); err != nil {
+		return fmt.Errorf("verify speechbrain: %w (%s)", err, tailLines(string(out), 6))
+	}
+
+	m.mu.Lock()
+	m.stopLocked()
+	m.mu.Unlock()
+	report(100, "2-Speaker Overlap Separator (SepFormer-WHAMR-16k) ready!")
+	return nil
+}
+
 // LipSyncChunk runs Stage 2 Neural Lip-Sync (Active Speaker Detection + Wav2Lip-GAN / MuseTalk 1.5)
 // on a single video chunk driven by clean dubbed English dialogue audio.
 func (m *Manager) LipSyncChunk(ctx context.Context, req LipSyncChunkRequest) (LipSyncChunkResponse, error) {
@@ -741,9 +836,14 @@ func (m *Manager) Dub(ctx context.Context, req DubRequest) (DubResponse, error) 
 		"duck_gain":        req.DuckGain,
 		"polish_dialogue":   req.PolishDialogue,
 		"iso_sync":          req.IsoSync,
-		"preserve_length":   req.PreserveLength,
-		"return_speech_bus": req.ReturnSpeechBus,
-		"ollama_url":        strings.TrimSpace(req.OllamaURL),
+		"preserve_length":    req.PreserveLength,
+		"return_speech_bus":  req.ReturnSpeechBus,
+		"video_path":         strings.TrimSpace(req.VideoPath),
+		"narrator_detection": req.NarratorDetection,
+		"separate_overlaps":  req.SeparateOverlaps,
+		"overlap_mix_mode":   nonEmptyStr(req.OverlapMixMode, "sequence"),
+		"lip_read_assist":    req.LipReadAssist,
+		"ollama_url":         strings.TrimSpace(req.OllamaURL),
 		"polish_model":     strings.TrimSpace(req.PolishModel),
 	}
 	raw, err := m.callWorker(ctx, payload)
@@ -955,12 +1055,14 @@ func (m *Manager) AnalyzeFullCast(ctx context.Context, req AnalyzeFullCastReques
 	raw, err := m.callWorker(ctx, map[string]any{
 		"action":                "analyze_full_cast",
 		"audio_path":            req.AudioPath,
+		"video_path":            strings.TrimSpace(req.VideoPath),
 		"whisper_model":         nonEmptyStr(req.WhisperModel, "small"),
 		"source_language":       strings.TrimSpace(req.SourceLanguage),
 		"title":                 strings.TrimSpace(req.Title),
 		"max_speakers":          maxSp,
 		"save_to_voice_maker":   req.SaveToVoiceMaker,
 		"reuse_existing_voices": req.ReuseExistingVoices,
+		"narrator_detection":    req.NarratorDetection,
 	})
 	if err != nil {
 		return AnalyzeFullCastResponse{}, err
@@ -1110,6 +1212,9 @@ func (m *Manager) ensureWorkerLocked(ctx context.Context) error {
 	}
 	if err := os.WriteFile(m.lipSyncScriptPath(), embeddedLipSyncPy, 0o750); err != nil {
 		return fmt.Errorf("write lipsync helper script: %w", err)
+	}
+	if err := os.WriteFile(m.narratorScriptPath(), embeddedNarratorPy, 0o750); err != nil {
+		return fmt.Errorf("write narrator helper script: %w", err)
 	}
 
 	cmd := exec.Command(m.venvPython(), "-u", m.workerScriptPath(), m.modelsDir)

@@ -619,6 +619,7 @@ class SpeakerTracker:
                 "locked": True,
                 "locked_voice": voice_id,
                 "locked_name": str(cp.get("voice_name") or voice_id),
+                "role": str(cp.get("role") or "character"),
                 "twin_recipe": None,
                 "twin_pitch": 0.0,
                 "ref_chunks": [],
@@ -1258,7 +1259,30 @@ class SpeechWorker:
         self.qwen_tts_device = ""
         self.qwen_tts_failed = False
         self.lipsync = None
+        self.overlap_sep = None
+        self.lip_reader = None
         self.tracker = SpeakerTracker()
+
+    def ensure_narrator_mod(self):
+        script_dir = str(Path(__file__).resolve().parent)
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        import narrator
+        return narrator
+
+    def ensure_overlap_sep(self):
+        if self.overlap_sep is not None:
+            return self.overlap_sep
+        nar = self.ensure_narrator_mod()
+        self.overlap_sep = nar.OverlapSpeechSeparator(str(self.models_dir))
+        return self.overlap_sep
+
+    def ensure_lip_reader(self):
+        if self.lip_reader is not None:
+            return self.lip_reader
+        nar = self.ensure_narrator_mod()
+        self.lip_reader = nar.VisualLipReader(str(self.models_dir))
+        return self.lip_reader
 
     def ensure_lipsync(self):
         if self.lipsync is not None:
@@ -1279,6 +1303,8 @@ class SpeechWorker:
             self.separator = None
             self.separator_model_name = ""
             self.dereverb_separator = None
+            if self.overlap_sep is not None:
+                self.overlap_sep.unload()
             for sp in self.tracker.speakers:
                 sp["clone_prompt"] = None
             gc.collect()
@@ -1733,6 +1759,18 @@ class SpeechWorker:
         source_lang = (req.get("source_language", "") or "").strip() or None
         voice_mode = (req.get("voice", "auto") or "auto").strip()
         speed = float(req.get("speed", 1.08) or 1.08)
+        video_path = (req.get("video_path") or "").strip()
+        narrator_detection = bool(req.get("narrator_detection", False))
+        separate_overlaps = bool(req.get("separate_overlaps", False))
+        overlap_mix_mode = (req.get("overlap_mix_mode") or "sequence").strip().lower()
+        lip_read_assist = bool(req.get("lip_read_assist", False))
+        chunk_visual_tl = None
+        if video_path and (narrator_detection or separate_overlaps) and Path(video_path).exists():
+            try:
+                nar_mod = self.ensure_narrator_mod()
+                chunk_visual_tl = nar_mod.extract_visual_mouth_timeline(video_path, str(self.models_dir), sample_fps=5.0)
+            except Exception:
+                chunk_visual_tl = None
         do_tts = bool(req.get("synthesize", True))
         do_scrub = bool(req.get("scrub_vocals", False))
         voice_gain = float(req.get("voice_gain", 0.78) or 0.78)
@@ -1888,12 +1926,25 @@ class SpeechWorker:
             last_voice = sp_voice
             combined_texts.append(txt)
             seg_engine = "kokoro"
+            seg_role = (sp_obj.get("role") if sp_obj is not None else None) or "character"
+            seg_mouth_motion = -1.0
+            seg_face_ratio = -1.0
+            if chunk_visual_tl and chunk_visual_tl.get("ok"):
+                try:
+                    nar_mod = self.ensure_narrator_mod()
+                    seg_face_ratio, seg_mouth_motion = nar_mod.query_mouth_activity(chunk_visual_tl, float(seg.start), float(seg.end))
+                    if narrator_detection and not (sp_obj and sp_obj.get("locked")):
+                        dry = nar_mod.compute_studio_dryness(seg_wave, 16000)
+                        seg_role, _ = nar_mod.classify_speaker_role(seg_face_ratio, seg_mouth_motion, dry)
+                except Exception:
+                    pass
             seg_entry = {
                 "start": round(float(seg.start), 2),
                 "end": round(float(seg.end), 2),
                 "text": txt,
                 "source_text": src_txt,
                 "speaker_id": sp_id,
+                "role": seg_role,
                 "voice": sp_voice,
                 "speaker_changed": changed,
                 "pitch_hz": f0,
@@ -1962,6 +2013,92 @@ class SpeechWorker:
                 except Exception as tts_err:
                     seg_entry["tts_error"] = str(tts_err)
             out_segments.append(seg_entry)
+
+            # Overlapping Narrator-over-Character Separation & Original-Language Restoration!
+            if (
+                separate_overlaps
+                and seg_dur >= 1.1
+                and seg_wave.size >= 16000
+                and chunk_visual_tl
+                and chunk_visual_tl.get("ok")
+                and seg_face_ratio >= 0.35
+                and seg_mouth_motion >= 0.14
+            ):
+                try:
+                    nar_mod = self.ensure_narrator_mod()
+                    seg_dry = nar_mod.compute_studio_dryness(seg_wave, 16000)
+                    if seg_role == "narrator" or seg_dry >= 0.60:
+                        sep = self.ensure_overlap_sep()
+                        stem_a, stem_b, sep_eng = sep.separate_two_speakers(seg_wave, None)
+                        on_idx, _, _ = nar_mod.correlate_mouth_with_stems(
+                            chunk_visual_tl, float(seg.start), float(seg.end), stem_a, stem_b, 16000
+                        )
+                        restored_wave = stem_a if on_idx == 0 else stem_b
+                        r_rms = float(np.sqrt(np.mean(restored_wave * restored_wave)) + 1e-8)
+                        if r_rms >= 0.012:
+                            r_iter, _ = self.whisper_model.transcribe(
+                                restored_wave,
+                                task="transcribe" if use_llm_translate else task,
+                                language=detected_lang or source_lang,
+                                beam_size=1,
+                                vad_filter=True,
+                                condition_on_previous_text=False,
+                                no_speech_threshold=0.62,
+                                log_prob_threshold=-0.95,
+                            )
+                            r_raw = " ".join((rs.text or "").strip() for rs in r_iter if (rs.text or "").strip()).strip()
+                            if r_raw and not is_gibberish_transcript(r_raw):
+                                # Deduplicate: ensure restored on-screen speech is distinct from the narrator's words
+                                nar_words = set(src_txt.lower().split())
+                                res_words = set(r_raw.lower().split())
+                                overlap_ratio = len(nar_words.intersection(res_words)) / float(max(1, len(res_words)))
+                                if overlap_ratio < 0.70 and len(r_raw) >= 4:
+                                    r_en = r_raw
+                                    if use_llm_translate:
+                                        pol = self.polish_spoken_english_line(r_raw, detected_lang or source_lang or "", ollama_url, polish_model, seg_dur)
+                                        if pol:
+                                            r_en = pol
+                                    # Pick a distinct on-screen character voice (prefer non-narrator locked speaker or alternate Kokoro voice)
+                                    char_voice = FEMALE_VOICES[0] if sp_voice in MALE_VOICES else MALE_VOICES[0]
+                                    char_sp_id = "On-Screen Speaker"
+                                    for cand in self.tracker.speakers:
+                                        if cand.get("role") != "narrator" and cand.get("id") != sp_id:
+                                            char_voice = cand.get("locked_voice") or cand.get("voice") or char_voice
+                                            char_sp_id = cand.get("id") or char_sp_id
+                                            break
+                                    restored_entry = {
+                                        "start": round(float(seg.start), 2),
+                                        "end": round(float(seg.end), 2),
+                                        "text": r_en,
+                                        "source_text": r_raw,
+                                        "speaker_id": char_sp_id,
+                                        "role": "restored_character",
+                                        "voice": char_voice,
+                                        "voice_engine": "kokoro-restored-overlap",
+                                        "restored_from_overlap": True,
+                                        "overlap_separator": sep_eng,
+                                        "speaker_changed": True,
+                                        "pitch_hz": 0.0,
+                                    }
+                                    if do_tts and overlap_mix_mode in ("sequence", "dual_duck"):
+                                        try:
+                                            self.ensure_kokoro()
+                                            sv, ps = self.resolve_voice_style_and_pitch(char_voice)
+                                            r_tts, r_sr = self.create_voice_samples(r_en, sv, speed=speed, pitch_semitones=ps)
+                                            if iso_sync:
+                                                r_tts = apply_tempo_fit_samples(r_tts, r_sr, max(0.8, seg_dur))
+                                            if do_scrub:
+                                                place_t = float(seg.end) + 0.08 if overlap_mix_mode == "sequence" else float(seg.start) + 0.12
+                                                overlay_segments.append((place_t, r_tts.astype(np.float32), r_sr, restored_wave))
+                                        except Exception:
+                                            pass
+                                    out_segments.append(restored_entry)
+                                    srt_idx2 = len(out_segments)
+                                    srt_lines.append(
+                                        f"{srt_idx2}\n{format_srt_timestamp(seg.start)} --> {format_srt_timestamp(seg.end)}\n[Restored · {char_sp_id}] {r_en}\n"
+                                    )
+                except Exception as ov_err:
+                    sys.stderr.write(f"[romy-narrator] overlap restoration skipped: {ov_err}\n")
 
         wav_b64 = ""
         speech_wav_b64 = ""
@@ -2039,12 +2176,24 @@ class SpeechWorker:
         t0 = time.perf_counter()
         audio_path = (req.get("audio_path") or "").strip()
         audio_b64 = (req.get("audio_base64") or "").strip()
+        video_path = (req.get("video_path") or "").strip()
         whisper_model = (req.get("whisper_model") or "small").strip()
         src_lang = (req.get("source_language") or "").strip() or None
         title = (req.get("title") or "").strip()
         max_speakers = max(1, min(12, int(req.get("max_speakers", 8) or 8)))
         save_to_maker = bool(req.get("save_to_voice_maker", True))
         reuse_existing = bool(req.get("reuse_existing_voices", True))
+        narrator_detection = bool(req.get("narrator_detection", True))
+
+        visual_tl = None
+        nar_mod = None
+        if narrator_detection:
+            try:
+                nar_mod = self.ensure_narrator_mod()
+                if video_path and Path(video_path).exists():
+                    visual_tl = nar_mod.extract_visual_mouth_timeline(video_path, str(self.models_dir), sample_fps=4.0)
+            except Exception as tl_err:
+                sys.stderr.write(f"[romy-narrator] visual timeline skipped: {tl_err}\n")
 
         if audio_path and Path(audio_path).exists():
             samples, sr = sf.read(audio_path, dtype="float32", always_2d=False)
@@ -2142,11 +2291,13 @@ class SpeechWorker:
                 vec, f0, brightness, f0_spread = extract_voice_fingerprint(seg_wave, 16000)
                 if vec is None:
                     continue
+                dryness = nar_mod.compute_studio_dryness(seg_wave, 16000) if nar_mod is not None else 0.5
                 utterances.append({
                     "vec": vec,
                     "f0": float(f0),
                     "brightness": float(brightness),
                     "f0_spread": float(f0_spread),
+                    "dryness": float(dryness),
                     "start": round(w_start + float(seg.start), 2),
                     "end": round(w_start + float(seg.end), 2),
                     "text": txt,
@@ -2184,6 +2335,25 @@ class SpeechWorker:
                 best_quote = items[0]["text"]
 
             gender, age_group, timbre = classify_voice_traits(f0_med, br_med, sp_med)
+            dry_med = round(float(np.median([x.get("dryness", 0.5) for x in items])), 3)
+            on_screen_ratio = -1.0
+            mean_mouth = -1.0
+            role = "character"
+            role_reason = "on-screen dialogue"
+            if nar_mod is not None:
+                if visual_tl and visual_tl.get("ok"):
+                    f_ratios = []
+                    m_scores = []
+                    for x in items:
+                        fr, mm = nar_mod.query_mouth_activity(visual_tl, x["start"], x["end"])
+                        if fr >= 0.0:
+                            f_ratios.append(fr)
+                            m_scores.append(mm)
+                    if f_ratios:
+                        on_screen_ratio = round(float(np.mean(f_ratios)), 3)
+                        mean_mouth = round(float(np.mean(m_scores)), 3)
+                role, role_reason = nar_mod.classify_speaker_role(on_screen_ratio, mean_mouth, dry_med)
+
             reused = False
             match_note = ""
             voice_entry = None
@@ -2215,6 +2385,8 @@ class SpeechWorker:
                     existing_slugs=existing_slugs,
                 )
                 existing_slugs.add(voice_entry["slug"])
+                if role == "narrator" and "narrator" not in voice_entry.get("tags", []):
+                    voice_entry["tags"] = list(voice_entry.get("tags") or []) + ["narrator"]
                 match_note = f"Newly synthesized ({gender} · {age_group} · {timbre})"
                 if save_to_maker:
                     (self.custom_voices_dir() / f"{voice_entry['slug']}.json").write_text(
@@ -2226,6 +2398,10 @@ class SpeechWorker:
 
             cast_profiles.append({
                 "speaker_id": f"Speaker {idx + 1}",
+                "role": role,
+                "role_reason": role_reason,
+                "on_screen_ratio": on_screen_ratio if on_screen_ratio >= 0.0 else 0.0,
+                "studio_dryness": dry_med,
                 "voice_id": voice_entry["id"],
                 "voice_slug": voice_entry.get("slug", ""),
                 "voice_name": voice_entry["name"],

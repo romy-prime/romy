@@ -59,7 +59,7 @@ func (s *Service) SpeechStatus() (speech.Status, *jobs.Job) {
 	var activeJob *jobs.Job
 	if s.Jobs != nil {
 		for _, j := range s.Jobs.List("", 15) {
-			if j.Type == "speech.install" || j.Type == "speech.install_pro" || j.Type == "speech.install_lipsync" {
+			if j.Type == "speech.install" || j.Type == "speech.install_pro" || j.Type == "speech.install_lipsync" || j.Type == "speech.install_overlap" {
 				cp := j
 				activeJob = &cp
 				break
@@ -288,6 +288,68 @@ func (s *Service) InstallLipSyncPack(engine string) (jobs.Job, error) {
 		})
 	}()
 
+	return job, nil
+}
+
+// InstallOverlapSeparator installs SpeechBrain + SepFormer-WHAMR-16k (~110 MB)
+// for 2-speaker Narrator-over-Character vocal separation & buried-speech restoration.
+func (s *Service) InstallOverlapSeparator() (jobs.Job, error) {
+	if s == nil || s.Jobs == nil {
+		return jobs.Job{}, errors.New("job manager is not initialized")
+	}
+	mgr := s.speechManager()
+	if mgr == nil {
+		return jobs.Job{}, errors.New("speech manager is unavailable")
+	}
+	for _, j := range s.Jobs.List("", 15) {
+		if j.Type == "speech.install_overlap" && (j.Status == "queued" || j.Status == "running") {
+			return j, nil
+		}
+	}
+	name := "Install 2-Speaker Overlap Separator (SpeechBrain SepFormer-WHAMR-16k)"
+	job, err := s.Jobs.Create(jobs.Job{
+		Type:    "speech.install_overlap",
+		Name:    name,
+		Status:  "queued",
+		Message: "Preparing SpeechBrain + SepFormer-WHAMR-16k (~110 MB)…",
+	})
+	if err != nil {
+		return jobs.Job{}, err
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		s.pullsMu.Lock()
+		s.pullCancels[job.ID] = cancel
+		s.pullsMu.Unlock()
+		defer func() {
+			cancel()
+			s.pullsMu.Lock()
+			delete(s.pullCancels, job.ID)
+			s.pullsMu.Unlock()
+		}()
+		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+			j.Status = "running"
+			j.StartedAt = time.Now().UTC()
+		})
+		installErr := mgr.InstallOverlapSeparator(ctx, func(pct float64, msg string) {
+			_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+				j.Progress = pct
+				j.Message = msg
+			})
+		})
+		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+			if installErr != nil {
+				j.Status = "failed"
+				j.Error = installErr.Error()
+				j.Message = "Overlap separator install failed"
+			} else {
+				j.Status = "succeeded"
+				j.Progress = 100
+				j.Message = name + " ready!"
+			}
+			j.FinishedAt = time.Now().UTC()
+		})
+	}()
 	return job, nil
 }
 

@@ -50,6 +50,18 @@ func (s *Server) installCinemaProPack(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) installOverlapPack(w http.ResponseWriter, r *http.Request) {
+	job, err := s.app.InstallOverlapSeparator()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":  true,
+		"job": job,
+	})
+}
+
 func (s *Server) installLipSyncPack(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Engine string `json:"engine"`
@@ -480,6 +492,18 @@ func (s *Server) startCinemaUpload(w http.ResponseWriter, r *http.Request) {
 		rv := !strings.EqualFold(rawReuse, "false") && rawReuse != "0"
 		cfg.ReuseExistingVoices = &rv
 	}
+	if rawNar := strings.TrimSpace(r.FormValue("narrator_detection")); rawNar != "" {
+		nv := !strings.EqualFold(rawNar, "false") && rawNar != "0"
+		cfg.NarratorDetection = &nv
+	}
+	if rawSep := strings.TrimSpace(r.FormValue("separate_overlaps")); rawSep != "" {
+		sv := !strings.EqualFold(rawSep, "false") && rawSep != "0"
+		cfg.SeparateOverlaps = &sv
+	}
+	if rawMix := strings.TrimSpace(r.FormValue("overlap_mix_mode")); rawMix != "" {
+		cfg.OverlapMixMode = rawMix
+	}
+	cfg.LipReadAssist = strings.EqualFold(strings.TrimSpace(r.FormValue("lip_read_assist")), "true") || strings.TrimSpace(r.FormValue("lip_read_assist")) == "1"
 	if rawMax := strings.TrimSpace(r.FormValue("max_speakers")); rawMax != "" {
 		if n, err := strconv.Atoi(rawMax); err == nil && n > 0 {
 			cfg.MaxSpeakers = n
