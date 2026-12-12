@@ -163,6 +163,14 @@ func RecommendForTask(task string, pipes []LivePipe, coachBackendID, coachModel 
 				})
 				continue
 			}
+			if isGrammarModel(modelID) && pipelineID != "text.proofread" {
+				unsuitable = append(unsuitable, CoachCandidateRow{
+					BackendID: p.BackendID, DisplayLabel: p.DisplayLabel, ComputeTag: p.ComputeTag,
+					Model: modelID, Selectable: false,
+					Reason: "Grammar/typo specialist model (reserved for input cleanup and proofreading)",
+				})
+				continue
+			}
 
 			score := 20
 			reasons := make([]string, 0, 4)
@@ -242,6 +250,9 @@ func RecommendForTask(task string, pipes []LivePipe, coachBackendID, coachModel 
 			if isVisionOnlyModel(modelID) && (pipelineID == "chat.general" || pipelineID == "code.assist" || pipelineID == "text.proofread") {
 				score -= 45
 				reasons = append(reasons, "vision-specialized model (reserved for visual analysis)")
+			} else if pipelineID == "text.proofread" && isGrammarModel(modelID) {
+				score += 55
+				reasons = append(reasons, "dedicated grammar & typo specialist")
 			} else if pipelineID == "code.assist" && isCodeModel(modelID) {
 				score += 35
 				reasons = append(reasons, "code-specialized model")
@@ -324,9 +335,12 @@ func countOtherActiveModels(p LivePipe, candidateModel, coachBackendID, coachMod
 		if trimmed == "" || strings.EqualFold(trimmed, strings.TrimSpace(candidateModel)) {
 			continue
 		}
-		// Holding the lightweight Coach model cached on its assigned pipe does not
-		// block interactive chat routing onto that fast GPU pipe.
+		// Holding lightweight pre-processing helpers (Coach or grammar cleaner)
+		// cached on a GPU pipe does not block interactive chat routing onto it.
 		if p.BackendID == coachBackendID && coachModel != "" && strings.EqualFold(trimmed, strings.TrimSpace(coachModel)) {
+			continue
+		}
+		if isGrammarModel(trimmed) {
 			continue
 		}
 		count++
@@ -396,6 +410,16 @@ func chatCapabilitySizeBonus(modelID string) int {
 		bonus += 3
 	}
 	return bonus
+}
+
+func isGrammarModel(modelID string) bool {
+	l := strings.ToLower(modelID)
+	for _, m := range []string{"grmr", "coedit", "fauxpaslife/properly", ":properly"} {
+		if strings.Contains(l, m) {
+			return true
+		}
+	}
+	return false
 }
 
 func isVisionOnlyModel(modelID string) bool {

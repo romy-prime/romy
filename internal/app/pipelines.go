@@ -308,6 +308,14 @@ func (s *Service) evaluatePipelinesWithCatalogue(catalogue modelcatalog.Snapshot
 					))
 					continue
 				}
+				if pipeline.Modality == "text" && pipeline.ID != "text.proofread" && looksLikeGrammarOnlyModel(modelID) {
+					unsuitable = append(unsuitable, makeCandidate(
+						ownership, modelID, false,
+						"Grammar/proofreading specialist model (reserved for input cleanup and text.proofread)",
+						"model name classification", 0,
+					))
+					continue
+				}
 
 				score, reason, evidence := scoreCandidate(pipeline, backend, ownership, modelID, obs, hasObs)
 				suitable = append(suitable, makeCandidate(
@@ -454,7 +462,7 @@ func (s *Service) ExecutePipeline(ctx context.Context, req PipelineExecuteReques
 	case connectors.ChatOperationID:
 		messages := make([]connectors.ChatMessage, 0, len(req.Messages)+2)
 		systemPrompt := strings.TrimSpace(req.System)
-		if systemPrompt == "" {
+		if systemPrompt == "" && !(pipelineID == "text.proofread" && looksLikeGrammarOnlyModel(selectedModel)) {
 			systemPrompt = eval.Pipeline.DefaultSystem
 		}
 		enrichedSystem, recalled := s.enrichChatSystemPrompt(ctx, req, pipelineID, systemPrompt)
@@ -634,8 +642,18 @@ func looksLikeVisionOnlyModel(modelID string) bool {
 	return false
 }
 
+func looksLikeGrammarOnlyModel(modelID string) bool {
+	lower := strings.ToLower(modelID)
+	for _, marker := range []string{"grmr", "coedit", "fauxpaslife/properly", ":properly"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func looksLikeGeneralChatModel(modelID string) bool {
-	if looksLikeCodeModel(modelID) || looksLikeEmbeddingOnlyModel(modelID) || looksLikeVisionOnlyModel(modelID) {
+	if looksLikeCodeModel(modelID) || looksLikeEmbeddingOnlyModel(modelID) || looksLikeVisionOnlyModel(modelID) || looksLikeGrammarOnlyModel(modelID) {
 		return false
 	}
 	lower := strings.ToLower(modelID)
@@ -687,6 +705,9 @@ func scoreCandidate(
 	if looksLikeVisionOnlyModel(modelID) && pipeline.Modality == "text" {
 		score -= 35
 		reasons = append(reasons, "vision-specialized model")
+	} else if pipeline.ID == "text.proofread" && looksLikeGrammarOnlyModel(modelID) {
+		score += 55
+		reasons = append(reasons, "dedicated grammar & typo specialist")
 	} else if pipeline.PrefersCode && looksLikeCodeModel(modelID) {
 		score += 40
 		reasons = append(reasons, "code-specialized model")

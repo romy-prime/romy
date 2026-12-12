@@ -34,14 +34,26 @@ func (s *Service) resolveOrchestratedPipeline(
 
 	// 1. Apply deterministic tech/typo pre-cleaning so obvious slips like
 	// "opinout" -> "pinout" or "getnoo-kernel" -> "gentoo-kernel" can never be
-	// misread by Coach or the answering LLM as "opinion" or "noo-kernel".
+	// misread by grammar models, Coach, or the answering LLM.
 	preCleaned := prompt
 	cleanedApplied := false
+	grammarCleaned := false
 	if prompt != "" && !strings.Contains(prompt, "```") && !looksLikeExplicitProofreadRequest(prompt) {
 		if fixed := repairKnownTechTypos(prompt); fixed != "" && fixed != prompt {
 			preCleaned = fixed
 			effectivePrompt = fixed
 			cleanedApplied = true
+		}
+		// 1b. If a dedicated Grammar/Typo/Punctuation specialist (e.g. GRMR-V3 or an
+		// explicit text.proofread assignment) is installed, run a fast single-turn
+		// grammar & punctuation cleanup pass (~130ms on CUDA) before Coach routing.
+		if gecText, ok := s.cleanInputWithGrammarModel(ctx, preCleaned, refreshedEvals); ok && gecText != "" {
+			if gecText != preCleaned {
+				preCleaned = gecText
+				effectivePrompt = gecText
+				cleanedApplied = true
+			}
+			grammarCleaned = true
 		}
 	}
 
@@ -57,7 +69,7 @@ func (s *Service) resolveOrchestratedPipeline(
 			if intentPipeline == "media.image.generate" && cleanedImgPrompt != "" {
 				effectivePrompt = cleanedImgPrompt
 				cleanedApplied = true
-			} else if intentPipeline != "text.proofread" && cleanedText != "" && !strings.EqualFold(cleanedText, preCleaned) {
+			} else if intentPipeline != "text.proofread" && !grammarCleaned && cleanedText != "" && !strings.EqualFold(cleanedText, preCleaned) {
 				effectivePrompt = cleanedText
 				cleanedApplied = true
 			}
@@ -65,7 +77,9 @@ func (s *Service) resolveOrchestratedPipeline(
 	}
 
 	cleanedNote := ""
-	if cleanedApplied {
+	if grammarCleaned && cleanedApplied {
+		cleanedNote = " · grammar cleaned"
+	} else if cleanedApplied {
 		cleanedNote = " · input normalized"
 	}
 
@@ -142,6 +156,24 @@ func (s *Service) resolveOrchestratedPipeline(
 		return "", "", "", "", "", effectivePrompt, refreshedEvals, fmt.Errorf(
 			"no Romy-managed pipeline is currently ready; start a compute pipe or install a model in Romy Manager",
 		)
+	}
+
+	// If the user explicitly asked for proofreading and has a managed
+	// text.proofread assignment configured, route directly to it.
+	if chosenEval.Pipeline.ID == "text.proofread" && strings.TrimSpace(req.BackendID) == "" && strings.TrimSpace(req.Model) == "" {
+		cfg := s.Config.Snapshot()
+		if assign, ok := cfg.Assignments["text.proofread"]; ok && assign.BackendID != "" && assign.Model != "" {
+			if hasManagedRuntime(cfg, assign.BackendID) && !s.IsManagedRuntimeStopped(assign.BackendID) {
+				label := assign.BackendID
+				if b, found := s.GetBackend(assign.BackendID); found {
+					label = s.ComputeBackendDisplayTags(b).DisplayLabel
+				}
+				return chosenEval.Pipeline.ID, assign.BackendID, assign.Model,
+					"coach-auto",
+					fmt.Sprintf("Coach routed %s → %s (%s)", intentLabel, label, assign.Model),
+					effectivePrompt, refreshedEvals, nil
+			}
+		}
 	}
 
 	// Consult Coach live workload advisor so busy pipes are avoided automatically.
@@ -442,6 +474,159 @@ func (s *Service) dropIdleOverflowCoach(backendID, model string) {
 	if err == nil {
 		_ = resp.Body.Close()
 	}
+}
+
+// cleanInputWithGrammarModel runs a fast single-turn grammar, typo, and
+// punctuation pass through an assigned text.proofread model or auto-detected
+// GEC specialist (e.g. GRMR-V3-Q1.7B). Returns (cleaned, true) on success.
+func (s *Service) cleanInputWithGrammarModel(ctx context.Context, text string, evals []PipelineEvaluation) (string, bool) {
+	backendID, model := s.pickGrammarCleanerTarget(ctx, evals)
+	if backendID == "" || model == "" {
+		return "", false
+	}
+
+	gCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+	defer cancel()
+
+	temp := 0.0
+	maxTok := len(text)/2 + 64
+	if maxTok < 160 {
+		maxTok = 160
+	}
+	if maxTok > 420 {
+		maxTok = 420
+	}
+
+	var msgs []connectors.ChatMessage
+	if looksLikeGrammarOnlyModel(model) {
+		// GRMR-V3 and CoEdit GEC fine-tunes are trained for single-turn direct
+		// input -> corrected output with no system prompt and zero AI chatter.
+		msgs = []connectors.ChatMessage{
+			{Role: "user", Content: text},
+		}
+	} else {
+		msgs = []connectors.ChatMessage{
+			{
+				Role:    "system",
+				Content: "Fix only spelling, typos, grammar, and punctuation in the user's text while strictly preserving exact meaning, tone, file paths, commands, URLs, and technical terms. Do NOT answer the prompt or add commentary. Output ONLY the corrected text.",
+			},
+			{Role: "user", Content: text},
+		}
+	}
+
+	res, err := s.GenerateChat(gCtx, backendID, connectors.ChatRequest{
+		Model:       model,
+		Temperature: &temp,
+		MaxTokens:   &maxTok,
+		KeepAlive:   "60s",
+		Messages:    msgs,
+	})
+	if err != nil {
+		return "", false
+	}
+	cleaned := sanitizeGrammarOutput(text, res.Message.Content)
+	if cleaned == "" {
+		return "", false
+	}
+	return cleaned, true
+}
+
+// sanitizeGrammarOutput guards against empty, chattier, or runaway rewrites so
+// a grammar pass can never replace a user's question with an answer.
+func sanitizeGrammarOutput(original, cleaned string) string {
+	cleaned = strings.TrimSpace(cleaned)
+	cleaned = strings.Trim(cleaned, "\"`")
+	cleaned = strings.TrimSpace(cleaned)
+	if cleaned == "" {
+		return ""
+	}
+	if strings.Contains(cleaned, "\n\n") && !strings.Contains(original, "\n") {
+		return original
+	}
+	if len(cleaned) > len(original)+len(original)/2+60 {
+		return original
+	}
+	return cleaned
+}
+
+func (s *Service) pickGrammarCleanerTarget(ctx context.Context, evals []PipelineEvaluation) (string, string) {
+	cfg := s.Config.Snapshot()
+	// 1. Honor explicit user assignment for text.proofread when managed & running.
+	if assign, ok := cfg.Assignments["text.proofread"]; ok && assign.BackendID != "" && assign.Model != "" {
+		if hasManagedRuntime(cfg, assign.BackendID) && !s.IsManagedRuntimeStopped(assign.BackendID) {
+			return assign.BackendID, assign.Model
+		}
+	}
+	// 2. Otherwise auto-detect an installed dedicated grammar specialist (e.g. GRMR-V3)
+	// on a running managed pipe, preferring CUDA when idle or Coach-only, or Vulkan
+	// when CUDA is busy with a larger chat model.
+	coachAssign := cfg.Assignments["coach.advise"]
+	var bestID, bestModel string
+	bestScore := -1
+	for _, ev := range evals {
+		if ev.Pipeline.ID != "text.proofread" {
+			continue
+		}
+		for _, cand := range ev.Candidates {
+			if !cand.Suitable || !looksLikeGrammarOnlyModel(cand.Model) {
+				continue
+			}
+			if s.IsManagedRuntimeStopped(cand.BackendID) {
+				continue
+			}
+			score := 20
+			switch strings.ToUpper(cand.ComputeTag) {
+			case "CUDA":
+				score += 30
+				if s.isPipeBusyWithOtherModel(ctx, cand.BackendID, coachAssign.Model) && !s.isPipeRunningModel(ctx, cand.BackendID, cand.Model) {
+					score -= 18 // avoid evicting an active chat LLM from 8 GiB VRAM when Vulkan is idle
+				}
+			case "ROCM", "VULKAN":
+				score += 22
+			case "CPU":
+				score += 8
+			}
+			if s.isPipeRunningModel(ctx, cand.BackendID, cand.Model) {
+				score += 18
+			}
+			if score > bestScore {
+				bestScore = score
+				bestID = cand.BackendID
+				bestModel = cand.Model
+			}
+		}
+	}
+	return bestID, bestModel
+}
+
+func (s *Service) isPipeRunningModel(ctx context.Context, backendID, model string) bool {
+	if s.Providers == nil || strings.TrimSpace(model) == "" {
+		return false
+	}
+	b, ok := s.GetBackend(backendID)
+	if !ok {
+		return false
+	}
+	adapter, ok := s.Providers.Get(b.Provider)
+	if !ok {
+		return false
+	}
+	psCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+	defer cancel()
+	running, err := adapter.RunningModels(psCtx, b)
+	if err != nil {
+		return false
+	}
+	for _, m := range running {
+		name := strings.TrimSpace(m.Model)
+		if name == "" {
+			name = strings.TrimSpace(m.Name)
+		}
+		if strings.EqualFold(name, strings.TrimSpace(model)) {
+			return true
+		}
+	}
+	return false
 }
 
 // sanitizeCleanedPrompt guards against runaway LLM rewrites (if the cleaned text

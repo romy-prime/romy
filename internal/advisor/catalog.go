@@ -71,6 +71,12 @@ var builtinCatalog = []CatalogItem{
 		Description: "Ultra-light fallback Coach (~400 MiB Q4) for <=6 GiB CPU-only systems or minimal-footprint routing.",
 	},
 	{
+		ID: "model:grmr-v3-q1.7b", Name: "GRMR-V3 1.7B (Grammar & Typo Specialist)", Kind: "model", Category: "coach",
+		Provider: "ollama", InstallRef: "hf.co/qingy2024/GRMR-V3-Q1.7B-GGUF:Q4_K_M", Pipelines: []string{"text.proofread"},
+		MinMemoryBytes: 2200 * miB, WeightBytes: 1100 * miB, MaxContext: 8192, CoachEligible: false, AutoInstallable: true,
+		Description: "Dedicated Qwen3-1.7B grammatical error correction model (~1.1 GiB Q4). Fixes typos, grammar, and punctuation in ~130ms with zero AI chatter.",
+	},
+	{
 		ID: "model:llama3.2:1b", Name: "Llama 3.2 1B (Quick Chat)", Kind: "model", Category: "chat",
 		Provider: "ollama", InstallRef: "llama3.2:1b", Pipelines: []string{"chat.general", "text.complete", "text.proofread"},
 		MinMemoryBytes: 1800 * miB, WeightBytes: 1300 * miB, MaxContext: 16384, CoachEligible: false,

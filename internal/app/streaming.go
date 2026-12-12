@@ -241,7 +241,7 @@ func (s *Service) PreparePipelineStream(
 	case connectors.ChatOperationID:
 		messages := make([]connectors.ChatMessage, 0, len(req.Messages)+2)
 		systemPrompt := strings.TrimSpace(req.System)
-		if systemPrompt == "" {
+		if systemPrompt == "" && !(pipelineID == "text.proofread" && looksLikeGrammarOnlyModel(selectedModel)) {
 			systemPrompt = eval.Pipeline.DefaultSystem
 		}
 		enrichedSystem, recalled := s.enrichChatSystemPrompt(ctx, req, pipelineID, systemPrompt)

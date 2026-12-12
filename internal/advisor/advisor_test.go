@@ -213,4 +213,24 @@ func TestCoachPrefersVRAMFit8BOnCUDAOverCoachModelAndSlowVulkanMixtral(t *testin
 		t.Fatalf("expected CUDA llama3.1:8b (4.9 GiB VRAM-fit), got %s / %s (%s)",
 			advice.RecommendedBackendID, advice.RecommendedModel, advice.RecommendedReason)
 	}
+
+	// Dedicated grammar specialist (GRMR-V3) must win text.proofread, stay off chat.general,
+	// and never mark CUDA busy when cached alongside Coach!
+	grmrModel := "hf.co/qingy2024/GRMR-V3-Q1.7B-GGUF:Q4_K_M"
+	pipes[0].InstalledModels = append(pipes[0].InstalledModels, grmrModel)
+	pipes[0].ModelSizes[grmrModel] = 1106956896
+	pipes[0].ActiveModels = []string{"qwen2.5:3b", grmrModel}
+	pipes[0].ActiveModelCount = 2
+
+	proofAdvice := RecommendForTask("text.proofread", pipes, "ollama-local", "qwen2.5:3b")
+	if proofAdvice.RecommendedModel != grmrModel || proofAdvice.RecommendedBackendID != "ollama-local" {
+		t.Fatalf("expected GRMR-V3 on CUDA for text.proofread, got %s / %s (%s)",
+			proofAdvice.RecommendedBackendID, proofAdvice.RecommendedModel, proofAdvice.RecommendedReason)
+	}
+
+	chatAfterGRMR := RecommendForTask("chat.general", pipes, "ollama-local", "qwen2.5:3b")
+	if chatAfterGRMR.RecommendedBackendID != "ollama-local" || chatAfterGRMR.RecommendedModel != "llama3.1:8b" {
+		t.Fatalf("GRMR-V3 cached on CUDA must not block CUDA llama3.1:8b for chat.general, got %s / %s (%s)",
+			chatAfterGRMR.RecommendedBackendID, chatAfterGRMR.RecommendedModel, chatAfterGRMR.RecommendedReason)
+	}
 }

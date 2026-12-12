@@ -259,6 +259,9 @@ func classifyModelWorkflowFit(it CatalogItem, fit CatalogFitResult) (bucket, rol
 	case it.Category == "embeddings":
 		return "embeddings", "Embeddings & Semantic Search", []string{"Knowledge Base Search", "Memory Retrieval"},
 			"Compact embedding model for semantic similarity and Knowledge Library indexing across " + pipesText + "."
+	case isGrammarModel(it.InstallRef) || isGrammarModel(it.Name):
+		return "grammar", "Grammar, Typo & Punctuation Specialist", []string{"Input Cleanup", "Proofreading"},
+			"Dedicated grammatical error correction model that cleans typos, grammar, and punctuation with zero conversational filler on " + pipesText + "."
 	case it.CoachEligible || it.Category == "coach" || (it.Category == "chat" && it.WeightBytes > 0 && it.WeightBytes <= 2800*miB):
 		return "coach", "Coach, Routing & Fast Context Processing", []string{"Coach Intent Routing", "Input Autocorrect", "Memory Curation", "Quick Chat"},
 			"Ultra-fast compact model ideal for Coach auto-routing, typo cleanup, and background romy-think/romy-learn context housekeeping on " + pipesText + "."

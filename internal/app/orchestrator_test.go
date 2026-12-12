@@ -172,4 +172,12 @@ func TestRepairKnownTechTyposAndProofreadGuard(t *testing.T) {
 	if !looksLikeExplicitProofreadRequest("Please proofread this email for grammar") {
 		t.Fatal("explicit proofread request must match")
 	}
+
+	if got := sanitizeGrammarOutput("taht text is broken", "That text is broken."); got != "That text is broken." {
+		t.Fatalf("sanitizeGrammarOutput valid fix = %q", got)
+	}
+	// Runaway multi-paragraph AI answer must be rejected cleanly.
+	if got := sanitizeGrammarOutput("fix this line", "Sure!\n\nHere is a long essay explaining grammar rules."); got != "fix this line" {
+		t.Fatalf("sanitizeGrammarOutput should reject multi-paragraph chatter, got %q", got)
+	}
 }
