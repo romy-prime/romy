@@ -1640,27 +1640,30 @@ function bindEvents() {
     const nameEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-name"));
     const epEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-endpoint"));
     const epLabel = byId("kbcc-cred-endpoint-label");
+    const dnsWrap = byId("kbcc-cred-dns-wrap");
     const authRow = byId("kbcc-cred-auth-row");
     const hintEl = byId("kbcc-cred-hint");
     const saveBtn = byId("kbcc-cred-save-btn");
     const liveIface =
       (state.wireguard?.interfaces || []).find((i) => i.up && i.addresses?.length > 0)?.name ||
       state.wireguard?.interfaces?.[0]?.name ||
-      "wg0";
+      "romy-wg0";
 
     if (preset === "hideme_wg" || preset === "custom_wg") {
       nameEl.value = preset === "hideme_wg" ? "hide.me WireGuard" : "Host WireGuard";
       epEl.value = liveIface;
-      epEl.placeholder = "wg0 or hide";
-      epLabel.textContent = "WireGuard Interface Name (e.g. hide or wg0)";
+      epEl.placeholder = "romy-wg0";
+      epLabel.textContent = "WireGuard Interface Name";
+      dnsWrap.classList.remove("hidden");
       authRow.classList.add("hidden");
-      hintEl.textContent = "Fail-closed: refuses to fall back to direct network if tunnel is down.";
+      hintEl.textContent = "Fail-closed split-tunnel: refuses to fall back to direct network if tunnel is down.";
       saveBtn.textContent = "Save Route";
     } else if (preset === "hideme_socks5") {
       nameEl.value = "hide.me SOCKS5";
       epEl.value = "socks.hide.me:1080";
       epEl.placeholder = "socks.hide.me:1080";
       epLabel.textContent = "Proxy Endpoint (host:port)";
+      dnsWrap.classList.add("hidden");
       authRow.classList.remove("hidden");
       hintEl.textContent = "DNS resolves remotely through SOCKS5. Note: hide.me SOCKS5 requires active VPN.";
       saveBtn.textContent = "Save Encrypted";
@@ -1669,6 +1672,7 @@ function bindEvents() {
       epEl.value = "proxy.hide.me:8080";
       epEl.placeholder = "proxy.hide.me:8080";
       epLabel.textContent = "Proxy Endpoint (host:port)";
+      dnsWrap.classList.add("hidden");
       authRow.classList.remove("hidden");
       hintEl.textContent = "Stored AES-256-GCM encrypted at rest (0600).";
       saveBtn.textContent = "Save Encrypted";
@@ -1677,6 +1681,7 @@ function bindEvents() {
       epEl.value = "";
       epEl.placeholder = "proxy.example.com:1080";
       epLabel.textContent = "Proxy Endpoint (host:port)";
+      dnsWrap.classList.add("hidden");
       authRow.classList.remove("hidden");
       hintEl.textContent = "DNS resolves remotely through SOCKS5 proxy.";
       saveBtn.textContent = "Save Encrypted";
@@ -1685,6 +1690,7 @@ function bindEvents() {
       epEl.value = "";
       epEl.placeholder = "http://proxy.example.com:8080";
       epLabel.textContent = "Proxy Endpoint (host:port or URL)";
+      dnsWrap.classList.add("hidden");
       authRow.classList.remove("hidden");
       hintEl.textContent = "Stored AES-256-GCM encrypted at rest (0600).";
       saveBtn.textContent = "Save Encrypted";
@@ -1700,6 +1706,7 @@ function bindEvents() {
     const preset = /** @type {HTMLSelectElement} */ (byId("kbcc-cred-preset")).value;
     const nameEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-name"));
     const epEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-endpoint"));
+    const dnsEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-dns"));
     const userEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-user"));
     const secretEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-secret"));
     const provider = preset.startsWith("hideme_") ? "hide.me" : "custom";
@@ -1714,6 +1721,7 @@ function bindEvents() {
         provider,
         kind,
         endpoint: epEl.value.trim(),
+        tunnel_dns: kind === "wireguard_iface" ? dnsEl.value.trim() : "",
         username: kind === "wireguard_iface" ? "" : userEl.value.trim(),
         secret: kind === "wireguard_iface" ? "" : secretEl.value,
       });
@@ -1725,6 +1733,115 @@ function bindEvents() {
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed to save route/credential", "err");
+    }
+  });
+
+  byId("kbcc-wg-file").addEventListener("change", async (e) => {
+    const input = /** @type {HTMLInputElement} */ (e.target);
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      /** @type {HTMLTextAreaElement} */ (byId("kbcc-wg-raw")).value = text;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not read .conf file", "err");
+    }
+  });
+
+  byId("kbcc-wg-convert-btn").addEventListener("click", async () => {
+    const rawEl = /** @type {HTMLTextAreaElement} */ (byId("kbcc-wg-raw"));
+    const ifEl = /** @type {HTMLInputElement} */ (byId("kbcc-wg-ifname"));
+    const outBox = byId("kbcc-wg-conv-result");
+    const raw = rawEl.value.trim();
+    if (!raw) {
+      showToast("Load or paste your hide.me WireGuard .conf first.", "err");
+      return;
+    }
+    try {
+      const resp = await api.convertWireGuardSplitTunnel({
+        raw_config: raw,
+        interface_name: ifEl.value.trim() || "romy-wg0",
+        routing_table: 51820,
+      });
+      const r = resp.result;
+      // Clear raw textarea immediately after conversion so the private key isn't left sitting in the DOM input.
+      rawEl.value = "";
+      outBox.classList.remove("hidden");
+
+      const downloadBtn = el(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-primary btn-sm",
+          onClick: () => {
+            const blob = new Blob([r.config_text], { type: "text/plain;charset=utf-8" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `${r.interface_name}.conf`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+          },
+        },
+        `Download ${r.interface_name}.conf`
+      );
+
+      const saveRouteBtn = el(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-secondary btn-sm",
+          onClick: async () => {
+            try {
+              const saved = await api.putCredential({
+                name: `hide.me WireGuard (${r.interface_name})`,
+                provider: "hide.me",
+                kind: "wireguard_iface",
+                endpoint: r.interface_name,
+                tunnel_dns: r.primary_dns || "",
+                notes: `Split-tunnel table ${r.routing_table} · ${r.endpoint}`,
+              });
+              showToast(`Saved split-tunnel route "${saved.credential?.name}" (DNS: ${r.primary_dns || "1.1.1.1"}).`, "ok");
+              await loadKBControlCenterData();
+              if (saved.credential?.id) {
+                /** @type {HTMLSelectElement} */ (byId("kbcc-web-cred")).value = saved.credential.id;
+              }
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : "Could not save route", "err");
+            }
+          },
+        },
+        "Save Romy Route + Tunnel DNS"
+      );
+
+      replaceChildren(
+        outBox,
+        el(
+          "div",
+          { className: "status-row" },
+          el("strong", null, `Split-Tunnel Ready: ${r.interface_name}.conf`),
+          el(
+            "div",
+            { className: "connector-pills" },
+            pill(`table ${r.routing_table}`, "ok"),
+            r.primary_dns ? pill(`in-tunnel DNS: ${r.primary_dns}`, "info") : null
+          )
+        ),
+        el(
+          "div",
+          { className: "muted small" },
+          `Host /etc/resolv.conf & default route untouched. Peer: ${r.endpoint} · Tunnel IP: ${(r.addresses || []).join(", ")}`
+        ),
+        el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;margin:4px 0;" }, downloadBtn, saveRouteBtn),
+        el("div", { className: "small", style: "font-weight:600;margin-top:4px;" }, "Gentoo install & start commands:"),
+        el("pre", { className: "kb-hit-excerpt", style: "margin:2px 0 0 0;" }, (r.install_commands || []).join("\n"))
+      );
+      showToast(`Generated strict split-tunnel ${r.interface_name}.conf!`, "ok");
+    } catch (err) {
+      outBox.classList.add("hidden");
+      showToast(err instanceof Error ? err.message : "Split-tunnel conversion failed", "err");
     }
   });
 
@@ -2218,8 +2335,16 @@ function renderKBCCCredentials() {
             ),
             isWG
               ? pill(
-                  liveMatch && liveMatch.up && liveMatch.addresses?.length > 0 ? "tunnel UP" : "tunnel DOWN",
-                  liveMatch && liveMatch.up && liveMatch.addresses?.length > 0 ? "ok" : "warn"
+                  liveMatch && liveMatch.up && liveMatch.addresses?.length > 0
+                    ? liveMatch.is_default_route
+                      ? "UP · host default route!"
+                      : "UP · split-tunnel ✓"
+                    : "tunnel DOWN",
+                  liveMatch && liveMatch.up && liveMatch.addresses?.length > 0
+                    ? liveMatch.is_default_route
+                      ? "warn"
+                      : "ok"
+                    : "warn"
                 )
               : c.has_secret
               ? pill("secret encrypted", "ok")
@@ -2231,7 +2356,9 @@ function renderKBCCCredentials() {
           { className: "muted small", style: "margin-top:4px;" },
           isWG
             ? `interface: ${c.endpoint}` +
-                (liveMatch && liveMatch.addresses?.length > 0 ? ` · ${liveMatch.addresses[0]} · fail-closed` : " · fail-closed")
+                (liveMatch && liveMatch.addresses?.length > 0 ? ` · ${liveMatch.addresses[0]}` : "") +
+                (c.tunnel_dns ? ` · DNS: ${c.tunnel_dns}` : " · DNS: in-tunnel") +
+                " · fail-closed"
             : `${c.endpoint || "—"}` + (c.username ? ` · user: ${c.username}` : "")
         ),
         el(

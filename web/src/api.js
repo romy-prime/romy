@@ -377,6 +377,11 @@ export class RomyCoreClient {
     return this.request("GET", "/network/wireguard");
   }
 
+  /** @param {object} payload @returns {Promise<{ ok: boolean, result: any }>} */
+  convertWireGuardSplitTunnel(payload) {
+    return this.request("POST", "/network/wireguard/split-tunnel-convert", payload);
+  }
+
   /** @param {object} payload @returns {Promise<{ ok: boolean, preview: any }>} */
   previewWebAcquire(payload) {
     return this.request("POST", "/knowledge/web/preview", payload);

@@ -78,6 +78,7 @@ func BuildHTTPClient(proxyProfile *credentials.ResolvedProfile, timeout time.Dur
 
 	case credentials.KindWireGuardIface:
 		ifaceName := strings.TrimSpace(endpoint)
+		tunnelDNS := strings.TrimSpace(proxyProfile.TunnelDNS)
 		ipv4, ipv6, err := resolveInterfaceIPs(ifaceName)
 		if err != nil {
 			return nil, "", err
@@ -90,9 +91,12 @@ func BuildHTTPClient(proxyProfile *credentials.ResolvedProfile, timeout time.Dur
 		}
 		tr.Proxy = nil
 		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return dialViaWireGuardInterface(ctx, ifaceName, network, addr)
+			return dialViaWireGuardInterface(ctx, ifaceName, tunnelDNS, network, addr)
 		}
 		label := fmt.Sprintf("wireguard:%s (%s)", ifaceName, ipDesc)
+		if tunnelDNS != "" {
+			label = fmt.Sprintf("wireguard:%s (%s, dns %s)", ifaceName, ipDesc, tunnelDNS)
+		}
 		return &http.Client{Transport: tr, Timeout: timeout}, label, nil
 
 	default:

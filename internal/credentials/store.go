@@ -31,14 +31,15 @@ const (
 
 // ProfileInput creates or updates one stored credential profile.
 type ProfileInput struct {
-	ID       string `json:"id,omitempty"`
-	Name     string `json:"name"`
-	Provider string `json:"provider,omitempty"` // e.g. hide.me, custom
-	Kind     string `json:"kind"`               // socks5_proxy, http_proxy, bearer_token
-	Endpoint string `json:"endpoint,omitempty"` // e.g. socks.hide.me:1080 or https://proxy.example:8080
-	Username string `json:"username,omitempty"`
-	Secret   string `json:"secret,omitempty"` // password or API token (never echoed back!)
-	Notes    string `json:"notes,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Name      string `json:"name"`
+	Provider  string `json:"provider,omitempty"`   // e.g. hide.me, custom
+	Kind      string `json:"kind"`                 // wireguard_iface, socks5_proxy, http_proxy, bearer_token
+	Endpoint  string `json:"endpoint,omitempty"`   // e.g. romy-wg0, socks.hide.me:1080
+	TunnelDNS string `json:"tunnel_dns,omitempty"` // optional in-tunnel DNS server (e.g. 10.130.0.1) for wireguard_iface
+	Username  string `json:"username,omitempty"`
+	Secret    string `json:"secret,omitempty"` // password or API token (never echoed back!)
+	Notes     string `json:"notes,omitempty"`
 }
 
 // ProfileSummary is the strictly redacted view returned by list/status APIs.
@@ -48,6 +49,7 @@ type ProfileSummary struct {
 	Provider       string    `json:"provider"`
 	Kind           string    `json:"kind"`
 	Endpoint       string    `json:"endpoint,omitempty"`
+	TunnelDNS      string    `json:"tunnel_dns,omitempty"`
 	Username       string    `json:"username,omitempty"`
 	HasSecret      bool      `json:"has_secret"`
 	StorageBackend string    `json:"storage_backend"`
@@ -67,6 +69,7 @@ type storedRecord struct {
 	Provider  string    `json:"provider"`
 	Kind      string    `json:"kind"`
 	Endpoint  string    `json:"endpoint,omitempty"`
+	TunnelDNS string    `json:"tunnel_dns,omitempty"`
 	Username  string    `json:"username,omitempty"`
 	Secret    string    `json:"secret,omitempty"`
 	Notes     string    `json:"notes,omitempty"`
@@ -301,6 +304,7 @@ func (s *Store) Put(in ProfileInput) (ProfileSummary, error) {
 		Provider:  provider,
 		Kind:      kind,
 		Endpoint:  strings.TrimSpace(in.Endpoint),
+		TunnelDNS: strings.TrimSpace(in.TunnelDNS),
 		Username:  strings.TrimSpace(in.Username),
 		Secret:    secret,
 		Notes:     strings.TrimSpace(in.Notes),
@@ -360,6 +364,7 @@ func (s *Store) toSummary(r storedRecord) ProfileSummary {
 		Provider:       r.Provider,
 		Kind:           r.Kind,
 		Endpoint:       r.Endpoint,
+		TunnelDNS:      r.TunnelDNS,
 		Username:       r.Username,
 		HasSecret:      r.Secret != "",
 		StorageBackend: s.backend,

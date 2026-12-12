@@ -331,9 +331,15 @@
                     <input id="kbcc-cred-name" type="text" value="hide.me WireGuard" placeholder="e.g. hide.me WireGuard" required />
                   </div>
                 </div>
-                <div class="field">
-                  <label for="kbcc-cred-endpoint" id="kbcc-cred-endpoint-label">WireGuard Interface Name (e.g. hide or wg0)</label>
-                  <input id="kbcc-cred-endpoint" type="text" value="wg0" placeholder="wg0 or hide" required />
+                <div class="inline-field">
+                  <div class="field">
+                    <label for="kbcc-cred-endpoint" id="kbcc-cred-endpoint-label">WireGuard Interface Name</label>
+                    <input id="kbcc-cred-endpoint" type="text" value="romy-wg0" placeholder="romy-wg0" required />
+                  </div>
+                  <div class="field" id="kbcc-cred-dns-wrap">
+                    <label for="kbcc-cred-dns">In-Tunnel DNS <span class="muted">(optional)</span></label>
+                    <input id="kbcc-cred-dns" type="text" placeholder="e.g. 10.130.0.1 (from .conf)" />
+                  </div>
                 </div>
                 <div class="inline-field hidden" id="kbcc-cred-auth-row">
                   <div class="field">
@@ -350,6 +356,35 @@
                   <button type="submit" class="btn btn-primary btn-sm" id="kbcc-cred-save-btn">Save Route</button>
                 </div>
               </form>
+
+              <details class="kb-subsection" id="kbcc-wg-converter">
+                <summary style="cursor:pointer;color:#7dd3fc;font-weight:600;font-size:13px;">
+                  ✦ Convert hide.me WireGuard .conf → Romy-Only Split-Tunnel
+                </summary>
+                <p class="muted small" style="margin:6px 0 10px 0;">
+                  Converts your downloaded hide.me Static WireGuard <code>.conf</code> locally in memory (private key is <strong>never</strong> saved or logged by Romy). Strips host <code>DNS =</code> and enforces isolated <code>Table = 51820</code> rules so your workstation stays 100% off hide.me.
+                </p>
+                <div class="inline-field">
+                  <div class="field">
+                    <label for="kbcc-wg-file">Load .conf File</label>
+                    <input id="kbcc-wg-file" type="file" accept=".conf,.txt" />
+                  </div>
+                  <div class="field">
+                    <label for="kbcc-wg-ifname">Interface Name</label>
+                    <input id="kbcc-wg-ifname" type="text" value="romy-wg0" maxlength="15" placeholder="romy-wg0" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="kbcc-wg-raw">Or Paste hide.me WireGuard .conf</label>
+                  <textarea id="kbcc-wg-raw" rows="4" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.x.y.z/32&#10;DNS = 10.x.y.1&#10;&#10;[Peer]&#10;..."></textarea>
+                </div>
+                <div class="form-actions">
+                  <span class="muted small">Always split-tunnel only — no workstation override option.</span>
+                  <button type="button" class="btn btn-primary btn-sm" id="kbcc-wg-convert-btn">Generate Split-Tunnel Config</button>
+                </div>
+                <div id="kbcc-wg-conv-result" class="kb-preview-box hidden"></div>
+              </details>
+
               <div class="kb-subsection">
                 <div id="kbcc-cred-list"></div>
               </div>

@@ -26,6 +26,23 @@ func (s *Server) wireguardStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) convertWireGuardSplitTunnel(w http.ResponseWriter, r *http.Request) {
+	var req webacquire.SplitTunnelConvertRequest
+	if err := decodeBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	res, err := s.app.ConvertWireGuardSplitTunnel(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"result": res,
+	})
+}
+
 func (s *Server) putCredential(w http.ResponseWriter, r *http.Request) {
 	var in credentials.ProfileInput
 	if err := decodeBody(w, r, &in); err != nil {

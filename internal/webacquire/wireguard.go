@@ -17,12 +17,13 @@ import (
 // WireGuardInterface describes one host-level WireGuard or tunnel network
 // interface detected on the Linux workstation.
 type WireGuardInterface struct {
-	Name        string   `json:"name"`
-	LinkType    string   `json:"link_type"` // wireguard, tunnel
-	IsWireGuard bool     `json:"is_wireguard"`
-	Up          bool     `json:"up"`
-	MTU         int      `json:"mtu,omitempty"`
-	Addresses   []string `json:"addresses,omitempty"`
+	Name           string   `json:"name"`
+	LinkType       string   `json:"link_type"` // wireguard, tunnel
+	IsWireGuard    bool     `json:"is_wireguard"`
+	Up             bool     `json:"up"`
+	IsDefaultRoute bool     `json:"is_default_route"`
+	MTU            int      `json:"mtu,omitempty"`
+	Addresses      []string `json:"addresses,omitempty"`
 }
 
 // HostWireGuardStatus summarizes live host WireGuard interfaces and installed
@@ -53,6 +54,7 @@ func DetectHostWireGuard(ctx context.Context) HostWireGuardStatus {
 	}
 
 	wgNames := detectKernelWireGuardNames(ctx)
+	defaultRouteDevs := detectDefaultRouteDevs(ctx)
 	ifaces, err := net.Interfaces()
 	if err == nil {
 		for _, nif := range ifaces {
@@ -68,12 +70,13 @@ func DetectHostWireGuard(ctx context.Context) HostWireGuardStatus {
 				linkType = "wireguard"
 			}
 			st.Interfaces = append(st.Interfaces, WireGuardInterface{
-				Name:        nif.Name,
-				LinkType:    linkType,
-				IsWireGuard: isWG,
-				Up:          up,
-				MTU:         nif.MTU,
-				Addresses:   addrs,
+				Name:           nif.Name,
+				LinkType:       linkType,
+				IsWireGuard:    isWG,
+				Up:             up,
+				IsDefaultRoute: defaultRouteDevs[nif.Name],
+				MTU:            nif.MTU,
+				Addresses:      addrs,
 			})
 			if up && len(addrs) > 0 {
 				st.ActiveCount++
@@ -105,7 +108,7 @@ func DetectHostWireGuard(ctx context.Context) HostWireGuardStatus {
 	case st.HasWGQuick || st.HasHideMeCLI:
 		st.Hint = "No active WireGuard interface detected yet. Start your hide.me tunnel (e.g. sudo wg-quick up hide or hide.me CLI), then click Refresh."
 	default:
-		st.Hint = "No active WireGuard interface detected. On Gentoo, install net-vpn/wireguard-tools (or hide.client.linux), bring up your hide.me static WireGuard .conf (sudo wg-quick up hide), and Romy will bind web crawls fail-closed to that interface."
+		st.Hint = "No active WireGuard interface detected. Use the Split-Tunnel Converter below with your hide.me Static WireGuard .conf so your workstation stays 100% off the VPN while Romy crawls strictly through romy-wg0."
 	}
 
 	return st
@@ -139,6 +142,31 @@ func detectKernelWireGuardNames(ctx context.Context) map[string]bool {
 		}
 		if name != "" {
 			out[name] = true
+		}
+	}
+	return out
+}
+
+func detectDefaultRouteDevs(ctx context.Context) map[string]bool {
+	out := map[string]bool{}
+	ipPath, err := exec.LookPath("ip")
+	if err != nil {
+		return out
+	}
+	for _, flag := range []string{"-4", "-6"} {
+		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		raw, err := exec.CommandContext(cctx, ipPath, flag, "route", "show", "default").Output()
+		cancel()
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			fields := strings.Fields(line)
+			for i := 0; i < len(fields)-1; i++ {
+				if fields[i] == "dev" {
+					out[fields[i+1]] = true
+				}
+			}
 		}
 	}
 	return out
@@ -227,27 +255,63 @@ func resolveInterfaceIPs(ifaceName string) (ipv4 net.IP, ipv6 net.IP, err error)
 	return ipv4, ipv6, nil
 }
 
+func bindToDeviceControl(ifaceName string) func(netName, address string, c syscall.RawConn) error {
+	return func(netName, address string, c syscall.RawConn) error {
+		// Best-effort SO_BINDTODEVICE; ignore EPERM/EACCES when running
+		// unprivileged because LocalAddr already pins the socket to the
+		// WireGuard interface's source IP.
+		var sockErr error
+		if err := c.Control(func(fd uintptr) {
+			sockErr = syscall.SetsockoptString(int(fd), syscall.SOL_SOCKET, syscall.SO_BINDTODEVICE, ifaceName)
+		}); err != nil {
+			return err
+		}
+		if sockErr != nil && !errors.Is(sockErr, syscall.EPERM) && !errors.Is(sockErr, syscall.EACCES) {
+			return sockErr
+		}
+		return nil
+	}
+}
+
+func normalizeTunnelDNSServer(tunnelDNS string, hasIPv4 bool) string {
+	dns := strings.TrimSpace(tunnelDNS)
+	if dns == "" {
+		if hasIPv4 {
+			return "1.1.1.1:53"
+		}
+		return "[2606:4700:4700::1111]:53"
+	}
+	if _, _, err := net.SplitHostPort(dns); err == nil {
+		return dns
+	}
+	return net.JoinHostPort(dns, "53")
+}
+
 // dialViaWireGuardInterface establishes an outbound TCP connection pinned
 // strictly to the named host WireGuard interface's tunnel IP (and SO_BINDTODEVICE
-// when permitted by kernel capabilities). If the interface is missing, DOWN, or
-// lacks an IP for the target address family, it fails closed rather than leaking
-// traffic over the workstation's default WAN interface.
-func dialViaWireGuardInterface(ctx context.Context, ifaceName, network, targetAddr string) (net.Conn, error) {
+// when permitted by kernel capabilities). Hostnames are resolved using a pure-Go
+// DNS resolver also pinned strictly to the WireGuard interface so DNS never
+// leaks to the workstation's /etc/resolv.conf. If the interface is missing, DOWN,
+// or lacks an IP for the target address family, it fails closed immediately.
+func dialViaWireGuardInterface(ctx context.Context, ifaceName, tunnelDNS, network, targetAddr string) (net.Conn, error) {
 	ipv4, ipv6, err := resolveInterfaceIPs(ifaceName)
 	if err != nil {
 		return nil, err
 	}
 
-	host, _, err := net.SplitHostPort(targetAddr)
+	host, port, err := net.SplitHostPort(targetAddr)
 	if err != nil {
 		return nil, fmt.Errorf("invalid target address %q: %w", targetAddr, err)
 	}
 
-	// Pin address family strictly to what the WireGuard interface carries so Go's
-	// Happy Eyeballs never leaks IPv6 traffic over a non-VPN interface when the
-	// WireGuard tunnel is IPv4-only (or vice versa).
+	ctrl := bindToDeviceControl(ifaceName)
+
+	// If host is not already an IP literal, resolve it strictly inside the
+	// WireGuard tunnel using Go's stdlib pure-Go DNS resolver.
+	resolvedTarget := targetAddr
 	var localIP net.IP
 	dialNet := network
+
 	if parsed := net.ParseIP(host); parsed != nil {
 		if parsed.To4() != nil {
 			if ipv4 == nil {
@@ -263,38 +327,73 @@ func dialViaWireGuardInterface(ctx context.Context, ifaceName, network, targetAd
 			dialNet = "tcp6"
 		}
 	} else {
-		switch {
-		case network == "tcp6" && ipv6 != nil:
-			localIP = ipv6
-			dialNet = "tcp6"
-		case ipv4 != nil:
+		dnsServer := normalizeTunnelDNSServer(tunnelDNS, ipv4 != nil)
+		dnsHost, _, _ := net.SplitHostPort(dnsServer)
+		dnsIP := net.ParseIP(dnsHost)
+		dnsLocalIP := ipv4
+		dnsIsV6 := dnsIP != nil && dnsIP.To4() == nil
+		if dnsIsV6 || dnsLocalIP == nil {
+			dnsLocalIP = ipv6
+		}
+		if dnsLocalIP == nil {
+			return nil, fmt.Errorf("WireGuard interface %q has no matching IP for tunnel DNS %s", ifaceName, dnsServer)
+		}
+
+		resolver := &net.Resolver{
+			PreferGo: true,
+			Dial: func(rctx context.Context, rnet, _ string) (net.Conn, error) {
+				var laddr net.Addr
+				proto := rnet
+				if strings.HasPrefix(rnet, "udp") {
+					laddr = &net.UDPAddr{IP: dnsLocalIP}
+					if dnsLocalIP.To4() != nil {
+						proto = "udp4"
+					} else {
+						proto = "udp6"
+					}
+				} else {
+					laddr = &net.TCPAddr{IP: dnsLocalIP}
+					if dnsLocalIP.To4() != nil {
+						proto = "tcp4"
+					} else {
+						proto = "tcp6"
+					}
+				}
+				d := &net.Dialer{
+					Timeout:   6 * time.Second,
+					LocalAddr: laddr,
+					Control:   ctrl,
+				}
+				return d.DialContext(rctx, proto, dnsServer)
+			},
+		}
+
+		ipFamily := "ip4"
+		if ipv4 == nil && ipv6 != nil {
+			ipFamily = "ip6"
+		}
+		ips, err := resolver.LookupIP(ctx, ipFamily, host)
+		if err != nil || len(ips) == 0 {
+			return nil, fmt.Errorf("in-tunnel DNS lookup for %q via %s (%s) failed: %w", host, ifaceName, dnsServer, err)
+		}
+		chosen := ips[0]
+		if chosen.To4() != nil && ipv4 != nil {
 			localIP = ipv4
 			dialNet = "tcp4"
-		default:
+		} else if ipv6 != nil {
 			localIP = ipv6
 			dialNet = "tcp6"
+		} else {
+			return nil, fmt.Errorf("WireGuard interface %q has no matching address family for resolved IP %s", ifaceName, chosen.String())
 		}
+		resolvedTarget = net.JoinHostPort(chosen.String(), port)
 	}
 
 	d := &net.Dialer{
 		Timeout:   15 * time.Second,
 		KeepAlive: 30 * time.Second,
 		LocalAddr: &net.TCPAddr{IP: localIP},
-		Control: func(netName, address string, c syscall.RawConn) error {
-			// Best-effort SO_BINDTODEVICE; ignore EPERM/EACCES when running
-			// unprivileged because LocalAddr already pins the socket to the
-			// WireGuard interface's source IP.
-			var sockErr error
-			if err := c.Control(func(fd uintptr) {
-				sockErr = syscall.SetsockoptString(int(fd), syscall.SOL_SOCKET, syscall.SO_BINDTODEVICE, ifaceName)
-			}); err != nil {
-				return err
-			}
-			if sockErr != nil && !errors.Is(sockErr, syscall.EPERM) && !errors.Is(sockErr, syscall.EACCES) {
-				return sockErr
-			}
-			return nil
-		},
+		Control:   ctrl,
 	}
-	return d.DialContext(ctx, dialNet, targetAddr)
+	return d.DialContext(ctx, dialNet, resolvedTarget)
 }

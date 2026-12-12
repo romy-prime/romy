@@ -195,12 +195,21 @@ func TestCredentialsAndWebAcquireHTTPAPI(t *testing.T) {
 		t.Fatalf("GET /api/v1/network/wireguard failed: %d %s", wgStatusRes.Code, wgStatusRes.Body.String())
 	}
 	wgPutRes := doJSON(http.MethodPost, "/api/v1/credentials", map[string]any{
-		"name":     "hide.me WireGuard",
-		"provider": "hide.me",
-		"kind":     "wireguard_iface",
-		"endpoint": "wg0",
+		"name":       "hide.me WireGuard",
+		"provider":   "hide.me",
+		"kind":       "wireguard_iface",
+		"endpoint":   "romy-wg0",
+		"tunnel_dns": "10.130.0.1",
 	})
-	if wgPutRes.Code != http.StatusCreated || !strings.Contains(wgPutRes.Body.String(), `"kind":"wireguard_iface"`) {
+	if wgPutRes.Code != http.StatusCreated || !strings.Contains(wgPutRes.Body.String(), `"tunnel_dns":"10.130.0.1"`) {
 		t.Fatalf("POST wireguard_iface credential failed: %d %s", wgPutRes.Code, wgPutRes.Body.String())
+	}
+
+	convRes := doJSON(http.MethodPost, "/api/v1/network/wireguard/split-tunnel-convert", map[string]any{
+		"interface_name": "romy-wg0",
+		"raw_config": "[Interface]\nPrivateKey = SAMPLEKEY=\nAddress = 10.130.0.5/32\nDNS = 10.130.0.1\n\n[Peer]\nPublicKey = PUBKEY=\nAllowedIPs = 0.0.0.0/0\nEndpoint = nl.hideservers.net:51820\n",
+	})
+	if convRes.Code != http.StatusOK || !strings.Contains(convRes.Body.String(), "Table = 51820") || !strings.Contains(convRes.Body.String(), `"primary_dns":"10.130.0.1"`) {
+		t.Fatalf("POST split-tunnel-convert failed: %d %s", convRes.Code, convRes.Body.String())
 	}
 }

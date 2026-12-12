@@ -76,3 +76,48 @@ func TestDetectHostWireGuardRunsCleanly(t *testing.T) {
 		t.Fatalf("expected non-empty status hint from DetectHostWireGuard")
 	}
 }
+
+func TestConvertToRomySplitTunnelConfigEnforcesWorkstationIsolation(t *testing.T) {
+	sample := `[Interface]
+PrivateKey = TEST_PRIVATE_KEY_BASE64_SAMPLE=
+Address = 10.130.42.7/32, fd00:1234::7/128
+DNS = 10.130.42.1, 1.1.1.1
+
+[Peer]
+PublicKey = TEST_PUBLIC_KEY_BASE64_SAMPLE=
+PresharedKey = TEST_PSK_BASE64_SAMPLE=
+AllowedIPs = 0.0.0.0/0, ::/0
+Endpoint = nl.hideservers.net:51820
+`
+	res, err := ConvertToRomySplitTunnelConfig(SplitTunnelConvertRequest{
+		RawConfig: sample,
+	})
+	if err != nil {
+		t.Fatalf("ConvertToRomySplitTunnelConfig failed: %v", err)
+	}
+	if res.InterfaceName != "romy-wg0" || res.RoutingTable != 51820 {
+		t.Fatalf("unexpected metadata: %+v", res)
+	}
+	if res.PrimaryDNS != "10.130.42.1" || len(res.ExtractedDNS) != 2 {
+		t.Fatalf("expected extracted DNS 10.130.42.1, got: %+v", res.ExtractedDNS)
+	}
+	// Host /etc/resolv.conf must NEVER be modified by wg-quick!
+	if strings.Contains(res.ConfigText, "\nDNS =") {
+		t.Fatalf("output wg-quick config must strip DNS line! got:\n%s", res.ConfigText)
+	}
+	for _, mustContain := range []string{
+		"Table = 51820",
+		"PostUp = sysctl -qw net.ipv4.conf.%i.rp_filter=2",
+		"PostUp = ip -4 rule add from 10.130.42.7/32 lookup 51820 priority 10010",
+		"PreDown = ip -4 rule del from 10.130.42.7/32 lookup 51820 priority 10010",
+		"PostUp = ip -6 rule add from fd00:1234::7/128 lookup 51820 priority 10010",
+		"PreDown = ip -6 rule del from fd00:1234::7/128 lookup 51820 priority 10010",
+		"PersistentKeepalive = 25",
+		"PrivateKey = TEST_PRIVATE_KEY_BASE64_SAMPLE=",
+		"PresharedKey = TEST_PSK_BASE64_SAMPLE=",
+	} {
+		if !strings.Contains(res.ConfigText, mustContain) {
+			t.Fatalf("expected %q in converted config:\n%s", mustContain, res.ConfigText)
+		}
+	}
+}
