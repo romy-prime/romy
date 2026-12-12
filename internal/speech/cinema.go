@@ -113,11 +113,20 @@ type CinemaSnapshot struct {
 	RenderPct          float64         `json:"render_pct,omitempty"`
 	Cast               []CastMember    `json:"cast,omitempty"`
 	PosterURL          string          `json:"poster_url,omitempty"`
+	SourceURL          string          `json:"source_url,omitempty"`
 	DownloadURL        string          `json:"download_url"`
 	PlaylistURL        string          `json:"playlist_url"`
 	Segments           []CinemaSegment `json:"segments"`
 	CreatedAt          time.Time       `json:"created_at"`
 	UpdatedAt          time.Time       `json:"updated_at"`
+}
+
+// CastRenderOverrides lets the user adjust any speaker's voice, gender, or role
+// during Pass 1 Cast Review before Pass 2 begins rendering from 00:00.
+type CastRenderOverrides struct {
+	VoiceOverrides  map[string]string `json:"voice_overrides,omitempty"`
+	GenderOverrides map[string]string `json:"gender_overrides,omitempty"`
+	RoleOverrides   map[string]string `json:"role_overrides,omitempty"`
 }
 
 type cinemaSession struct {
@@ -146,6 +155,7 @@ type cinemaSession struct {
 	lastError          string
 	note               string
 	posterPath         string
+	localSourcePath    string
 	segments           []CinemaSegment
 	createdAt          time.Time
 	updatedAt          time.Time
@@ -154,7 +164,7 @@ type cinemaSession struct {
 	cancel          context.CancelFunc
 	ingestCh        chan string
 	ingestEnd       bool
-	renderTriggerCh chan map[string]string
+	renderTriggerCh chan CastRenderOverrides
 	doneCh          chan struct{}
 }
 
@@ -357,7 +367,7 @@ func (m *Manager) StartCinema(cfg CinemaConfig) (CinemaSnapshot, error) {
 		ctx:             ctx,
 		cancel:          cancel,
 		ingestCh:        make(chan string, 64),
-		renderTriggerCh: make(chan map[string]string, 1),
+		renderTriggerCh: make(chan CastRenderOverrides, 1),
 		doneCh:          make(chan struct{}),
 	}
 
@@ -440,7 +450,7 @@ func (m *Manager) StartCinemaUpload(r io.Reader, filename string, cfg CinemaConf
 		ctx:             ctx,
 		cancel:          cancel,
 		ingestCh:        make(chan string, 64),
-		renderTriggerCh: make(chan map[string]string, 1),
+		renderTriggerCh: make(chan CastRenderOverrides, 1),
 		doneCh:          make(chan struct{}),
 	}
 
@@ -556,6 +566,29 @@ func (m *Manager) CinemaPosterPath(id string) (string, error) {
 	sess.mu.Unlock()
 	if p == "" {
 		return "", errors.New("poster not available yet")
+	}
+	return p, nil
+}
+
+// CinemaSourcePath returns the local original source video path during/after
+// Pass 1 so the user can watch/scrub the original video to verify cast genders
+// and roles before starting Pass 2 rendering.
+func (m *Manager) CinemaSourcePath(id string) (string, error) {
+	sess := m.getCinemaSession(id)
+	if sess == nil {
+		return "", fmt.Errorf("cinema session %q not found", id)
+	}
+	sess.mu.Lock()
+	p := sess.localSourcePath
+	if p == "" && sess.cfg.SourceType == "file" {
+		p = sess.cfg.Source
+	}
+	sess.mu.Unlock()
+	if p == "" {
+		return "", errors.New("original source video not available locally yet")
+	}
+	if _, err := os.Stat(p); err != nil {
+		return "", errors.New("original source video file missing")
 	}
 	return p, nil
 }
@@ -723,8 +756,8 @@ func (m *Manager) getCinemaSession(id string) *cinemaSession {
 }
 
 // RenderCinemaPass2 unlocks Pass 2 full rendering on a session currently paused
-// in state="cast_ready", optionally applying user Voice Maker overrides per speaker.
-func (m *Manager) RenderCinemaPass2(id string, voiceOverrides map[string]string) (CinemaSnapshot, error) {
+// in state="cast_ready", optionally applying user voice, gender, and role overrides.
+func (m *Manager) RenderCinemaPass2(id string, overrides CastRenderOverrides) (CinemaSnapshot, error) {
 	sess := m.getCinemaSession(id)
 	if sess == nil {
 		return CinemaSnapshot{}, fmt.Errorf("cinema session %q not found", id)
@@ -737,13 +770,13 @@ func (m *Manager) RenderCinemaPass2(id string, voiceOverrides map[string]string)
 	}
 	sess.state = "rendering"
 	sess.castPhase = "rendering"
-	sess.note = "Pass 2/2: Starting complete film render from 00:00 with locked synthetic Voice Maker cast…"
+	sess.note = "Pass 2/2: Starting complete film render from 00:00 with finalized cast voices…"
 	sess.updatedAt = time.Now().UTC()
 	ch := sess.renderTriggerCh
 	sess.mu.Unlock()
 
 	select {
-	case ch <- voiceOverrides:
+	case ch <- overrides:
 	default:
 	}
 	return m.snapshotCinema(sess), nil
@@ -797,6 +830,10 @@ func (m *Manager) snapshotCinema(sess *cinemaSession) CinemaSnapshot {
 	if sess.posterPath != "" {
 		posterURL = fmt.Sprintf("/api/v1/speech/cinema/%s/poster", sess.id)
 	}
+	sourceURL := ""
+	if sess.localSourcePath != "" || (sess.cfg.SourceType == "file" && sess.cfg.Source != "") {
+		sourceURL = fmt.Sprintf("/api/v1/speech/cinema/%s/source", sess.id)
+	}
 	return CinemaSnapshot{
 		ID:                 sess.id,
 		SourceType:         sess.cfg.SourceType,
@@ -836,6 +873,7 @@ func (m *Manager) snapshotCinema(sess *cinemaSession) CinemaSnapshot {
 		RenderPct:          round2(renderPct),
 		Cast:               castCopy,
 		PosterURL:          posterURL,
+		SourceURL:          sourceURL,
 		DownloadURL:        fmt.Sprintf("/api/v1/speech/cinema/%s/download.mp4", sess.id),
 		PlaylistURL:        fmt.Sprintf("/api/v1/speech/cinema/%s/playlist.m3u", sess.id),
 		Segments:           segs,
@@ -1291,6 +1329,11 @@ func (m *Manager) runCinemaPass1CastDiscovery(sess *cinemaSession) (string, bool
 	if dur := probeMediaDuration(ctx, localSource); dur > 0 {
 		sess.mu.Lock()
 		sess.totalDurationSec = dur
+		sess.localSourcePath = localSource
+		sess.mu.Unlock()
+	} else {
+		sess.mu.Lock()
+		sess.localSourcePath = localSource
 		sess.mu.Unlock()
 	}
 	go m.extractLocalPoster(sess, localSource)
@@ -1360,11 +1403,9 @@ func (m *Manager) runCinemaPass1CastDiscovery(sess *cinemaSession) (string, bool
 	if reviewFirst {
 		select {
 		case overrides := <-sess.renderTriggerCh:
-			if len(overrides) > 0 {
-				sess.mu.Lock()
-				applyCastVoiceOverrides(sess.cast, overrides, m.ListCustomVoices())
-				sess.mu.Unlock()
-			}
+			sess.mu.Lock()
+			m.applyCastOverrides(sess.cast, overrides)
+			sess.mu.Unlock()
 		case <-ctx.Done():
 			return "", false
 		}
@@ -1382,6 +1423,86 @@ func (m *Manager) runCinemaPass1CastDiscovery(sess *cinemaSession) (string, bool
 		return "", false
 	}
 	return localSource, true
+}
+
+func (m *Manager) applyCastOverrides(cast []CastMember, ov CastRenderOverrides) {
+	if len(cast) == 0 {
+		return
+	}
+	customVoices := m.ListCustomVoices()
+	if len(ov.VoiceOverrides) > 0 {
+		applyCastVoiceOverrides(cast, ov.VoiceOverrides, customVoices)
+	}
+	byID := map[string]CustomVoice{}
+	for _, cv := range customVoices {
+		byID[cv.ID] = cv
+	}
+	maleFallback := []string{"am_michael", "bm_george", "am_adam", "am_echo", "bm_lewis", "am_fenrir", "am_onyx", "am_eric"}
+	femaleFallback := []string{"af_heart", "bf_emma", "af_bella", "af_nova", "af_sarah", "bf_isabella", "af_nicole", "af_sky"}
+
+	for i := range cast {
+		spID := cast[i].SpeakerID
+		if rOv, ok := ov.RoleOverrides[spID]; ok {
+			r := strings.ToLower(strings.TrimSpace(rOv))
+			if r == "narrator" || r == "character" {
+				cast[i].Role = r
+			}
+		}
+		if gOv, ok := ov.GenderOverrides[spID]; ok {
+			g := strings.ToLower(strings.TrimSpace(gOv))
+			if g != "male" && g != "female" && g != "neutral" {
+				continue
+			}
+			prevG := strings.ToLower(strings.TrimSpace(cast[i].Gender))
+			cast[i].Gender = g
+			if prevG != g && (g == "male" || g == "female") {
+				// Adjust pitch nudge if Neural Twin reference was harvested in the wrong vocal register (e.g. high shouting male -> force male register)
+				if g == "male" && cast[i].PitchHz >= 168.0 {
+					cast[i].PitchSemitones = -2.8
+				} else if g == "female" && cast[i].PitchHz > 0 && cast[i].PitchHz <= 148.0 {
+					cast[i].PitchSemitones = 2.8
+				}
+				// Update saved Voice Maker profile metadata & Kokoro fallback recipe to match user-corrected gender
+				if cv, found := byID[cast[i].VoiceID]; found {
+					cv.Gender = g
+					if g == "male" {
+						cv.Recipe = []VoiceBlendPart{
+							{Voice: maleFallback[i%len(maleFallback)], Weight: 0.65},
+							{Voice: maleFallback[(i+1)%len(maleFallback)], Weight: 0.35},
+						}
+					} else {
+						cv.Recipe = []VoiceBlendPart{
+							{Voice: femaleFallback[i%len(femaleFallback)], Weight: 0.65},
+							{Voice: femaleFallback[(i+1)%len(femaleFallback)], Weight: 0.35},
+						}
+					}
+					var cleanTags []string
+					for _, t := range cv.Tags {
+						tl := strings.ToLower(t)
+						if tl == "male" || tl == "female" || tl == "neutral" {
+							continue
+						}
+						cleanTags = append(cleanTags, t)
+					}
+					cv.Tags = append([]string{g}, cleanTags...)
+					if cv.Slug != "" {
+						if raw, err := json.MarshalIndent(cv, "", "  "); err == nil {
+							_ = os.WriteFile(filepath.Join(m.modelsDir, "custom-voices", cv.Slug+".json"), raw, 0o640)
+						}
+					}
+				} else if _, hasExplicitVoice := ov.VoiceOverrides[spID]; !hasExplicitVoice {
+					// If built-in Kokoro preset was wrong gender, switch to matching built-in voice
+					if g == "male" && (strings.HasPrefix(cast[i].VoiceID, "af_") || strings.HasPrefix(cast[i].VoiceID, "bf_")) {
+						cast[i].VoiceID = maleFallback[i%len(maleFallback)]
+						cast[i].VoiceName = cast[i].VoiceID
+					} else if g == "female" && (strings.HasPrefix(cast[i].VoiceID, "am_") || strings.HasPrefix(cast[i].VoiceID, "bm_")) {
+						cast[i].VoiceID = femaleFallback[i%len(femaleFallback)]
+						cast[i].VoiceName = cast[i].VoiceID
+					}
+				}
+			}
+		}
+	}
 }
 
 func applyCastVoiceOverrides(cast []CastMember, overrides map[string]string, customVoices []CustomVoice) {

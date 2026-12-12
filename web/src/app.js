@@ -6222,6 +6222,11 @@ const cinemaUI = {
   captureSliceTimer: null,
   /** @type {Record<string, string>} */
   castOverrides: {},
+  /** @type {Record<string, string>} */
+  castGenderOverrides: {},
+  /** @type {Record<string, string>} */
+  castRoleOverrides: {},
+  previewingOriginal: false,
   castVoicesSyncedSession: "",
   renderedCastKey: "",
 };
@@ -6535,6 +6540,9 @@ function resetCinemaPlayerElements() {
   cinemaUI.loggedSegCount = 0;
   cinemaUI.mseFailed = false;
   cinemaUI.castOverrides = {};
+  cinemaUI.castGenderOverrides = {};
+  cinemaUI.castRoleOverrides = {};
+  cinemaUI.previewingOriginal = false;
   cinemaUI.castVoicesSyncedSession = "";
   cinemaUI.renderedCastKey = "";
   document.getElementById("cinema-cast-review-card")?.classList.add("hidden");
@@ -6668,18 +6676,24 @@ function renderCinemaCastReviewBoard(sess) {
   card.classList.remove("hidden");
 
   pass2Btn?.classList.toggle("hidden", !isReview);
+  const canWatchOrig = isReview && Boolean(sess?.source_url);
+  document.getElementById("cinema-watch-orig-btn")?.classList.toggle("hidden", !canWatchOrig);
+  document.getElementById("cinema-cast-all-male-btn")?.classList.toggle("hidden", !isReview || cast.length === 0);
+  document.getElementById("cinema-cast-all-female-btn")?.classList.toggle("hidden", !isReview || cast.length === 0);
+  document.getElementById("cinema-cast-reset-btn")?.classList.toggle("hidden", !isReview || cast.length === 0);
 
   if (summaryEl) {
     summaryEl.textContent = isReview
       ? (cast.length > 0
-          ? `Pass 1 heard ${sess.utterances_analyzed || 0} lines across the whole title → ${cast.length} character(s) profiled & saved to Voice Maker as Neural Voice Twins. Preview or swap any voice below, then start Pass 2 from 00:00.`
+          ? `Pass 1 heard ${sess.utterances_analyzed || 0} lines across the whole title → ${cast.length} character(s) profiled. Watch Original or jump to any character, flip Male/Female/Narrator, then start Pass 2 from 00:00.`
           : `Pass 1 completed — no distinct multi-second speech clusters met threshold yet. Click Start Pass 2 to render with automatic speaker detection.`)
       : `${cast.length} locked Voice Maker character(s) (${sess.utterances_analyzed || 0} lines analyzed across full title) — rendered from 00:00 with real Neural Voice Twins.`;
   }
 
   const customVoices = voiceCreatorUI.customVoices || [];
   const builtinVoices = voiceCreatorUI.builtinVoices || [];
-  const castKey = `${sess.id}:${sess.state}:${cast.map((c) => `${c.speaker_id}=${c.voice_id}`).join(",")}:${customVoices.length}`;
+  const ovSig = JSON.stringify([cinemaUI.castOverrides, cinemaUI.castGenderOverrides, cinemaUI.castRoleOverrides]);
+  const castKey = `${sess.id}:${sess.state}:${cast.map((c) => `${c.speaker_id}=${c.voice_id}:${c.gender}:${c.role}`).join(",")}:${customVoices.length}:${ovSig}`;
   if (cinemaUI.renderedCastKey === castKey) return;
   cinemaUI.renderedCastKey = castKey;
 
@@ -6688,16 +6702,45 @@ function renderCinemaCastReviewBoard(sess) {
     return;
   }
 
+  const jumpOriginalTo = (sec) => {
+    const srcUrl = sess?.source_url;
+    const video = getCinemaVideo();
+    if (!srcUrl || !video) return;
+    cinemaUI.previewingOriginal = true;
+    document.getElementById("cinema-poster-veil")?.classList.add("hidden");
+    const absUrl = new URL(srcUrl, window.location.origin).href;
+    if (video.src !== absUrl) {
+      video.src = absUrl;
+      video.load();
+    }
+    const seekAndPlay = () => {
+      try {
+        video.currentTime = Math.max(0, Number(sec || 0));
+      } catch {
+        // ignore seek before metadata
+      }
+      void video.play().catch(() => {});
+    };
+    if (video.readyState >= 1) {
+      seekAndPlay();
+    } else {
+      video.addEventListener("loadedmetadata", seekAndPlay, { once: true });
+    }
+    video.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
+
   replaceChildren(
     listEl,
     ...cast.map((cm) => {
       const selectedVoice = cinemaUI.castOverrides[cm.speaker_id] || cm.voice_id;
+      const effGender = cinemaUI.castGenderOverrides[cm.speaker_id] || cm.gender || "neutral";
+      const effRole = cinemaUI.castRoleOverrides[cm.speaker_id] || cm.role || "character";
       const voiceSel = /** @type {HTMLSelectElement} */ (
         el(
           "select",
           {
             disabled: !isReview,
-            style: "flex:1;min-width:170px;",
+            style: "flex:1;min-width:155px;",
             onChange: (e) => {
               cinemaUI.castOverrides[cm.speaker_id] = /** @type {HTMLSelectElement} */ (e.target).value;
             },
@@ -6715,9 +6758,48 @@ function renderCinemaCastReviewBoard(sess) {
         )
       );
       if (!Array.from(voiceSel.options).some((o) => o.value === selectedVoice)) {
-        voiceSel.prepend(el("option", { value: selectedVoice, selected: true }, `★ ${cm.voice_name || selectedVoice} (${cm.gender} · ${cm.age_group})`));
+        voiceSel.prepend(el("option", { value: selectedVoice, selected: true }, `🧬 ${cm.voice_name || selectedVoice} (${effGender} · ${cm.age_group})`));
       }
       voiceSel.value = selectedVoice;
+
+      const genderSel = /** @type {HTMLSelectElement} */ (
+        el(
+          "select",
+          {
+            disabled: !isReview,
+            title: "Override speaker gender if auto-detection guessed wrong (e.g. excited male voice)",
+            style: "width:auto;min-width:96px;padding:4px 8px;",
+            onChange: (e) => {
+              cinemaUI.castGenderOverrides[cm.speaker_id] = /** @type {HTMLSelectElement} */ (e.target).value;
+              cinemaUI.renderedCastKey = "";
+              renderCinemaCastReviewBoard(sess);
+            },
+          },
+          el("option", { value: "male", selected: effGender === "male" }, "👨 Male"),
+          el("option", { value: "female", selected: effGender === "female" }, "👩 Female"),
+          el("option", { value: "neutral", selected: effGender === "neutral" }, "Neutral")
+        )
+      );
+      genderSel.value = effGender;
+
+      const roleSel = /** @type {HTMLSelectElement} */ (
+        el(
+          "select",
+          {
+            disabled: !isReview,
+            title: "Override whether this speaker is an on-screen character or off-screen voice-over narrator",
+            style: "width:auto;min-width:118px;padding:4px 8px;",
+            onChange: (e) => {
+              cinemaUI.castRoleOverrides[cm.speaker_id] = /** @type {HTMLSelectElement} */ (e.target).value;
+              cinemaUI.renderedCastKey = "";
+              renderCinemaCastReviewBoard(sess);
+            },
+          },
+          el("option", { value: "character", selected: effRole !== "narrator" }, "🎬 Character"),
+          el("option", { value: "narrator", selected: effRole === "narrator" }, "🎙 Narrator")
+        )
+      );
+      roleSel.value = effRole === "narrator" ? "narrator" : "character";
 
       return el(
         "div",
@@ -6734,15 +6816,35 @@ function renderCinemaCastReviewBoard(sess) {
           cm.voice_engine === "qwen3-tts-twin" || cm.twin_ref_path
             ? pill("🧬 Neural Voice Twin (Qwen3-TTS)", "purple")
             : pill("Kokoro TTS", "muted"),
-          cm.role === "narrator"
+          effRole === "narrator"
             ? pill("🎙 NARRATOR (Voice-Over)", "warn")
             : pill("🎬 ON-SCREEN CHARACTER", "ok"),
-          pill(cm.gender || "neutral", cm.gender === "female" ? "purple" : cm.gender === "male" ? "info" : "muted"),
+          pill(effGender, effGender === "female" ? "purple" : effGender === "male" ? "info" : "muted"),
           pill(cm.age_group || "average", "ok"),
           cm.timbre ? pill(cm.timbre, "muted") : null,
           cm.reused_existing ? pill("♻ Reused Library Voice", "info") : pill("✦ New Voice Twin", "purple"),
           cm.pitch_hz ? el("span", { className: "muted small" }, `${Math.round(cm.pitch_hz)} Hz · first @ ${formatCinemaClock(cm.first_seen_sec || 0)}`) : null
         ),
+        isReview
+          ? el(
+              "div",
+              { style: "display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:4px 0;" },
+              genderSel,
+              roleSel,
+              canWatchOrig
+                ? el(
+                    "button",
+                    {
+                      type: "button",
+                      className: "btn btn-sm",
+                      title: `Watch & hear this speaker in the original video at ${formatCinemaClock(cm.first_seen_sec || 0)}`,
+                      onClick: () => jumpOriginalTo(cm.first_seen_sec || 0),
+                    },
+                    `👀 @ ${formatCinemaClock(cm.first_seen_sec || 0)}`
+                  )
+                : null
+            )
+          : null,
         cm.role_reason ? el("div", { className: "muted small" }, `Role: ${cm.role_reason}`) : null,
         cm.match_note ? el("div", { className: "muted small" }, cm.match_note) : null,
         cm.sample_quote ? el("div", { className: "cinema-cast-quote" }, `“${cm.sample_quote}”`) : null,
@@ -6755,10 +6857,10 @@ function renderCinemaCastReviewBoard(sess) {
             {
               type: "button",
               className: "btn btn-sm",
-              title: "Preview this character's assigned synthetic Voice Maker voice",
+              title: "Preview this character's assigned Neural Voice Twin",
               onClick: async () => {
                 const vid = cinemaUI.castOverrides[cm.speaker_id] || cm.voice_id;
-                const sample = `Hello, I am the synthetic voice profile assigned to ${cm.speaker_id} for this film.`;
+                const sample = `Hello, I am the voice profile assigned to ${cm.speaker_id} for this video.`;
                 try {
                   const r = await api.synthesizeSpeech({ text: sample, voice: vid, speed: cm.speed || 1.04 });
                   if (r.audio_wav_base64) {
@@ -6888,7 +6990,7 @@ function renderCinemaSessionSnapshot(sess) {
     });
   }
 
-  if (!cinemaUI.autoStarted && (sess.state === "buffering" || sess.state === "analyzing_cast" || sess.state === "cast_ready" || sess.state === "rendering")) {
+  if (!cinemaUI.autoStarted && (sess.state === "buffering" || sess.state === "analyzing_cast" || sess.state === "cast_ready" || sess.state === "rendering") && !(sess.state === "cast_ready" && cinemaUI.previewingOriginal)) {
     veil?.classList.remove("hidden", "is-ready");
     veilProc?.classList.remove("hidden");
     veilReady?.classList.add("hidden");
@@ -7412,9 +7514,22 @@ function bindBufferedCinemaEvents() {
     if (btn) { btn.disabled = true; btn.textContent = "Starting Pass 2…"; }
     if (veilBtn) { veilBtn.disabled = true; veilBtn.textContent = "Starting Pass 2…"; }
     try {
-      const res = await api.renderCinemaPass2(id, cinemaUI.castOverrides || {});
+      if (cinemaUI.previewingOriginal) {
+        cinemaUI.previewingOriginal = false;
+        const vid = getCinemaVideo();
+        if (vid) {
+          vid.pause();
+          vid.removeAttribute("src");
+          vid.load();
+        }
+      }
+      const res = await api.renderCinemaPass2(id, {
+        voice_overrides: cinemaUI.castOverrides || {},
+        gender_overrides: cinemaUI.castGenderOverrides || {},
+        role_overrides: cinemaUI.castRoleOverrides || {},
+      });
       if (res?.session) renderCinemaSessionSnapshot(res.session);
-      showToast("Pass 2 started — rendering complete dubbed film from 00:00 with locked synthetic cast voices!", "ok");
+      showToast("Pass 2 started — rendering complete dubbed film from 00:00 with your finalized cast!", "ok");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Could not start Pass 2 render", "err");
     } finally {
@@ -7422,6 +7537,46 @@ function bindBufferedCinemaEvents() {
       if (veilBtn) { veilBtn.disabled = false; veilBtn.textContent = "🎬 Start Pass 2: Render Complete Film"; }
     }
   };
+
+  const applyBulkCastGender = (targetGender) => {
+    const sess = cinemaUI.session;
+    const cast = Array.isArray(sess?.cast) ? sess.cast : [];
+    if (!cast.length) return;
+    if (!targetGender) {
+      cinemaUI.castGenderOverrides = {};
+      cinemaUI.castRoleOverrides = {};
+    } else {
+      for (const cm of cast) {
+        cinemaUI.castGenderOverrides[cm.speaker_id] = targetGender;
+      }
+    }
+    cinemaUI.renderedCastKey = "";
+    renderCinemaCastReviewBoard(sess);
+    showToast(
+      targetGender
+        ? `Set all ${cast.length} speaker(s) to ${targetGender.toUpperCase()} — click Start Pass 2 when ready!`
+        : "Reset cast gender & role overrides back to auto-detected.",
+      "ok"
+    );
+  };
+
+  document.getElementById("cinema-cast-all-male-btn")?.addEventListener("click", () => applyBulkCastGender("male"));
+  document.getElementById("cinema-cast-all-female-btn")?.addEventListener("click", () => applyBulkCastGender("female"));
+  document.getElementById("cinema-cast-reset-btn")?.addEventListener("click", () => applyBulkCastGender(""));
+  document.getElementById("cinema-watch-orig-btn")?.addEventListener("click", () => {
+    const srcUrl = cinemaUI.session?.source_url;
+    const video = getCinemaVideo();
+    if (!srcUrl || !video) return;
+    cinemaUI.previewingOriginal = true;
+    document.getElementById("cinema-poster-veil")?.classList.add("hidden");
+    const absUrl = new URL(srcUrl, window.location.origin).href;
+    if (video.src !== absUrl) {
+      video.src = absUrl;
+      video.load();
+    }
+    void video.play().catch(() => {});
+    video.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
 
   document.getElementById("cinema-start-pass2-btn")?.addEventListener("click", () => void triggerCinemaPass2());
   document.getElementById("cinema-veil-start-pass2-btn")?.addEventListener("click", () => void triggerCinemaPass2());

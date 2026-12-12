@@ -227,17 +227,17 @@ def classify_voice_traits(f0: float, brightness_hz: float, f0_spread_st: float =
     br = float(brightness_hz or 1650.0)
     spread = float(f0_spread_st or 0.0)
 
-    if f0 >= 166.0:
+    if f0 >= 182.0:
         gender = "female"
-    elif f0 <= 150.0:
+    elif f0 <= 158.0:
         gender = "male"
     else:
-        if br >= 1760.0:
+        if br >= 1900.0:
             gender = "female"
-        elif br <= 1480.0:
+        elif br <= 1680.0:
             gender = "male"
         else:
-            gender = "neutral"
+            gender = "male" if f0 < 172.0 else "female"
 
     if gender == "female":
         if f0 >= 216.0 or (f0 >= 196.0 and br >= 1780.0):
@@ -628,6 +628,7 @@ class SpeakerTracker:
                 "locked": True,
                 "locked_voice": voice_id,
                 "locked_name": str(cp.get("voice_name") or voice_id),
+                "locked_pitch": float(cp.get("pitch_semitones", 0.0) or 0.0),
                 "voice_engine": str(cp.get("voice_engine") or ""),
                 "twin_ref_path": str(cp.get("twin_ref_path") or ""),
                 "role": str(cp.get("role") or "character"),
@@ -2328,18 +2329,21 @@ class SpeechWorker:
                                 tw_wav, tw_sr = self.synthesize_neural_twin(txt, twin_ref)
                                 if tw_wav is not None and tw_wav.size > 0:
                                     tts_samples, tts_sr = tw_wav, tw_sr
+                                    reg_shift = float(sp_obj.get("locked_pitch", 0.0) or 0.0)
+                                    total_p = reg_shift if abs(reg_shift) >= 1.8 else 0.0
                                     if em_mod is not None and emotion_info:
                                         acting = em_mod.compute_acting_params(emotion_info, gender=sp_gender, base_speed=speed, base_pitch=0.0)
                                         acting_gain_mult = acting["gain_mult"]
-                                        emo_p = float(acting.get("pitch_semitones", 0.0) or 0.0) * 0.45
-                                        if abs(emo_p) >= 0.25 and float(emotion_info.get("intensity", 0.0) or 0.0) >= 0.65:
-                                            pbuf = io.BytesIO()
-                                            sf.write(pbuf, tts_samples, tts_sr, format="WAV", subtype="PCM_16")
-                                            psh = apply_pitch_shift_wav(pbuf.getvalue(), emo_p)
-                                            s2, sr2 = sf.read(io.BytesIO(psh), dtype="float32", always_2d=False)
-                                            if s2.ndim == 2:
-                                                s2 = np.mean(s2, axis=1)
-                                            tts_samples, tts_sr = s2.astype(np.float32), sr2
+                                        if float(emotion_info.get("intensity", 0.0) or 0.0) >= 0.65:
+                                            total_p += float(acting.get("pitch_semitones", 0.0) or 0.0) * 0.45
+                                    if abs(total_p) >= 0.30:
+                                        pbuf = io.BytesIO()
+                                        sf.write(pbuf, tts_samples, tts_sr, format="WAV", subtype="PCM_16")
+                                        psh = apply_pitch_shift_wav(pbuf.getvalue(), max(-4.0, min(4.0, total_p)))
+                                        s2, sr2 = sf.read(io.BytesIO(psh), dtype="float32", always_2d=False)
+                                        if s2.ndim == 2:
+                                            s2 = np.mean(s2, axis=1)
+                                        tts_samples, tts_sr = s2.astype(np.float32), sr2
                                     seg_engine = "qwen3-tts-twin"
                                     voice_engine_used = "qwen3-tts-twin"
                                     seg_entry["voice"] = sp_obj.get("locked_name") or f"twin:{sp_id.lower().replace(' ', '')}"

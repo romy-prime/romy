@@ -536,13 +536,11 @@ func (s *Server) getCinemaSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) renderCinemaPass2(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	var body struct {
-		VoiceOverrides map[string]string `json:"voice_overrides"`
-	}
+	var body speech.CastRenderOverrides
 	if r.Body != nil {
 		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body)
 	}
-	snap, err := s.app.RenderCinemaPass2(id, body.VoiceOverrides)
+	snap, err := s.app.RenderCinemaPass2(id, body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -638,6 +636,17 @@ func (s *Server) serveCinemaPoster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "public, max-age=3600")
+	http.ServeFile(w, r, path)
+}
+
+func (s *Server) serveCinemaSource(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	path, err := s.app.CinemaSourcePath(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	http.ServeFile(w, r, path)
 }
 

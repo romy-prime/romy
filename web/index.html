@@ -1163,10 +1163,14 @@
           <div class="card hidden" id="cinema-cast-review-card" style="margin-bottom: 12px;">
             <div class="card-header" style="flex-wrap:wrap;gap:10px;">
               <div>
-                <h3 style="margin:0;">🎭 Discovered Cast &amp; Locked Synthetic Voice Maker Profiles</h3>
+                <h3 style="margin:0;">🎭 Discovered Cast &amp; Neural Voice Twin Profiles</h3>
                 <span class="muted small" id="cinema-cast-summary">Scanning whole title…</span>
               </div>
-              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm hidden" id="cinema-watch-orig-btn" title="Watch & scrub the original video right in the player above to verify cast genders & roles before Pass 2">👀 Watch Original</button>
+                <button type="button" class="btn btn-sm hidden" id="cinema-cast-all-male-btn" title="Set every discovered speaker to Male">👨 All Male</button>
+                <button type="button" class="btn btn-sm hidden" id="cinema-cast-all-female-btn" title="Set every discovered speaker to Female">👩 All Female</button>
+                <button type="button" class="btn btn-sm hidden" id="cinema-cast-reset-btn" title="Reset cast gender & role overrides back to auto-detected">↺ Auto</button>
                 <button type="button" class="btn btn-primary btn-sm hidden" id="cinema-start-pass2-btn">🎬 Start Pass 2: Render Complete Film from 00:00</button>
               </div>
             </div>
