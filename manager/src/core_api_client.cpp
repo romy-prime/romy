@@ -113,6 +113,10 @@ void CoreApiClient::sendJsonRequest(const QByteArray &method, const QString &end
         request.setHeader(QNetworkRequest::ContentTypeHeader,
                           QStringLiteral("application/json"));
         reply = network_.put(request, payload);
+    } else if (method == QByteArrayLiteral("PATCH")) {
+        request.setHeader(QNetworkRequest::ContentTypeHeader,
+                          QStringLiteral("application/json"));
+        reply = network_.sendCustomRequest(request, QByteArrayLiteral("PATCH"), payload);
     } else if (method == QByteArrayLiteral("DELETE")) {
         reply = network_.deleteResource(request);
     } else {
@@ -144,6 +148,12 @@ void CoreApiClient::sendJsonRequest(const QByteArray &method, const QString &end
         timeoutMs = 60000;
     } else if (endpoint == QStringLiteral("catalog/ollama/search")) {
         timeoutMs = 20000;
+    } else if (endpoint == QStringLiteral("advisor/review")
+               || endpoint == QStringLiteral("memory/consolidate")) {
+        timeoutMs = 30000;
+    } else if (endpoint == QStringLiteral("advisor/catalog/uninstall")
+               || endpoint == QStringLiteral("knowledge/ingest/folder")) {
+        timeoutMs = 60000;
     } else if (endpoint == QStringLiteral("router/plan")) {
         timeoutMs = 105000;
     } else if (endpoint.endsWith(QStringLiteral("/start"))) {
