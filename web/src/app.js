@@ -107,6 +107,8 @@ const state = {
   kbSearchHits: [],
   /** @type {any[]} */
   credentials: [],
+  /** @type {any} */
+  wireguard: null,
   /** @type {any[]} */
   webCrawlJobs: [],
   /** @type {any} */
@@ -1634,23 +1636,63 @@ function bindEvents() {
     }
   });
 
-  byId("kbcc-cred-preset").addEventListener("change", (e) => {
-    const preset = /** @type {HTMLSelectElement} */ (e.target).value;
+  const applyCredPresetUI = (preset) => {
     const nameEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-name"));
     const epEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-endpoint"));
-    if (preset === "hideme_socks5") {
+    const epLabel = byId("kbcc-cred-endpoint-label");
+    const authRow = byId("kbcc-cred-auth-row");
+    const hintEl = byId("kbcc-cred-hint");
+    const saveBtn = byId("kbcc-cred-save-btn");
+    const liveIface =
+      (state.wireguard?.interfaces || []).find((i) => i.up && i.addresses?.length > 0)?.name ||
+      state.wireguard?.interfaces?.[0]?.name ||
+      "wg0";
+
+    if (preset === "hideme_wg" || preset === "custom_wg") {
+      nameEl.value = preset === "hideme_wg" ? "hide.me WireGuard" : "Host WireGuard";
+      epEl.value = liveIface;
+      epEl.placeholder = "wg0 or hide";
+      epLabel.textContent = "WireGuard Interface Name (e.g. hide or wg0)";
+      authRow.classList.add("hidden");
+      hintEl.textContent = "Fail-closed: refuses to fall back to direct network if tunnel is down.";
+      saveBtn.textContent = "Save Route";
+    } else if (preset === "hideme_socks5") {
       nameEl.value = "hide.me SOCKS5";
       epEl.value = "socks.hide.me:1080";
+      epEl.placeholder = "socks.hide.me:1080";
+      epLabel.textContent = "Proxy Endpoint (host:port)";
+      authRow.classList.remove("hidden");
+      hintEl.textContent = "DNS resolves remotely through SOCKS5. Note: hide.me SOCKS5 requires active VPN.";
+      saveBtn.textContent = "Save Encrypted";
     } else if (preset === "hideme_http") {
       nameEl.value = "hide.me HTTP Proxy";
       epEl.value = "proxy.hide.me:8080";
+      epEl.placeholder = "proxy.hide.me:8080";
+      epLabel.textContent = "Proxy Endpoint (host:port)";
+      authRow.classList.remove("hidden");
+      hintEl.textContent = "Stored AES-256-GCM encrypted at rest (0600).";
+      saveBtn.textContent = "Save Encrypted";
     } else if (preset === "custom_socks5") {
       nameEl.value = "Custom SOCKS5";
       epEl.value = "";
+      epEl.placeholder = "proxy.example.com:1080";
+      epLabel.textContent = "Proxy Endpoint (host:port)";
+      authRow.classList.remove("hidden");
+      hintEl.textContent = "DNS resolves remotely through SOCKS5 proxy.";
+      saveBtn.textContent = "Save Encrypted";
     } else {
       nameEl.value = "Custom HTTP Proxy";
       epEl.value = "";
+      epEl.placeholder = "http://proxy.example.com:8080";
+      epLabel.textContent = "Proxy Endpoint (host:port or URL)";
+      authRow.classList.remove("hidden");
+      hintEl.textContent = "Stored AES-256-GCM encrypted at rest (0600).";
+      saveBtn.textContent = "Save Encrypted";
     }
+  };
+
+  byId("kbcc-cred-preset").addEventListener("change", (e) => {
+    applyCredPresetUI(/** @type {HTMLSelectElement} */ (e.target).value);
   });
 
   byId("kbcc-cred-form").addEventListener("submit", async (e) => {
@@ -1661,24 +1703,28 @@ function bindEvents() {
     const userEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-user"));
     const secretEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-secret"));
     const provider = preset.startsWith("hideme_") ? "hide.me" : "custom";
-    const kind = preset.endsWith("socks5") ? "socks5_proxy" : "http_proxy";
+    const kind = preset.endsWith("_wg")
+      ? "wireguard_iface"
+      : preset.endsWith("socks5")
+      ? "socks5_proxy"
+      : "http_proxy";
     try {
       const res = await api.putCredential({
         name: nameEl.value.trim(),
         provider,
         kind,
         endpoint: epEl.value.trim(),
-        username: userEl.value.trim(),
-        secret: secretEl.value,
+        username: kind === "wireguard_iface" ? "" : userEl.value.trim(),
+        secret: kind === "wireguard_iface" ? "" : secretEl.value,
       });
       secretEl.value = "";
-      showToast(`Saved encrypted credential "${res.credential?.name || nameEl.value.trim()}".`, "ok");
+      showToast(`Saved route "${res.credential?.name || nameEl.value.trim()}".`, "ok");
       await loadKBControlCenterData();
       if (res.credential?.id) {
         /** @type {HTMLSelectElement} */ (byId("kbcc-web-cred")).value = res.credential.id;
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Failed to save credential", "err");
+      showToast(err instanceof Error ? err.message : "Failed to save route/credential", "err");
     }
   });
 
@@ -1963,16 +2009,18 @@ function scheduleWebCrawlPollIfNeeded() {
 
 async function loadKBControlCenterData() {
   try {
-    const [colRes, docsRes, credRes, jobsRes] = await Promise.all([
+    const [colRes, docsRes, credRes, jobsRes, wgRes] = await Promise.all([
       api.knowledgeCollections(),
       api.knowledgeDocuments(state.kbActiveTopic),
       api.listCredentials(),
       api.listWebCrawlJobs(),
+      api.wireguardStatus().catch(() => ({ wireguard: null })),
     ]);
     state.kbCollections = colRes.collections || [];
     state.kbDocs = docsRes.documents || [];
     state.credentials = credRes.credentials || [];
     state.webCrawlJobs = jobsRes.jobs || [];
+    state.wireguard = wgRes?.wireguard || null;
 
     if (state.kbActiveTopic && !state.kbCollections.some((c) => c.name === state.kbActiveTopic)) {
       state.kbActiveTopic = "";
@@ -2094,36 +2142,66 @@ function renderKBCCTopics() {
 function renderKBCCCredentials() {
   const selectEl = /** @type {HTMLSelectElement} */ (byId("kbcc-web-cred"));
   const prevCred = selectEl.value;
-  replaceChildren(
-    selectEl,
-    el("option", { value: "" }, "Direct (local host network)"),
-    ...state.credentials
-      .filter((c) => c.kind === "socks5_proxy" || c.kind === "http_proxy")
-      .map((/** @type {any} */ c) =>
-        el(
-          "option",
-          { value: c.id },
-          `${c.name} (${c.provider} · ${c.endpoint || c.kind})`
-        )
+  const wgHintEl = byId("kbcc-wg-status-hint");
+  const wgIfaces = state.wireguard?.interfaces || [];
+  const activeWG = wgIfaces.filter((i) => i.up && i.addresses?.length > 0);
+  wgHintEl.textContent =
+    state.wireguard?.hint ||
+    "Direct routing active. Start a host WireGuard interface (wg0 / hide) to bind crawls fail-closed.";
+
+  const routeOptions = [el("option", { value: "" }, "Direct (local host network)")];
+  for (const iface of activeWG) {
+    routeOptions.push(
+      el(
+        "option",
+        { value: `wg-live:${iface.name}` },
+        `WireGuard (live): ${iface.name} · ${iface.addresses[0]} (fail-closed)`
       )
-  );
-  if (state.credentials.some((c) => c.id === prevCred)) {
+    );
+  }
+  for (const c of state.credentials) {
+    if (c.kind === "wireguard_iface") {
+      routeOptions.push(
+        el("option", { value: c.id }, `${c.name} (WireGuard iface: ${c.endpoint} · fail-closed)`)
+      );
+    } else if (c.kind === "socks5_proxy" || c.kind === "http_proxy") {
+      routeOptions.push(
+        el("option", { value: c.id }, `${c.name} (${c.provider} · ${c.endpoint || c.kind})`)
+      );
+    }
+  }
+  replaceChildren(selectEl, ...routeOptions);
+  if (
+    prevCred &&
+    Array.from(selectEl.options).some((opt) => opt.value === prevCred)
+  ) {
     selectEl.value = prevCred;
+  } else if (!prevCred && activeWG.length > 0) {
+    // Auto-default to the first live WireGuard interface when available!
+    selectEl.value = `wg-live:${activeWG[0].name}`;
   }
 
   const listWrap = byId("kbcc-cred-list");
   if (state.credentials.length === 0) {
     replaceChildren(
       listWrap,
-      el("div", { className: "muted small" }, "No encrypted proxy/VPN accounts stored yet. Add your hide.me SOCKS5 account above to route web absorptions through it.")
+      el(
+        "div",
+        { className: "muted small" },
+        activeWG.length > 0
+          ? `Live host WireGuard interface(s) detected (${activeWG.map((i) => i.name).join(", ")}) — ready directly in the Route dropdown above, or save a named profile here.`
+          : "No saved VPN routes or proxy credentials yet. Save your hide.me WireGuard interface (e.g. hide or wg0) above."
+      )
     );
     return;
   }
 
   replaceChildren(
     listWrap,
-    ...state.credentials.map((/** @type {any} */ c) =>
-      el(
+    ...state.credentials.map((/** @type {any} */ c) => {
+      const isWG = c.kind === "wireguard_iface";
+      const liveMatch = isWG ? wgIfaces.find((i) => i.name === c.endpoint) : null;
+      return el(
         "div",
         { className: "profile-item" },
         el(
@@ -2134,14 +2212,27 @@ function renderKBCCCredentials() {
             "div",
             { className: "connector-pills" },
             pill(c.provider || "custom", "purple"),
-            pill(c.kind === "socks5_proxy" ? "SOCKS5" : c.kind === "http_proxy" ? "HTTP Proxy" : c.kind, "info"),
-            c.has_secret ? pill("secret encrypted", "ok") : pill("no password", "unknown")
+            pill(
+              isWG ? "WireGuard" : c.kind === "socks5_proxy" ? "SOCKS5" : c.kind === "http_proxy" ? "HTTP Proxy" : c.kind,
+              "info"
+            ),
+            isWG
+              ? pill(
+                  liveMatch && liveMatch.up && liveMatch.addresses?.length > 0 ? "tunnel UP" : "tunnel DOWN",
+                  liveMatch && liveMatch.up && liveMatch.addresses?.length > 0 ? "ok" : "warn"
+                )
+              : c.has_secret
+              ? pill("secret encrypted", "ok")
+              : pill("no password", "unknown")
           )
         ),
         el(
           "div",
           { className: "muted small", style: "margin-top:4px;" },
-          `${c.endpoint || "—"}` + (c.username ? ` · user: ${c.username}` : "")
+          isWG
+            ? `interface: ${c.endpoint}` +
+                (liveMatch && liveMatch.addresses?.length > 0 ? ` · ${liveMatch.addresses[0]} · fail-closed` : " · fail-closed")
+            : `${c.endpoint || "—"}` + (c.username ? ` · user: ${c.username}` : "")
         ),
         el(
           "div",
@@ -2157,9 +2248,9 @@ function renderKBCCCredentials() {
                 btn.textContent = "Testing…";
                 try {
                   const res = await api.testCredential(c.id);
-                  showToast(res.message || "Proxy handshake succeeded.", "ok");
+                  showToast(res.message || "Route test succeeded.", "ok");
                 } catch (err) {
-                  showToast(err instanceof Error ? err.message : "Proxy test failed", "err");
+                  showToast(err instanceof Error ? err.message : "Route test failed", "err");
                 } finally {
                   btn.disabled = false;
                   btn.textContent = "Test Connection";
@@ -2174,21 +2265,21 @@ function renderKBCCCredentials() {
               type: "button",
               className: "btn btn-danger btn-sm",
               onClick: async () => {
-                if (!window.confirm(`Remove stored credential "${c.name}" from the encrypted vault?`)) return;
+                if (!window.confirm(`Remove stored route "${c.name}"?`)) return;
                 try {
                   await api.deleteCredential(c.id);
-                  showToast(`Removed credential "${c.name}".`, "ok");
+                  showToast(`Removed route "${c.name}".`, "ok");
                   await loadKBControlCenterData();
                 } catch (err) {
-                  showToast(err instanceof Error ? err.message : "Could not delete credential", "err");
+                  showToast(err instanceof Error ? err.message : "Could not delete route", "err");
                 }
               },
             },
             "Remove"
           )
         )
-      )
-    )
+      );
+    })
   );
 }
 

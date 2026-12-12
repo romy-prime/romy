@@ -23,9 +23,10 @@ import (
 )
 
 const (
-	KindSOCKS5Proxy = "socks5_proxy"
-	KindHTTPProxy   = "http_proxy"
-	KindBearerToken = "bearer_token"
+	KindSOCKS5Proxy    = "socks5_proxy"
+	KindHTTPProxy      = "http_proxy"
+	KindWireGuardIface = "wireguard_iface"
+	KindBearerToken    = "bearer_token"
 )
 
 // ProfileInput creates or updates one stored credential profile.
@@ -256,12 +257,23 @@ func (s *Store) Put(in ProfileInput) (ProfileSummary, error) {
 	}
 	kind := strings.ToLower(strings.TrimSpace(in.Kind))
 	switch kind {
-	case KindSOCKS5Proxy, KindHTTPProxy, KindBearerToken:
+	case KindSOCKS5Proxy, KindHTTPProxy, KindWireGuardIface, KindBearerToken:
 	default:
-		return ProfileSummary{}, fmt.Errorf("unsupported credential kind %q (expected socks5_proxy, http_proxy, or bearer_token)", in.Kind)
+		return ProfileSummary{}, fmt.Errorf("unsupported credential kind %q (expected wireguard_iface, socks5_proxy, http_proxy, or bearer_token)", in.Kind)
 	}
 	if (kind == KindSOCKS5Proxy || kind == KindHTTPProxy) && strings.TrimSpace(in.Endpoint) == "" {
 		return ProfileSummary{}, errors.New("proxy endpoint (host:port or URL) is required")
+	}
+	if kind == KindWireGuardIface {
+		iface := strings.TrimSpace(in.Endpoint)
+		if iface == "" || len(iface) > 15 {
+			return ProfileSummary{}, errors.New("WireGuard interface name is required (e.g. wg0 or hide0, max 15 chars)")
+		}
+		for _, r := range iface {
+			if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.') {
+				return ProfileSummary{}, fmt.Errorf("invalid WireGuard interface name %q", iface)
+			}
+		}
 	}
 	id := normalizeID(in.ID)
 	if id == "" {

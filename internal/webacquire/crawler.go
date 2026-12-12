@@ -50,8 +50,9 @@ type CrawlRequest struct {
 	MaxDepth     int      `json:"max_depth,omitempty"`    // default 2, cap 4
 	MinDelayMS   int      `json:"min_delay_ms,omitempty"` // default 1800ms, min 1000ms
 	MaxDelayMS   int      `json:"max_delay_ms,omitempty"` // default 4500ms (variable jitter)
-	CredentialID string   `json:"credential_id,omitempty"`
-	Tags         []string `json:"tags,omitempty"`
+	CredentialID   string   `json:"credential_id,omitempty"`
+	WireGuardIface string   `json:"wireguard_iface,omitempty"`
+	Tags           []string `json:"tags,omitempty"`
 }
 
 // AcquisitionLogEntry records one transparent fetch/skip decision.

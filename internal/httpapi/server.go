@@ -109,6 +109,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/credentials", s.putCredential)
 	s.mux.HandleFunc("DELETE /api/v1/credentials/{id}", s.deleteCredential)
 	s.mux.HandleFunc("POST /api/v1/credentials/{id}/test", s.testCredential)
+	s.mux.HandleFunc("GET /api/v1/network/wireguard", s.wireguardStatus)
 	s.mux.HandleFunc("GET /api/v1/providers", s.providers)
 	s.mux.HandleFunc("GET /api/v1/models/catalog", s.modelCatalogue)
 	s.mux.HandleFunc("POST /api/v1/router/plan", s.planRoute)

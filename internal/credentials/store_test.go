@@ -65,4 +65,19 @@ func TestEncryptedCredentialVaultRoundTripAndRedaction(t *testing.T) {
 	if resolved2.Secret != "super-secret-pass-123" || resolved2.Notes != "Updated note" {
 		t.Fatalf("secret was not preserved on metadata update: %+v", resolved2)
 	}
+
+	// Host WireGuard interface profile (e.g. hide.me wg0).
+	wgSummary, err := reopened.Put(ProfileInput{
+		Name:     "hide.me WireGuard",
+		Provider: "hide.me",
+		Kind:     KindWireGuardIface,
+		Endpoint: "wg0",
+		Notes:    "NL static WireGuard tunnel",
+	})
+	if err != nil {
+		t.Fatalf("Put wireguard_iface failed: %v", err)
+	}
+	if wgSummary.Kind != KindWireGuardIface || wgSummary.Endpoint != "wg0" {
+		t.Fatalf("unexpected wireguard summary: %+v", wgSummary)
+	}
 }

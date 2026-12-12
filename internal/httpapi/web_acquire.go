@@ -17,6 +17,15 @@ func (s *Server) listCredentials(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) wireguardStatus(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"wireguard": s.app.HostWireGuardStatus(ctx),
+	})
+}
+
 func (s *Server) putCredential(w http.ResponseWriter, r *http.Request) {
 	var in credentials.ProfileInput
 	if err := decodeBody(w, r, &in); err != nil {

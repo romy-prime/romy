@@ -372,6 +372,11 @@ export class RomyCoreClient {
     return this.request("POST", `/credentials/${encodeURIComponent(id)}/test`, {});
   }
 
+  /** @returns {Promise<{ ok: boolean, wireguard: any }>} */
+  wireguardStatus() {
+    return this.request("GET", "/network/wireguard");
+  }
+
   /** @param {object} payload @returns {Promise<{ ok: boolean, preview: any }>} */
   previewWebAcquire(payload) {
     return this.request("POST", "/knowledge/web/preview", payload);

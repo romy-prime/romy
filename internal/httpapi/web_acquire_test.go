@@ -188,4 +188,19 @@ func TestCredentialsAndWebAcquireHTTPAPI(t *testing.T) {
 	if searchRes.Code != http.StatusOK || !strings.Contains(searchRes.Body.String(), "Working with Portage") {
 		t.Fatalf("expected absorbed Gentoo Portage page in search results, got: %d %s", searchRes.Code, searchRes.Body.String())
 	}
+
+	// 8. Check host WireGuard status endpoint and saving a hide.me WireGuard interface profile.
+	wgStatusRes := doJSON(http.MethodGet, "/api/v1/network/wireguard", nil)
+	if wgStatusRes.Code != http.StatusOK || !strings.Contains(wgStatusRes.Body.String(), `"wireguard"`) {
+		t.Fatalf("GET /api/v1/network/wireguard failed: %d %s", wgStatusRes.Code, wgStatusRes.Body.String())
+	}
+	wgPutRes := doJSON(http.MethodPost, "/api/v1/credentials", map[string]any{
+		"name":     "hide.me WireGuard",
+		"provider": "hide.me",
+		"kind":     "wireguard_iface",
+		"endpoint": "wg0",
+	})
+	if wgPutRes.Code != http.StatusCreated || !strings.Contains(wgPutRes.Body.String(), `"kind":"wireguard_iface"`) {
+		t.Fatalf("POST wireguard_iface credential failed: %d %s", wgPutRes.Code, wgPutRes.Body.String())
+	}
 }

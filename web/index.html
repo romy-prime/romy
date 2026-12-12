@@ -281,10 +281,11 @@
                   </div>
                 </div>
                 <div class="field">
-                  <label for="kbcc-web-cred">Network / VPN Proxy Route</label>
+                  <label for="kbcc-web-cred">Network / WireGuard / VPN Route</label>
                   <select id="kbcc-web-cred">
                     <option value="">Direct (local host network)</option>
                   </select>
+                  <div class="muted small" id="kbcc-wg-status-hint">Checking host WireGuard interfaces…</div>
                 </div>
                 <div class="form-actions">
                   <button type="button" class="btn btn-secondary btn-sm" id="kbcc-web-preview-btn">Preview Scope</button>
@@ -303,21 +304,23 @@
               </div>
             </div>
 
-            <!-- 3. Encrypted Credential Vault (hide.me VPN / Proxy Accounts) -->
+            <!-- 3. VPN Routes & Encrypted Credential Vault (hide.me WireGuard / Proxy) -->
             <div class="card">
               <div class="card-header">
-                <h3>Encrypted Credential Vault</h3>
-                <span class="pill pill-purple">AES-256-GCM · write-only</span>
+                <h3>VPN Routes &amp; Credential Vault</h3>
+                <span class="pill pill-purple">WireGuard · AES-256-GCM</span>
               </div>
               <p class="muted small" style="margin:0 0 10px 0;">
-                Store your <strong>hide.me</strong> or custom SOCKS5/HTTP proxy credentials encrypted on disk (<code>0600</code>). Passwords are never written to plain <code>.conf</code> files or echoed back to the browser.
+                Bind crawls fail-closed to a host <strong>hide.me WireGuard</strong> interface (<code>wg0</code> / <code>hide</code> via Gentoo <code>wg-quick</code> or <code>hide.client.linux</code>), or store encrypted SOCKS5/HTTP proxy credentials (<code>0600</code>, never echoed).
               </p>
               <form id="kbcc-cred-form">
                 <div class="inline-field">
                   <div class="field">
-                    <label for="kbcc-cred-preset">Provider Preset</label>
+                    <label for="kbcc-cred-preset">Route / Provider Preset</label>
                     <select id="kbcc-cred-preset">
-                      <option value="hideme_socks5" selected>hide.me SOCKS5 Proxy</option>
+                      <option value="hideme_wg" selected>hide.me WireGuard Interface (fail-closed)</option>
+                      <option value="custom_wg">Custom WireGuard Interface</option>
+                      <option value="hideme_socks5">hide.me SOCKS5 Proxy (inside VPN)</option>
                       <option value="hideme_http">hide.me HTTP Proxy</option>
                       <option value="custom_socks5">Custom SOCKS5 Proxy</option>
                       <option value="custom_http">Custom HTTP Proxy</option>
@@ -325,14 +328,14 @@
                   </div>
                   <div class="field">
                     <label for="kbcc-cred-name">Profile Name</label>
-                    <input id="kbcc-cred-name" type="text" value="hide.me SOCKS5" placeholder="e.g. hide.me SOCKS5" required />
+                    <input id="kbcc-cred-name" type="text" value="hide.me WireGuard" placeholder="e.g. hide.me WireGuard" required />
                   </div>
                 </div>
                 <div class="field">
-                  <label for="kbcc-cred-endpoint">Proxy Endpoint (host:port)</label>
-                  <input id="kbcc-cred-endpoint" type="text" value="socks.hide.me:1080" placeholder="socks.hide.me:1080" required />
+                  <label for="kbcc-cred-endpoint" id="kbcc-cred-endpoint-label">WireGuard Interface Name (e.g. hide or wg0)</label>
+                  <input id="kbcc-cred-endpoint" type="text" value="wg0" placeholder="wg0 or hide" required />
                 </div>
-                <div class="inline-field">
+                <div class="inline-field hidden" id="kbcc-cred-auth-row">
                   <div class="field">
                     <label for="kbcc-cred-user">Account Username</label>
                     <input id="kbcc-cred-user" type="text" autocomplete="off" placeholder="hide.me username" />
@@ -343,8 +346,8 @@
                   </div>
                 </div>
                 <div class="form-actions">
-                  <span class="muted small">DNS resolves through SOCKS5 proxy automatically.</span>
-                  <button type="submit" class="btn btn-primary btn-sm" id="kbcc-cred-save-btn">Save Encrypted</button>
+                  <span class="muted small" id="kbcc-cred-hint">Fail-closed: refuses to fall back to direct network if tunnel is down.</span>
+                  <button type="submit" class="btn btn-primary btn-sm" id="kbcc-cred-save-btn">Save Route</button>
                 </div>
               </form>
               <div class="kb-subsection">

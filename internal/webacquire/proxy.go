@@ -76,8 +76,27 @@ func BuildHTTPClient(proxyProfile *credentials.ResolvedProfile, timeout time.Dur
 		label := fmt.Sprintf("socks5-proxy:%s (%s)", proxyProfile.Provider, hostPort)
 		return &http.Client{Transport: tr, Timeout: timeout}, label, nil
 
+	case credentials.KindWireGuardIface:
+		ifaceName := strings.TrimSpace(endpoint)
+		ipv4, ipv6, err := resolveInterfaceIPs(ifaceName)
+		if err != nil {
+			return nil, "", err
+		}
+		ipDesc := ""
+		if ipv4 != nil {
+			ipDesc = ipv4.String()
+		} else if ipv6 != nil {
+			ipDesc = ipv6.String()
+		}
+		tr.Proxy = nil
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dialViaWireGuardInterface(ctx, ifaceName, network, addr)
+		}
+		label := fmt.Sprintf("wireguard:%s (%s)", ifaceName, ipDesc)
+		return &http.Client{Transport: tr, Timeout: timeout}, label, nil
+
 	default:
-		return nil, "", fmt.Errorf("credential kind %q is not a network proxy profile", proxyProfile.Kind)
+		return nil, "", fmt.Errorf("credential kind %q is not a network proxy or WireGuard profile", proxyProfile.Kind)
 	}
 }
 

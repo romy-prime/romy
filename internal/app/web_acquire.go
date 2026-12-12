@@ -52,8 +52,38 @@ func (s *Service) TestCredential(ctx context.Context, id string) (string, error)
 	return webacquire.TestProxyProfile(ctx, &prof)
 }
 
-func (s *Service) resolveProxyCredential(credentialID string) (*credentials.ResolvedProfile, error) {
-	id := strings.TrimSpace(credentialID)
+func (s *Service) HostWireGuardStatus(ctx context.Context) webacquire.HostWireGuardStatus {
+	return webacquire.DetectHostWireGuard(ctx)
+}
+
+func (s *Service) resolveWebRoute(req webacquire.CrawlRequest) (*credentials.ResolvedProfile, error) {
+	if iface := strings.TrimSpace(req.WireGuardIface); iface != "" {
+		return &credentials.ResolvedProfile{
+			ProfileSummary: credentials.ProfileSummary{
+				ID:       "wg-live:" + iface,
+				Name:     "WireGuard " + iface,
+				Provider: "host-wireguard",
+				Kind:     credentials.KindWireGuardIface,
+				Endpoint: iface,
+			},
+		}, nil
+	}
+	id := strings.TrimSpace(req.CredentialID)
+	if strings.HasPrefix(id, "wg-live:") {
+		iface := strings.TrimSpace(strings.TrimPrefix(id, "wg-live:"))
+		if iface == "" {
+			return nil, errors.New("WireGuard interface name is empty")
+		}
+		return &credentials.ResolvedProfile{
+			ProfileSummary: credentials.ProfileSummary{
+				ID:       id,
+				Name:     "WireGuard " + iface,
+				Provider: "host-wireguard",
+				Kind:     credentials.KindWireGuardIface,
+				Endpoint: iface,
+			},
+		}, nil
+	}
 	if id == "" {
 		return nil, nil
 	}
@@ -69,7 +99,7 @@ func (s *Service) resolveProxyCredential(credentialID string) (*credentials.Reso
 
 // PreviewWebAcquire checks robots.txt, scope, and sample links BEFORE starting a crawl.
 func (s *Service) PreviewWebAcquire(ctx context.Context, req webacquire.CrawlRequest) (webacquire.PreviewResult, error) {
-	prof, err := s.resolveProxyCredential(req.CredentialID)
+	prof, err := s.resolveWebRoute(req)
 	if err != nil {
 		return webacquire.PreviewResult{}, err
 	}
@@ -90,7 +120,7 @@ func (s *Service) StartWebCrawl(req webacquire.CrawlRequest) (jobs.Job, error) {
 	if err != nil {
 		return jobs.Job{}, err
 	}
-	prof, err := s.resolveProxyCredential(normReq.CredentialID)
+	prof, err := s.resolveWebRoute(normReq)
 	if err != nil {
 		return jobs.Job{}, err
 	}
