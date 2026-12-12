@@ -91,3 +91,26 @@ func TestDOCXAndHTMLReduceCleanlyToMarkdown(t *testing.T) {
 		t.Fatalf("unexpected HTML reduction: %+v", htmlRes)
 	}
 }
+
+func TestArchiveUnpackMixedHardwareBundle(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	add := func(name, content string) {
+		w, _ := zw.Create(name)
+		_, _ = w.Write([]byte(content))
+	}
+	add("esp32-kit/README.md", "# ESP32 Sensor Kit\nPinout and firmware guide.")
+	add("esp32-kit/src/main.cpp", "#include <Arduino.h>\nvoid setup() {}")
+	add("esp32-kit/case/enclosure.stl", "solid box\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 10 0 0\nvertex 10 10 0\nendloop\nendfacet\nendsolid box\n")
+	add("__MACOSX/esp32-kit/._README.md", "junk")
+	add("esp32-kit/firmware.bin", "\x00\x01\x02binary")
+	_ = zw.Close()
+
+	members, skipped, err := ExtractArchive(context.Background(), "esp32-kit.zip", buf.Bytes())
+	if err != nil {
+		t.Fatalf("ExtractArchive failed: %v", err)
+	}
+	if len(members) != 3 || skipped != 2 {
+		t.Fatalf("expected 3 supported members & 2 skipped, got members=%d skipped=%d", len(members), skipped)
+	}
+}

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -110,5 +111,31 @@ endsolid fan_mount
 	handler.ServeHTTP(sRec, sReq)
 	if sRec.Code != http.StatusOK || !strings.Contains(sRec.Body.String(), "fan_mount") {
 		t.Fatalf("expected STL geometry searchable in romy-know: %d %s", sRec.Code, sRec.Body.String())
+	}
+
+	// 5. Upload a .zip hardware project bundle containing source code + STL + README!
+	var zbuf bytes.Buffer
+	zw := zip.NewWriter(&zbuf)
+	zf1, _ := zw.Create("sensor-pack/firmware/blink.ino")
+	_, _ = zf1.Write([]byte("void setup() { pinMode(2, OUTPUT); }\nvoid loop() { digitalWrite(2, HIGH); }\n"))
+	zf2, _ := zw.Create("sensor-pack/enclosure.stl")
+	_, _ = zf2.Write([]byte("solid enc\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 30 0 0\nvertex 30 25 0\nendloop\nendfacet\nendsolid enc\n"))
+	_ = zw.Close()
+
+	var zBody bytes.Buffer
+	zmw := multipart.NewWriter(&zBody)
+	_ = zmw.WriteField("collection", "hardware-kits")
+	_ = zmw.WriteField("storage_policy", "auto")
+	_ = zmw.WriteField("vision_pass", "false")
+	zfw, _ := zmw.CreateFormFile("files", "sensor-pack.zip")
+	_, _ = zfw.Write(zbuf.Bytes())
+	_ = zmw.Close()
+
+	zReq := httptest.NewRequest(http.MethodPost, "/api/v1/knowledge/intake/upload", &zBody)
+	zReq.Header.Set("Content-Type", zmw.FormDataContentType())
+	zRec := httptest.NewRecorder()
+	handler.ServeHTTP(zRec, zReq)
+	if zRec.Code != http.StatusCreated || !strings.Contains(zRec.Body.String(), "sensor-pack/firmware/blink") || !strings.Contains(zRec.Body.String(), "sensor-pack/enclosure") {
+		t.Fatalf("ZIP bundle upload failed: %d %s", zRec.Code, zRec.Body.String())
 	}
 }

@@ -23,6 +23,8 @@ type ToolCapabilities struct {
 	CWebP              bool     `json:"cwebp"`
 	ImageMagick        bool     `json:"imagemagick"`
 	STLBuiltin         bool     `json:"stl_builtin"`
+	ArchivesBuiltin    bool     `json:"archives_builtin"`
+	SevenZip           bool     `json:"seven_zip"`
 	SupportedFormats   []string `json:"supported_formats"`
 	VisionModel        string   `json:"vision_model,omitempty"`
 	VisionBackendID    string   `json:"vision_backend_id,omitempty"`
@@ -49,12 +51,17 @@ func DetectCapabilities() ToolCapabilities {
 		MuTool:       has("mutool"),
 		EbookConvert: has("ebook-convert"),
 		LibreOffice:  has("libreoffice", "soffice"),
-		CWebP:        has("cwebp"),
-		ImageMagick:  has("convert", "magick"),
-		STLBuiltin:   true,
+		CWebP:           has("cwebp"),
+		ImageMagick:     has("convert", "magick"),
+		STLBuiltin:      true,
+		ArchivesBuiltin: true,
+		SevenZip:        has("7z", "7za"),
 	}
 
-	formats := []string{".md", ".txt", ".html", ".docx", ".epub", ".stl", ".png", ".jpg", ".webp", ".gif"}
+	formats := []string{".md", ".txt", ".html", ".docx", ".epub", ".stl", ".png", ".jpg", ".webp", ".gif", ".zip", ".tar.gz", ".tar.xz"}
+	if caps.SevenZip {
+		formats = append(formats, ".7z")
+	}
 	if caps.PDFToText || caps.MuTool {
 		formats = append(formats, ".pdf")
 	}

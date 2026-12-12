@@ -2617,6 +2617,7 @@ function renderKBIntakeCapabilitiesAndVisionJobs() {
     if (c.mutool) items.push(pill("MuPDF (EPUB/MOBI) ✓", "ok"));
     if (c.libreoffice) items.push(pill("LibreOffice (.doc) ✓", "ok"));
     if (c.stl_builtin) items.push(pill("3D STL render ✓", "ok"));
+    if (c.archives_builtin) items.push(pill(c.seven_zip ? "Archives (.zip/.tar/.7z) ✓" : "Archives (.zip/.tar) ✓", "ok"));
     if (c.vision_available && c.vision_model) {
       items.push(pill(`Vision 2nd pass: ${c.vision_model}`, "purple"));
       byId("kbcc-intake-vision-label").textContent = `Run Vision Model 2nd Pass with ${c.vision_model} on images, PDF figures & 3D STL renders`;

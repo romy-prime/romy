@@ -309,10 +309,66 @@ func (s *Service) KnowledgeIntakeUpload(ctx context.Context, collection, storage
 		visionBackendID, visionEndpoint, visionModel, hasVision = s.findVisionModel(ctx)
 	}
 
+	type expandedUpload struct {
+		Filename   string
+		TitleHint  string
+		BundleName string
+		Data       []byte
+	}
+	expanded := make([]expandedUpload, 0, len(files))
 	reports := make([]IntakeFileReport, 0, len(files))
+
 	for _, f := range files {
+		if intake.IsArchiveFilename(f.Filename) {
+			bundleName := intake.ArchiveBaseName(f.Filename)
+			members, skipped, err := intake.ExtractArchive(ctx, f.Filename, f.Data)
+			if err != nil {
+				reports = append(reports, IntakeFileReport{
+					Filename:      f.Filename,
+					Collection:    col,
+					OriginalBytes: int64(len(f.Data)),
+					Category:      "archive",
+					Error:         err.Error(),
+				})
+				continue
+			}
+			if len(members) == 0 {
+				reports = append(reports, IntakeFileReport{
+					Filename:      f.Filename,
+					Collection:    col,
+					OriginalBytes: int64(len(f.Data)),
+					Category:      "archive",
+					Error:         fmt.Sprintf("archive contained no supported files (%d unsupported/binary item(s) skipped)", skipped),
+				})
+				continue
+			}
+			for _, m := range members {
+				titleHint := m.RelPath
+				if bundleName != "" && !strings.HasPrefix(strings.ToLower(titleHint), strings.ToLower(bundleName)+"/") {
+					titleHint = bundleName + "/" + titleHint
+				}
+				expanded = append(expanded, expandedUpload{
+					Filename:   filepath.Base(m.RelPath),
+					TitleHint:  titleHint,
+					BundleName: bundleName,
+					Data:       m.Data,
+				})
+			}
+			continue
+		}
+		expanded = append(expanded, expandedUpload{
+			Filename: f.Filename,
+			Data:     f.Data,
+		})
+	}
+
+	for _, f := range expanded {
+		displayName := f.Filename
+		if f.TitleHint != "" {
+			displayName = f.TitleHint
+		}
 		rep := IntakeFileReport{
-			Filename:      f.Filename,
+			Filename:      displayName,
 			Collection:    col,
 			OriginalBytes: int64(len(f.Data)),
 		}
@@ -322,6 +378,12 @@ func (s *Service) KnowledgeIntakeUpload(ctx context.Context, collection, storage
 			reports = append(reports, rep)
 			continue
 		}
+		if f.TitleHint != "" {
+			processed.Title = strings.TrimSuffix(f.TitleHint, filepath.Ext(f.TitleHint))
+			if processed.Title == "" {
+				processed.Title = f.TitleHint
+			}
+		}
 
 		rep.Title = processed.Title
 		rep.Category = processed.Category
@@ -330,6 +392,9 @@ func (s *Service) KnowledgeIntakeUpload(ctx context.Context, collection, storage
 		rep.ReducedBytes = processed.ReducedBytes
 		rep.VisualCount = len(processed.Visuals)
 		rep.Notes = append(rep.Notes, processed.Notes...)
+		if f.BundleName != "" {
+			rep.Notes = append(rep.Notes, "Unpacked from bundle: "+f.BundleName)
+		}
 
 		// Save vivid original and/or fast preview thumbnail when applicable.
 		var assetMeta VividAssetMeta
@@ -347,7 +412,7 @@ func (s *Service) KnowledgeIntakeUpload(ctx context.Context, collection, storage
 		}
 
 		sourceType := processed.StorageMode + ":" + processed.Category
-		sourceRef := processed.Filename
+		sourceRef := displayName
 		if rep.AssetURL != "" {
 			sourceRef = rep.AssetURL
 		} else if rep.PreviewURL != "" {
@@ -355,6 +420,9 @@ func (s *Service) KnowledgeIntakeUpload(ctx context.Context, collection, storage
 		}
 
 		tags := []string{processed.Category, processed.StorageMode, strings.TrimPrefix(processed.Ext, ".")}
+		if f.BundleName != "" {
+			tags = append(tags, "bundle:"+f.BundleName)
+		}
 		doc, changed, iErr := eng.Know().Ingest(memory.KnowledgeIngestInput{
 			Collection: col,
 			Title:      processed.Title,

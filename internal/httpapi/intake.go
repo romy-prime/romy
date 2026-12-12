@@ -21,7 +21,7 @@ func (s *Server) intakeCapabilities(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) intakeUpload(w http.ResponseWriter, r *http.Request) {
-	const maxUploadBytes = 128 << 20 // 128 MiB per multipart batch
+	const maxUploadBytes = 256 << 20 // 256 MiB per multipart batch (accommodates project archives)
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		writeError(w, http.StatusBadRequest, "failed to parse upload form: "+err.Error())
@@ -52,8 +52,8 @@ func (s *Server) intakeUpload(w http.ResponseWriter, r *http.Request) {
 
 	uploads := make([]app.IntakeUploadFile, 0, len(fhs))
 	for _, fh := range fhs {
-		if fh.Size > 64<<20 {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("file %q exceeds 64 MiB single-file limit", fh.Filename))
+		if fh.Size > 128<<20 {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("file %q exceeds 128 MiB single-file limit", fh.Filename))
 			return
 		}
 		f, err := fh.Open()
@@ -61,7 +61,7 @@ func (s *Server) intakeUpload(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("open uploaded file %q: %v", fh.Filename, err))
 			return
 		}
-		data, rErr := io.ReadAll(io.LimitReader(f, (64<<20)+1))
+		data, rErr := io.ReadAll(io.LimitReader(f, (128<<20)+1))
 		_ = f.Close()
 		if rErr != nil {
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("read uploaded file %q: %v", fh.Filename, rErr))

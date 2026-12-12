@@ -371,19 +371,19 @@
               <!-- Universal Vivid Multi-Format File Dropzone -->
               <div class="card">
                 <div class="card-header">
-                  <h3>Drop Files ("Vivid" &amp; Reduced Intake)</h3>
-                  <span class="pill pill-purple">PDF · EPUB · MOBI · DOCX · STL · Images · MD</span>
+                  <h3>Drop Files &amp; Archives ("Vivid" &amp; Reduced Intake)</h3>
+                  <span class="pill pill-purple">ZIP · TAR · 7Z · PDF · EPUB · STL · Images</span>
                 </div>
                 <p class="muted small" style="margin:0 0 10px 0;">
-                  Drop Markdown clips, PDFs, e-books (<code>.epub</code>/<code>.mobi</code>), Word docs (<code>.docx</code>/<code>.doc</code>/<code>.odt</code>), images, or 3D <code>.stl</code> meshes. Text-heavy docs reduce cleanly to searchable Markdown; images, PDFs, and 3D STLs stay <strong>vivid</strong> with WebP/3D previews and an automatic <strong>Vision Model 2nd Pass</strong>.
+                  Drop individual files or full project bundles (<code>.zip</code>, <code>.tar.gz</code>, <code>.tar.xz</code>, <code>.7z</code>) containing source code, schematics/PDFs, images, e-books, or 3D <code>.stl</code> files. Romy unpacks bundles safely, reduces text/code cleanly to Markdown, and keeps images, PDFs, and 3D STLs <strong>vivid</strong> with previews + automatic <strong>Vision Model 2nd Pass</strong>.
                 </p>
 
                 <div id="kbcc-intake-caps" class="connector-pills" style="margin-bottom:10px;"></div>
 
-                <div id="kb-file-dropzone" class="wg-dropzone" tabindex="0" role="button" aria-label="Drop files here or click to select">
-                  <strong>Drop up to 20 files here (MD, PDF, EPUB, MOBI, DOCX, DOC, STL, PNG/JPG/WebP)</strong>
+                <div id="kb-file-dropzone" class="wg-dropzone" tabindex="0" role="button" aria-label="Drop files or archives here or click to select">
+                  <strong>Drop up to 20 files or project archives here (.zip, .tar.gz, .tar.xz, .7z, .pdf, .stl, .epub, .mobi, .docx, .md, images)</strong>
                   <span class="muted small">or click to browse and multi-select from Downloads or anywhere</span>
-                  <input id="kbcc-intake-files" type="file" multiple class="hidden" accept=".md,.markdown,.txt,.rst,.html,.htm,.pdf,.epub,.mobi,.azw3,.docx,.doc,.odt,.rtf,.stl,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.svg,.csv,.json,.yaml,.yml,.go,.py,.cpp,.c,.h,.rs,.js,.ts,.sh,.ebuild" />
+                  <input id="kbcc-intake-files" type="file" multiple class="hidden" accept=".zip,.tar,.gz,.tgz,.bz2,.tbz2,.xz,.txz,.zst,.7z,.md,.markdown,.txt,.rst,.html,.htm,.pdf,.epub,.mobi,.azw3,.docx,.doc,.odt,.rtf,.stl,.scad,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.svg,.csv,.json,.yaml,.yml,.go,.py,.cpp,.cc,.c,.h,.hpp,.ino,.rs,.js,.ts,.sh,.ebuild" />
                 </div>
 
                 <div id="kb-intake-queued" class="wg-queued-list hidden"></div>
