@@ -64,6 +64,8 @@ type DubRequest struct {
 	BGGain         float64 `json:"bg_gain,omitempty"`         // default 1.25 (boosts music/SFX/phone rings clearly)
 	DuckGain       float64 `json:"duck_gain,omitempty"`       // default 0.82 (gentle background ducking under dialogue)
 	PolishDialogue bool    `json:"polish_dialogue,omitempty"` // translate via fast local CUDA LLM into natural spoken movie English
+	IsoSync        bool    `json:"iso_sync,omitempty"`        // isochronous mouth-duration matching (LLM target words + atempo fit)
+	PreserveLength bool    `json:"preserve_length,omitempty"` // lock output WAV sample length to input chunk (zero A/V drift in Cinema mode)
 	OllamaURL      string  `json:"ollama_url,omitempty"`
 	PolishModel    string  `json:"polish_model,omitempty"`
 }
@@ -151,6 +153,9 @@ type Manager struct {
 	stdin     io.WriteCloser
 	scanner   *bufio.Scanner
 	idleTimer *time.Timer
+
+	cinemaMu       sync.Mutex
+	cinemaSessions map[string]*cinemaSession
 }
 
 func NewManager(runtimesRoot, modelsRoot string) *Manager {
@@ -358,6 +363,8 @@ func (m *Manager) Dub(ctx context.Context, req DubRequest) (DubResponse, error) 
 		"bg_gain":         req.BGGain,
 		"duck_gain":       req.DuckGain,
 		"polish_dialogue": req.PolishDialogue,
+		"iso_sync":        req.IsoSync,
+		"preserve_length": req.PreserveLength,
 		"ollama_url":      strings.TrimSpace(req.OllamaURL),
 		"polish_model":    strings.TrimSpace(req.PolishModel),
 	}
@@ -519,8 +526,9 @@ func (m *Manager) ResetSpeakers(ctx context.Context) error {
 	return err
 }
 
-// Close stops any warm speech worker subprocess cleanly.
+// Close stops any warm speech worker subprocess and cleans up active Cinema sessions.
 func (m *Manager) Close() error {
+	m.closeAllCinemaSessions()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.stopLocked()
@@ -619,7 +627,7 @@ func (m *Manager) ensureWorkerLocked(ctx context.Context) error {
 	}
 
 	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 64*1024), 32*1024*1024) // up to 32 MiB WAV JSON line
+	scanner.Buffer(make([]byte, 64*1024), 64*1024*1024) // up to 64 MiB WAV JSON line
 
 	readyCh := make(chan error, 1)
 	go func() {

@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -320,4 +322,246 @@ func (s *Server) resetSpeechSpeakers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Speaker voice profiles reset"})
+}
+
+// --- Buffered Cinema Dubber HTTP handlers ---
+
+func (s *Server) cinemaCapabilities(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"capabilities": s.app.CinemaCapabilities(),
+		"sessions":     s.app.ListCinemaSessions(),
+	})
+}
+
+func (s *Server) listCinemaSessions(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"sessions": s.app.ListCinemaSessions(),
+	})
+}
+
+func (s *Server) startCinemaSession(w http.ResponseWriter, r *http.Request) {
+	var cfg speech.CinemaConfig
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&cfg); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cinema config JSON: "+err.Error())
+		return
+	}
+	snap, err := s.app.StartCinema(r.Context(), cfg)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": snap})
+}
+
+func (s *Server) startCinemaUpload(w http.ResponseWriter, r *http.Request) {
+	const maxVideoBytes = 4 << 30 // up to 4 GiB local movie upload (spills >16 MiB to disk)
+	r.Body = http.MaxBytesReader(w, r.Body, maxVideoBytes)
+	if err := r.ParseMultipartForm(16 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, "failed to parse video upload: "+err.Error())
+		return
+	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
+	f, fh, err := r.FormFile("file")
+	if err != nil {
+		f, fh, err = r.FormFile("video")
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "video file field is required")
+		return
+	}
+	defer f.Close()
+
+	var cfg speech.CinemaConfig
+	cfg.SourceType = "file"
+	cfg.Title = strings.TrimSpace(r.FormValue("title"))
+	cfg.WhisperModel = strings.TrimSpace(r.FormValue("whisper_model"))
+	cfg.Task = strings.TrimSpace(r.FormValue("task"))
+	cfg.SourceLanguage = strings.TrimSpace(r.FormValue("source_language"))
+	cfg.Voice = strings.TrimSpace(r.FormValue("voice"))
+	if v, err := strconv.ParseFloat(strings.TrimSpace(r.FormValue("speed")), 64); err == nil && v > 0 {
+		cfg.Speed = v
+	}
+	if v, err := strconv.ParseFloat(strings.TrimSpace(r.FormValue("voice_gain")), 64); err == nil && v > 0 {
+		cfg.VoiceGain = v
+	}
+	if v, err := strconv.ParseFloat(strings.TrimSpace(r.FormValue("bg_gain")), 64); err == nil && v > 0 {
+		cfg.BGGain = v
+	}
+	if v, err := strconv.ParseFloat(strings.TrimSpace(r.FormValue("duck_gain")), 64); err == nil && v > 0 {
+		cfg.DuckGain = v
+	}
+	if v, err := strconv.ParseFloat(strings.TrimSpace(r.FormValue("chunk_sec")), 64); err == nil && v > 0 {
+		cfg.ChunkSec = v
+	}
+	if v, err := strconv.ParseFloat(strings.TrimSpace(r.FormValue("buffer_target_sec")), 64); err == nil && v > 0 {
+		cfg.BufferTargetSec = v
+	}
+	scrub := !strings.EqualFold(strings.TrimSpace(r.FormValue("scrub_vocals")), "false")
+	polish := !strings.EqualFold(strings.TrimSpace(r.FormValue("polish_dialogue")), "false")
+	iso := !strings.EqualFold(strings.TrimSpace(r.FormValue("iso_sync")), "false")
+	cfg.ScrubVocals = &scrub
+	cfg.PolishDialogue = &polish
+	cfg.IsoSync = &iso
+
+	snap, sErr := s.app.StartCinemaUpload(r.Context(), f, fh.Filename, cfg)
+	if sErr != nil {
+		writeError(w, http.StatusBadRequest, sErr.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": snap})
+}
+
+func (s *Server) getCinemaSession(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	playingIdx := -1
+	if raw := strings.TrimSpace(r.URL.Query().Get("playing_index")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			playingIdx = n
+		}
+	}
+	snap, err := s.app.GetCinemaStatus(id, playingIdx)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": snap})
+}
+
+func (s *Server) ingestCinemaChunk(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	const maxChunkBytes = 96 << 20 // 96 MiB per captured 10-15s video chunk
+	r.Body = http.MaxBytesReader(w, r.Body, maxChunkBytes)
+
+	var data []byte
+	ext := ".webm"
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(16 << 20); err != nil {
+			writeError(w, http.StatusBadRequest, "parse chunk multipart: "+err.Error())
+			return
+		}
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+		}()
+		f, fh, err := r.FormFile("chunk")
+		if err != nil {
+			f, fh, err = r.FormFile("file")
+		}
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "chunk file field is required")
+			return
+		}
+		defer f.Close()
+		b, rErr := io.ReadAll(io.LimitReader(f, maxChunkBytes))
+		if rErr != nil {
+			writeError(w, http.StatusBadRequest, "read chunk: "+rErr.Error())
+			return
+		}
+		data = b
+		if fh != nil && fh.Filename != "" {
+			if e := filepath.Ext(fh.Filename); e != "" {
+				ext = e
+			}
+		}
+	} else {
+		b, rErr := io.ReadAll(io.LimitReader(r.Body, maxChunkBytes))
+		if rErr != nil {
+			writeError(w, http.StatusBadRequest, "read chunk body: "+rErr.Error())
+			return
+		}
+		data = b
+		if strings.Contains(ct, "mp4") {
+			ext = ".mp4"
+		} else if strings.Contains(ct, "matroska") {
+			ext = ".mkv"
+		}
+	}
+
+	snap, err := s.app.IngestCinemaChunk(id, data, ext)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": snap})
+}
+
+func (s *Server) finishCinemaIngest(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	snap, err := s.app.FinishCinemaIngest(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": snap})
+}
+
+func (s *Server) stopCinemaSession(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	cleanup := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("cleanup")), "true") || strings.TrimSpace(r.URL.Query().Get("cleanup")) == "1"
+	if err := s.app.StopCinema(id, cleanup); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stopped": id, "cleaned": cleanup})
+}
+
+func (s *Server) serveCinemaSegment(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	filePart := strings.TrimSpace(r.PathValue("file"))
+	idxStr := strings.TrimSuffix(filePart, ".mp4")
+	idx, err := strconv.Atoi(idxStr)
+	if err != nil || idx < 0 {
+		writeError(w, http.StatusBadRequest, "invalid segment index")
+		return
+	}
+	path, err := s.app.CinemaSegmentPath(id, idx)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	http.ServeFile(w, r, path)
+}
+
+func (s *Server) downloadCinemaMP4(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	outPath, filename, err := s.app.BuildCinemaCombinedMP4(ctx, id)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+	http.ServeFile(w, r, outPath)
+}
+
+func (s *Server) serveCinemaPlaylist(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	baseURL := ""
+	if r.Host != "" {
+		baseURL = scheme + "://" + r.Host
+	}
+	m3u, err := s.app.BuildCinemaM3U(id, baseURL)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write([]byte(m3u))
 }

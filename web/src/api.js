@@ -555,4 +555,54 @@ export class RomyCoreClient {
   pipewireBridgeStop() {
     return this.request("POST", "/speech/pipewire/stop", {});
   }
+
+  /** @returns {Promise<any>} */
+  cinemaCapabilities() {
+    return this.request("GET", "/speech/cinema/capabilities");
+  }
+
+  /** @param {object} payload @returns {Promise<{ ok: boolean, session: any }>} */
+  startCinema(payload) {
+    return this.request("POST", "/speech/cinema/start", payload);
+  }
+
+  /** @param {FormData} formData @returns {Promise<{ ok: boolean, session: any }>} */
+  async startCinemaUpload(formData) {
+    const response = await fetch(this.basePath + "/speech/cinema/start-upload", {
+      method: "POST",
+      headers: { Accept: "application/json" },
+      body: formData,
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
+    return payload;
+  }
+
+  /** @param {string} id @param {number} [playingIndex] @returns {Promise<{ ok: boolean, session: any }>} */
+  getCinemaSession(id, playingIndex = -1) {
+    const q = playingIndex >= 0 ? `?playing_index=${playingIndex}` : "";
+    return this.request("GET", `/speech/cinema/${encodeURIComponent(id)}${q}`);
+  }
+
+  /** @param {string} id @param {FormData} formData @returns {Promise<{ ok: boolean, session: any }>} */
+  async ingestCinemaChunk(id, formData) {
+    const response = await fetch(`${this.basePath}/speech/cinema/${encodeURIComponent(id)}/ingest`, {
+      method: "POST",
+      headers: { Accept: "application/json" },
+      body: formData,
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
+    return payload;
+  }
+
+  /** @param {string} id @returns {Promise<{ ok: boolean, session: any }>} */
+  finishCinemaIngest(id) {
+    return this.request("POST", `/speech/cinema/${encodeURIComponent(id)}/finish`, {});
+  }
+
+  /** @param {string} id @param {boolean} [cleanup] @returns {Promise<any>} */
+  stopCinemaSession(id, cleanup = false) {
+    return this.request("POST", `/speech/cinema/${encodeURIComponent(id)}/stop${cleanup ? "?cleanup=true" : ""}`, {});
+  }
 }

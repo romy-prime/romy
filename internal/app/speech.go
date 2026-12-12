@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"io"
 	"path/filepath"
 	"strings"
 	"time"
@@ -216,4 +217,108 @@ func (s *Service) ResetSpeechSpeakers(ctx context.Context) error {
 		return nil
 	}
 	return mgr.ResetSpeakers(ctx)
+}
+
+// CinemaCapabilities reports host tool readiness (ffmpeg, ffprobe, yt-dlp, mpv) for Buffered Cinema Dubber.
+func (s *Service) CinemaCapabilities() speech.CinemaCapabilities {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return speech.CinemaCapabilities{}
+	}
+	return mgr.CinemaCapabilities()
+}
+
+func (s *Service) populateCinemaTranslator(ctx context.Context, cfg *speech.CinemaConfig) {
+	if cfg == nil {
+		return
+	}
+	polishOn := cfg.PolishDialogue == nil || *cfg.PolishDialogue
+	if polishOn && (cfg.OllamaURL == "" || cfg.PolishModel == "") {
+		if ep, model, ok := s.findFastDialogueTranslator(ctx); ok {
+			cfg.OllamaURL = ep
+			cfg.PolishModel = model
+		}
+	}
+}
+
+func (s *Service) StartCinema(ctx context.Context, cfg speech.CinemaConfig) (speech.CinemaSnapshot, error) {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return speech.CinemaSnapshot{}, errors.New("speech manager is unavailable")
+	}
+	s.populateCinemaTranslator(ctx, &cfg)
+	return mgr.StartCinema(cfg)
+}
+
+func (s *Service) StartCinemaUpload(ctx context.Context, r io.Reader, filename string, cfg speech.CinemaConfig) (speech.CinemaSnapshot, error) {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return speech.CinemaSnapshot{}, errors.New("speech manager is unavailable")
+	}
+	s.populateCinemaTranslator(ctx, &cfg)
+	return mgr.StartCinemaUpload(r, filename, cfg)
+}
+
+func (s *Service) IngestCinemaChunk(id string, data []byte, ext string) (speech.CinemaSnapshot, error) {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return speech.CinemaSnapshot{}, errors.New("speech manager is unavailable")
+	}
+	return mgr.IngestCinemaChunk(id, data, ext)
+}
+
+func (s *Service) FinishCinemaIngest(id string) (speech.CinemaSnapshot, error) {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return speech.CinemaSnapshot{}, errors.New("speech manager is unavailable")
+	}
+	return mgr.FinishCinemaIngest(id)
+}
+
+func (s *Service) GetCinemaStatus(id string, playingIndex int) (speech.CinemaSnapshot, error) {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return speech.CinemaSnapshot{}, errors.New("speech manager is unavailable")
+	}
+	return mgr.GetCinemaStatus(id, playingIndex)
+}
+
+func (s *Service) ListCinemaSessions() []speech.CinemaSnapshot {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return []speech.CinemaSnapshot{}
+	}
+	return mgr.ListCinemaSessions()
+}
+
+func (s *Service) CinemaSegmentPath(id string, idx int) (string, error) {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return "", errors.New("speech manager is unavailable")
+	}
+	return mgr.CinemaSegmentPath(id, idx)
+}
+
+func (s *Service) BuildCinemaCombinedMP4(ctx context.Context, id string) (string, string, error) {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return "", "", errors.New("speech manager is unavailable")
+	}
+	return mgr.BuildCinemaCombinedMP4(ctx, id)
+}
+
+func (s *Service) BuildCinemaM3U(id, baseURL string) (string, error) {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return "", errors.New("speech manager is unavailable")
+	}
+	return mgr.BuildCinemaM3U(id, baseURL)
+}
+
+func (s *Service) StopCinema(id string, removeFiles bool) error {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return nil
+	}
+	return mgr.StopCinema(id, removeFiles)
 }

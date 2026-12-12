@@ -336,6 +336,48 @@ def apply_pitch_shift_wav(wav_bytes: bytes, semitones: float) -> bytes:
                 pass
 
 
+def apply_tempo_fit_samples(samples: np.ndarray, sr: int, target_sec: float) -> np.ndarray:
+    """
+    Pitch-preserving time stretch (ffmpeg atempo, clamped to natural 0.88x..1.25x)
+    so a dubbed English line fits cleanly inside the actor's mouth movement window.
+    """
+    if samples is None or samples.size == 0 or target_sec <= 0.35:
+        return samples
+    cur_sec = float(samples.size) / float(sr)
+    if cur_sec <= 0.25:
+        return samples
+    ratio = cur_sec / float(target_sec)
+    # Only touch audio if it's meaningfully outside the mouth window.
+    if 0.90 <= ratio <= 1.08:
+        return samples
+    tempo = max(0.88, min(1.25, ratio))
+    buf = io.BytesIO()
+    sf.write(buf, samples.astype(np.float32), sr, format="WAV", subtype="PCM_16")
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf_in:
+        tf_in.write(buf.getvalue())
+        in_path = tf_in.name
+    out_path = in_path + ".tempo.wav"
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", in_path, "-af", f"atempo={tempo:.4f}", out_path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=15,
+        )
+        if proc.returncode == 0 and os.path.exists(out_path):
+            fitted, _ = sf.read(out_path, dtype="float32", always_2d=False)
+            if fitted.ndim == 2:
+                fitted = np.mean(fitted, axis=1)
+            return fitted.astype(np.float32)
+        return samples
+    finally:
+        for p in (in_path, out_path):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+
+
 def overlay_voice_onto_instrumental(
     instrumental_48k: np.ndarray,
     voice_segments: list,
@@ -343,12 +385,15 @@ def overlay_voice_onto_instrumental(
     voice_gain: float = 0.78,
     bg_gain: float = 1.25,
     duck_gain: float = 0.82,
+    preserve_length: bool = False,
 ) -> np.ndarray:
     """
     Mixes synthesized English actor voices seamlessly on top of the vocal-scrubbed
     48 kHz stereo instrumental/SFX bed. Matches English voice RMS to the original
     dialogue loudness (so background SFX like phone rings stay loud and natural!)
     and applies user-tunable voice_gain, bg_gain, and gentle 40ms ducking.
+    When preserve_length=True (Cinema video-sync mode), keeps the exact input frame
+    count so dubbed audio stays sample-locked to the video chunk with zero A/V drift.
     """
     out = (instrumental_48k.astype(np.float32) * float(bg_gain)).copy()
     sr_out = 48000
@@ -380,7 +425,19 @@ def overlay_voice_onto_instrumental(
 
         pos = max(cursor, int(round(max(0.0, start_sec) * sr_out)))
         end = pos + v48.size
-        if end > out.shape[0]:
+        if preserve_length:
+            if pos >= total_frames:
+                continue
+            if end > total_frames:
+                keep = total_frames - pos
+                if keep < int(sr_out * 0.12):
+                    continue
+                v48 = v48[:keep].copy()
+                fade_n = min(int(sr_out * 0.06), keep // 2)
+                if fade_n > 1:
+                    v48[-fade_n:] *= np.linspace(1.0, 0.0, fade_n, dtype=np.float32)
+                end = total_frames
+        elif end > out.shape[0]:
             pad = np.zeros((end - out.shape[0], 2), dtype=np.float32)
             out = np.vstack([out, pad])
 
@@ -393,7 +450,7 @@ def overlay_voice_onto_instrumental(
             env[-r:] = np.linspace(dg, 1.0, r, dtype=np.float32)
         out[pos:end, 0] = out[pos:end, 0] * env + v48
         out[pos:end, 1] = out[pos:end, 1] * env + v48
-        cursor = end + int(sr_out * 0.06)
+        cursor = end + int(sr_out * 0.04)
 
     max_amp = float(np.max(np.abs(out)) + 1e-8)
     if max_amp > 0.96:
@@ -621,15 +678,32 @@ class SpeechWorker:
         sf.write(buf, samples, sr, format="WAV", subtype="PCM_16")
         return buf.getvalue(), sr
 
-    def polish_to_natural_english(self, ollama_url: str, model: str, source_lang: str, foreign_text: str) -> str:
+    def polish_to_natural_english(
+        self,
+        ollama_url: str,
+        model: str,
+        source_lang: str,
+        foreign_text: str,
+        target_sec: float = 0.0,
+        iso_sync: bool = False,
+    ) -> str:
         """
         Translates raw transcribed foreign dialogue into natural, idiomatic spoken
         English film dialogue via Romy's warm local CUDA LLM (~120-200ms).
+        When iso_sync=True and target_sec > 0.4, guides word count to match the
+        actor's exact on-screen mouth duration (isochronous film dubbing).
         """
         txt = (foreign_text or "").strip()
         if not txt or not ollama_url or not model:
             return ""
         lang_label = source_lang or "foreign"
+        timing_hint = ""
+        if iso_sync and target_sec > 0.4:
+            target_words = max(2, int(round(target_sec * 2.7)))
+            timing_hint = (
+                f" Match the actor's {target_sec:.1f}-second lip movement window "
+                f"(aim for roughly {target_words} spoken English words so it starts and stops with their mouth)."
+            )
         payload = json.dumps({
             "model": model,
             "stream": False,
@@ -639,10 +713,10 @@ class SpeechWorker:
                 {
                     "role": "system",
                     "content": (
-                        f"You are a film dubbing dialogue adapter. Translate the following spoken {lang_label} line "
+                        f"You are a professional film dubbing dialogue adapter. Translate the following spoken {lang_label} line "
                         "into completely natural, idiomatic, everyday spoken English that sounds like a real native "
-                        "English actor speaking in a movie (never stiff or word-for-word literal). Keep it concise "
-                        "so it fits spoken lip timing. Output ONLY the natural English line with no quotes, notes, or commentary."
+                        "English actor speaking in a movie (never stiff or word-for-word literal)."
+                        f"{timing_hint} Output ONLY the natural English line with no quotes, notes, or commentary."
                     ),
                 },
                 {"role": "user", "content": txt},
@@ -678,6 +752,8 @@ class SpeechWorker:
         bg_gain = float(req.get("bg_gain", 1.25) or 1.25)
         duck_gain = float(req.get("duck_gain", 0.82) or 0.82)
         polish_dialogue = bool(req.get("polish_dialogue", False))
+        iso_sync = bool(req.get("iso_sync", False))
+        preserve_length = bool(req.get("preserve_length", False))
         ollama_url = (req.get("ollama_url") or "").strip()
         polish_model = (req.get("polish_model") or "").strip()
         use_llm_translate = polish_dialogue and task == "translate" and bool(ollama_url) and bool(polish_model)
@@ -768,15 +844,23 @@ class SpeechWorker:
         any_changed = False
 
         polished_by = ""
-        for seg in raw_segs:
+        for seg_idx, seg in enumerate(raw_segs):
             raw_txt = (seg.text or "").strip()
             if not raw_txt:
                 continue
+            seg_dur = max(0.45, float(seg.end) - float(seg.start))
             src_txt = raw_txt if use_llm_translate else ""
             txt = raw_txt
             if use_llm_translate and detected_lang.lower() != "en":
                 try:
-                    nat = self.polish_to_natural_english(ollama_url, polish_model, detected_lang, raw_txt)
+                    nat = self.polish_to_natural_english(
+                        ollama_url,
+                        polish_model,
+                        detected_lang,
+                        raw_txt,
+                        target_sec=seg_dur,
+                        iso_sync=iso_sync,
+                    )
                     if nat:
                         txt = nat
                         polished_by = polish_model
@@ -809,13 +893,15 @@ class SpeechWorker:
                 try:
                     self.ensure_kokoro()
                     style_or_voice, p_shift = self.resolve_voice_style_and_pitch(sp_voice)
-                    seg_dur = max(0.6, float(seg.end) - float(seg.start))
                     tts_samples, tts_sr = self.create_voice_samples(txt, style_or_voice, speed=speed, pitch_semitones=p_shift)
-                    # If English synthesis runs longer than the original foreign line,
-                    # re-render slightly brisker (up to 1.38x) to fit the dialogue slot cleanly.
-                    if do_scrub and tts_samples.size / float(tts_sr) > seg_dur * 1.18 and speed < 1.35:
-                        fit_speed = min(1.38, speed * ((tts_samples.size / float(tts_sr)) / seg_dur))
+                    # Isochronous lip-cadence matching: gently adjust Kokoro speed and/or
+                    # pitch-preserving atempo so dialogue starts & stops with the actor's mouth.
+                    cur_dur = tts_samples.size / float(tts_sr)
+                    if (do_scrub or iso_sync) and cur_dur > seg_dur * 1.12 and speed < 1.32:
+                        fit_speed = min(1.32, speed * (cur_dur / seg_dur))
                         tts_samples, tts_sr = self.create_voice_samples(txt, style_or_voice, speed=fit_speed, pitch_semitones=p_shift)
+                    if iso_sync:
+                        tts_samples = apply_tempo_fit_samples(tts_samples, tts_sr, seg_dur)
                     if do_scrub:
                         overlay_segments.append((float(seg.start), tts_samples.astype(np.float32), tts_sr))
                     else:
@@ -829,7 +915,7 @@ class SpeechWorker:
         wav_b64 = ""
         if do_scrub and instrumental_48k is not None:
             # Always return the seamless 48 kHz stereo mix (music/SFX bed + overlaid English voices)
-            # so live PipeWire playback stays continuous even during non-dialogue scenes!
+            # so live PipeWire & Cinema playback stay continuous even during non-dialogue scenes!
             if do_tts and overlay_segments:
                 orig_vox_rms = float(np.sqrt(np.mean(samples * samples)) + 1e-8)
                 mixed = overlay_voice_onto_instrumental(
@@ -839,6 +925,7 @@ class SpeechWorker:
                     voice_gain=voice_gain,
                     bg_gain=bg_gain,
                     duck_gain=duck_gain,
+                    preserve_length=preserve_length,
                 )
             else:
                 mixed = np.clip(instrumental_48k * bg_gain, -0.96, 0.96)

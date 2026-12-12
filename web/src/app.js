@@ -4756,7 +4756,11 @@ function setDubSubTab(tab) {
     btn.setAttribute("aria-selected", active ? "true" : "false");
   });
   document.getElementById("dub-panel-live")?.classList.toggle("active", tab === "live");
+  document.getElementById("dub-panel-cinema")?.classList.toggle("active", tab === "cinema");
   document.getElementById("dub-panel-studio")?.classList.toggle("active", tab === "studio");
+  if (tab === "cinema") {
+    void loadCinemaCapabilities();
+  }
 }
 
 function currentVoiceStudioRecipe() {
@@ -4776,7 +4780,7 @@ function bindPipeWireAndVoiceStudioEvents() {
   document.querySelectorAll("#dub-subnav .kb-subtab").forEach((btn) => {
     btn.addEventListener("click", () => {
       const t = btn.getAttribute("data-dub-tab");
-      if (t === "live" || t === "studio") setDubSubTab(t);
+      if (t === "live" || t === "cinema" || t === "studio") setDubSubTab(t);
     });
   });
 
@@ -4919,7 +4923,661 @@ function bindPipeWireAndVoiceStudioEvents() {
   });
 }
 
+/* ==================== BUFFERED CINEMA DUBBER (SYNCED VIDEO + AUDIO) ==================== */
+
+const cinemaUI = {
+  sessionId: "",
+  /** @type {any} */
+  session: null,
+  /** @type {number | null} */
+  pollTimer: null,
+  activeSlot: "a",
+  playingIndex: -1,
+  preloadedIndex: -1,
+  autoStarted: false,
+  waitingForNext: false,
+  renderedLinesCount: 0,
+  /** @type {MediaStream | null} */
+  captureStream: null,
+  /** @type {MediaStream | null} */
+  captureExtraAudio: null,
+  /** @type {MediaRecorder | null} */
+  captureRecorder: null,
+  captureActive: false,
+  /** @type {number | null} */
+  captureSliceTimer: null,
+};
+
+function currentCinemaSharedOptions() {
+  return {
+    whisper_model: /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-whisper-model"))?.value || "small",
+    task: /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-task"))?.value || "translate",
+    voice: /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-voice"))?.value || "auto",
+    speed: Number(/** @type {HTMLSelectElement | null} */ (document.getElementById("dub-speed"))?.value || 1.05),
+    scrub_vocals: /** @type {HTMLInputElement | null} */ (document.getElementById("dub-scrub-vocals"))?.checked !== false,
+    polish_dialogue: /** @type {HTMLInputElement | null} */ (document.getElementById("dub-polish-dialogue"))?.checked !== false,
+    iso_sync: /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-iso-sync"))?.checked !== false,
+    voice_gain: Number(/** @type {HTMLInputElement | null} */ (document.getElementById("dub-voice-gain"))?.value || 0.78),
+    bg_gain: Number(/** @type {HTMLInputElement | null} */ (document.getElementById("dub-bg-gain"))?.value || 1.25),
+    duck_gain: Number(/** @type {HTMLInputElement | null} */ (document.getElementById("dub-duck-gain"))?.value || 0.82),
+    chunk_sec: Number(/** @type {HTMLSelectElement | null} */ (document.getElementById("cinema-chunk-sec"))?.value || 10),
+    buffer_target_sec: Number(/** @type {HTMLSelectElement | null} */ (document.getElementById("cinema-buffer-sec"))?.value || 20),
+  };
+}
+
+function getCinemaVideos() {
+  const a = /** @type {HTMLVideoElement | null} */ (document.getElementById("cinema-video-a"));
+  const b = /** @type {HTMLVideoElement | null} */ (document.getElementById("cinema-video-b"));
+  return {
+    active: cinemaUI.activeSlot === "a" ? a : b,
+    standby: cinemaUI.activeSlot === "a" ? b : a,
+    a,
+    b,
+  };
+}
+
+function formatCinemaClock(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, "0")}`;
+}
+
+async function loadCinemaCapabilities() {
+  const pillEl = document.getElementById("cinema-caps-pill");
+  if (!pillEl) return;
+  try {
+    const res = await api.cinemaCapabilities();
+    const caps = res.capabilities || {};
+    const tools = [];
+    if (caps.has_ffmpeg) tools.push("ffmpeg");
+    if (caps.has_ytdlp) tools.push("yt-dlp");
+    if (caps.has_mpv) tools.push("mpv");
+    pillEl.textContent = tools.length > 0 ? `ready · ${tools.join(" + ")}` : "ffmpeg missing";
+    pillEl.className = caps.has_ffmpeg ? "pill pill-ok" : "pill pill-err";
+  } catch {
+    pillEl.textContent = "unavailable";
+    pillEl.className = "pill pill-muted";
+  }
+}
+
+function resetCinemaPlayerElements() {
+  const { a, b } = getCinemaVideos();
+  for (const v of [a, b]) {
+    if (!v) continue;
+    v.pause();
+    v.removeAttribute("src");
+    v.load();
+  }
+  a?.classList.remove("hidden");
+  b?.classList.add("hidden");
+  cinemaUI.activeSlot = "a";
+  cinemaUI.playingIndex = -1;
+  cinemaUI.preloadedIndex = -1;
+  cinemaUI.autoStarted = false;
+  cinemaUI.waitingForNext = false;
+  cinemaUI.renderedLinesCount = 0;
+  const subEl = document.getElementById("cinema-subtitle-overlay");
+  if (subEl) subEl.innerHTML = "";
+  const stripEl = document.getElementById("cinema-segment-strip");
+  if (stripEl) stripEl.innerHTML = "";
+  const logEl = document.getElementById("cinema-script-log");
+  if (logEl) {
+    replaceChildren(logEl, el("div", { className: "muted small" }, "Buffering first synchronized dubbed segments…"));
+  }
+}
+
+function preloadCinemaSegment(idx) {
+  const segs = Array.isArray(cinemaUI.session?.segments) ? cinemaUI.session.segments : [];
+  const seg = segs.find((s) => s.index === idx);
+  if (!seg || cinemaUI.preloadedIndex === idx) return;
+  const { standby } = getCinemaVideos();
+  if (!standby) return;
+  standby.src = seg.url;
+  standby.preload = "auto";
+  standby.load();
+  cinemaUI.preloadedIndex = idx;
+}
+
+function updateCinemaSubtitleOverlay(videoEl) {
+  const overlay = document.getElementById("cinema-subtitle-overlay");
+  const ccToggle = /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-cc-toggle"));
+  if (!overlay) return;
+  if (ccToggle && !ccToggle.checked) {
+    overlay.innerHTML = "";
+    return;
+  }
+  const segs = Array.isArray(cinemaUI.session?.segments) ? cinemaUI.session.segments : [];
+  const seg = segs.find((s) => s.index === cinemaUI.playingIndex);
+  if (!seg || !Array.isArray(seg.lines) || seg.lines.length === 0) {
+    overlay.innerHTML = "";
+    return;
+  }
+  const t = Number(videoEl?.currentTime || 0);
+  const activeLines = seg.lines.filter((ln) => t >= Math.max(0, (ln.start || 0) - 0.15) && t <= (ln.end || 0) + 0.45);
+  if (activeLines.length === 0) {
+    overlay.innerHTML = "";
+    return;
+  }
+  const ln = activeLines[activeLines.length - 1];
+  replaceChildren(
+    overlay,
+    el(
+      "div",
+      {
+        style: "display:inline-block;max-width:92%;padding:6px 14px;border-radius:8px;background:rgba(7,9,14,0.82);color:#fff;font-size:1.05rem;line-height:1.35;box-shadow:0 2px 10px rgba(0,0,0,0.5);",
+      },
+      el("span", { style: "color:var(--accent);font-weight:600;margin-right:6px;" }, `${ln.speaker_id || "Speaker"}:`),
+      el("span", null, ln.text || ""),
+      ln.source_text && ln.source_text !== ln.text
+        ? el("div", { style: "font-size:0.78rem;color:#cbd5e1;font-style:italic;margin-top:2px;" }, ln.source_text)
+        : null
+    )
+  );
+}
+
+function playCinemaSegment(idx) {
+  const segs = Array.isArray(cinemaUI.session?.segments) ? cinemaUI.session.segments : [];
+  const seg = segs.find((s) => s.index === idx);
+  if (!seg) return;
+
+  const veil = document.getElementById("cinema-buffering-veil");
+  veil?.classList.add("hidden");
+  cinemaUI.waitingForNext = false;
+
+  const { active, standby } = getCinemaVideos();
+  if (!active || !standby) return;
+
+  let target = active;
+  if (cinemaUI.preloadedIndex === idx && standby.src && standby.src.includes(seg.url)) {
+    active.pause();
+    active.classList.add("hidden");
+    standby.classList.remove("hidden");
+    standby.currentTime = 0;
+    cinemaUI.activeSlot = cinemaUI.activeSlot === "a" ? "b" : "a";
+    cinemaUI.preloadedIndex = -1;
+    target = standby;
+  } else {
+    standby.pause();
+    standby.classList.add("hidden");
+    active.classList.remove("hidden");
+    active.src = seg.url;
+    active.currentTime = 0;
+    cinemaUI.preloadedIndex = -1;
+    target = active;
+  }
+
+  cinemaUI.playingIndex = idx;
+  void target.play().catch(() => {
+    showToast("Buffer ready — click ▶ Play on the video player to start audio/video.", "info");
+  });
+  preloadCinemaSegment(idx + 1);
+  renderCinemaSegmentStrip();
+}
+
+function renderCinemaSegmentStrip() {
+  const stripEl = document.getElementById("cinema-segment-strip");
+  if (!stripEl || !cinemaUI.session) return;
+  const segs = Array.isArray(cinemaUI.session.segments) ? cinemaUI.session.segments : [];
+  if (segs.length === 0) {
+    stripEl.innerHTML = "";
+    return;
+  }
+  replaceChildren(
+    stripEl,
+    ...segs.map((sg) => {
+      const isPlaying = sg.index === cinemaUI.playingIndex;
+      return el(
+        "button",
+        {
+          type: "button",
+          className: isPlaying ? "btn btn-primary btn-sm" : "btn btn-sm",
+          title: `Segment ${sg.index + 1} (${formatCinemaClock(sg.start_sec)} – ${formatCinemaClock(sg.end_sec)}) · dubbed in ${sg.dub_ms || 0}ms`,
+          onClick: () => playCinemaSegment(sg.index),
+        },
+        `${isPlaying ? "▶ " : ""}${formatCinemaClock(sg.start_sec)}`
+      );
+    })
+  );
+}
+
+function renderCinemaSessionSnapshot(sess) {
+  if (!sess) return;
+  cinemaUI.session = sess;
+
+  const titleEl = document.getElementById("cinema-session-title");
+  const statePill = document.getElementById("cinema-state-pill");
+  const langPill = document.getElementById("cinema-lang-pill");
+  const noteEl = document.getElementById("cinema-status-note");
+  const statsEl = document.getElementById("cinema-buffer-stats");
+  const barEl = document.getElementById("cinema-buffer-bar");
+  const playBtn = document.getElementById("cinema-play-btn");
+  const dlBtn = /** @type {HTMLAnchorElement | null} */ (document.getElementById("cinema-download-btn"));
+  const mpvBtn = document.getElementById("cinema-mpv-btn");
+  const stopBtn = document.getElementById("cinema-stop-btn");
+  const veil = document.getElementById("cinema-buffering-veil");
+  const veilTitle = document.getElementById("cinema-veil-title");
+  const veilSub = document.getElementById("cinema-veil-sub");
+
+  if (titleEl) titleEl.textContent = sess.title || "Cinema Player";
+  if (statePill) {
+    statePill.textContent = sess.state || "buffering";
+    statePill.className =
+      sess.state === "ready" || sess.state === "completed"
+        ? "pill pill-ok"
+        : sess.state === "error"
+          ? "pill pill-err"
+          : sess.state === "buffering"
+            ? "pill pill-info"
+            : "pill pill-muted";
+  }
+  if (langPill) {
+    if (sess.detected_language) {
+      langPill.textContent = `${String(sess.detected_language).toUpperCase()} → EN${sess.polished_by ? ` (${sess.polished_by})` : ""}`;
+      langPill.classList.remove("hidden");
+    } else {
+      langPill.classList.add("hidden");
+    }
+  }
+  if (noteEl) noteEl.textContent = sess.last_error || sess.note || "";
+  const totalHint = sess.total_duration_sec > 0 ? ` / ${formatCinemaClock(sess.total_duration_sec)}` : "";
+  const segs = Array.isArray(sess.segments) ? sess.segments : [];
+  if (statsEl) {
+    statsEl.textContent = `${Number(sess.buffered_sec || 0).toFixed(1)}s buffered (${segs.length} segs${totalHint})`;
+  }
+  if (barEl) {
+    const pct = Math.min(100, Math.max(0, Number(sess.buffer_pct || 0)));
+    barEl.style.width = `${pct}%`;
+    barEl.style.background = sess.ready_to_play ? "#22c55e" : "var(--accent)";
+  }
+
+  const hasSegs = segs.length > 0;
+  playBtn?.classList.toggle("hidden", !hasSegs);
+  if (dlBtn) {
+    dlBtn.classList.toggle("hidden", !hasSegs);
+    if (sess.download_url) dlBtn.href = sess.download_url;
+  }
+  mpvBtn?.classList.toggle("hidden", !hasSegs);
+  stopBtn?.classList.toggle("hidden", sess.state === "stopped" || sess.state === "completed");
+
+  if (!cinemaUI.autoStarted && sess.state === "buffering") {
+    veil?.classList.remove("hidden");
+    if (veilTitle) veilTitle.textContent = `Filling Cinema Buffer (${Number(sess.buffered_sec || 0).toFixed(1)}s / ${Number(sess.buffer_target_sec || 20).toFixed(0)}s)…`;
+    if (veilSub) veilSub.textContent = sess.note || "Scrubbing old voices, translating natural spoken English, locking mouth timing…";
+  } else if (sess.ready_to_play && !cinemaUI.autoStarted && hasSegs) {
+    cinemaUI.autoStarted = true;
+    playCinemaSegment(segs[0].index);
+  } else if (cinemaUI.waitingForNext) {
+    const nextSeg = segs.find((s) => s.index === cinemaUI.playingIndex + 1);
+    if (nextSeg) {
+      playCinemaSegment(nextSeg.index);
+    } else if (sess.source_eof) {
+      cinemaUI.waitingForNext = false;
+      veil?.classList.add("hidden");
+    }
+  } else if (cinemaUI.playingIndex >= 0) {
+    preloadCinemaSegment(cinemaUI.playingIndex + 1);
+  }
+
+  renderCinemaSegmentStrip();
+
+  // Render full film script log incrementally.
+  const allLines = [];
+  for (const sg of segs) {
+    for (const ln of Array.isArray(sg.lines) ? sg.lines : []) {
+      allLines.push({ seg: sg, line: ln });
+    }
+  }
+  const countEl = document.getElementById("cinema-script-count");
+  if (countEl) countEl.textContent = `${allLines.length} lines`;
+  if (allLines.length !== cinemaUI.renderedLinesCount) {
+    cinemaUI.renderedLinesCount = allLines.length;
+    const logEl = document.getElementById("cinema-script-log");
+    if (logEl) {
+      if (allLines.length === 0) {
+        replaceChildren(logEl, el("div", { className: "muted small" }, "No spoken dialogue lines detected yet…"));
+      } else {
+        replaceChildren(
+          logEl,
+          ...allLines.map(({ seg, line }) =>
+            el(
+              "div",
+              {
+                className: "card",
+                style: "padding:8px 10px;margin:0;cursor:pointer;border-left:2px solid var(--accent);",
+                onClick: () => playCinemaSegment(seg.index),
+              },
+              el(
+                "div",
+                { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:3px;" },
+                pill(formatCinemaClock((seg.start_sec || 0) + (line.start || 0)), "muted"),
+                pill(`${line.speaker_id || "Speaker"} · ${line.voice || "voice"}`, line.speaker_changed ? "ok" : "info")
+              ),
+              el("div", { className: "small" }, line.text || ""),
+              line.source_text && line.source_text !== line.text
+                ? el("div", { className: "muted small", style: "font-style:italic;margin-top:2px;" }, `Original: ${line.source_text}`)
+                : null
+            )
+          )
+        );
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+    }
+  }
+
+  if (sess.state === "completed" || sess.state === "stopped" || sess.state === "error") {
+    if (cinemaUI.pollTimer !== null) {
+      window.clearInterval(cinemaUI.pollTimer);
+      cinemaUI.pollTimer = null;
+    }
+    if (sess.state === "error") {
+      veil?.classList.add("hidden");
+    }
+  }
+}
+
+function startCinemaPolling(sessionId) {
+  cinemaUI.sessionId = sessionId;
+  if (cinemaUI.pollTimer !== null) {
+    window.clearInterval(cinemaUI.pollTimer);
+  }
+  cinemaUI.pollTimer = window.setInterval(async () => {
+    if (!cinemaUI.sessionId) return;
+    try {
+      const res = await api.getCinemaSession(cinemaUI.sessionId, cinemaUI.playingIndex);
+      if (res?.session) renderCinemaSessionSnapshot(res.session);
+    } catch {
+      // transient poll error
+    }
+  }, 1500);
+}
+
+async function stopCinemaWindowCapture(finishRemote = true) {
+  cinemaUI.captureActive = false;
+  if (cinemaUI.captureSliceTimer !== null) {
+    window.clearTimeout(cinemaUI.captureSliceTimer);
+    cinemaUI.captureSliceTimer = null;
+  }
+  try {
+    if (cinemaUI.captureRecorder && cinemaUI.captureRecorder.state !== "inactive") {
+      cinemaUI.captureRecorder.stop();
+    }
+  } catch { /* ignore */ }
+  cinemaUI.captureRecorder = null;
+  cinemaUI.captureStream?.getTracks().forEach((t) => t.stop());
+  cinemaUI.captureExtraAudio?.getTracks().forEach((t) => t.stop());
+  cinemaUI.captureStream = null;
+  cinemaUI.captureExtraAudio = null;
+  document.getElementById("cinema-capture-btn")?.classList.remove("hidden");
+  document.getElementById("cinema-capture-stop-btn")?.classList.add("hidden");
+  if (finishRemote && cinemaUI.sessionId) {
+    try {
+      const res = await api.finishCinemaIngest(cinemaUI.sessionId);
+      if (res?.session) renderCinemaSessionSnapshot(res.session);
+    } catch { /* ignore */ }
+  }
+}
+
+async function startCinemaWindowCapture() {
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    showToast("Browser does not support screen/tab capture here.", "err");
+    return;
+  }
+  try {
+    const displayStream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 24, max: 30 } },
+      audio: true,
+    });
+
+    let combinedTracks = [...displayStream.getVideoTracks()];
+    let audioTracks = [...displayStream.getAudioTracks()];
+    let extraAudio = null;
+
+    // Firefox on Linux often omits tab audio in getDisplayMedia — seamlessly attach
+    // the user's selected PipeWire Monitor / audio input so both video + audio are buffered!
+    if (audioTracks.length === 0) {
+      try {
+        const devId = /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-audio-device"))?.value || "";
+        const audioConstraints = devId
+          ? { deviceId: { exact: devId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+          : { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+        extraAudio = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+        audioTracks = [...extraAudio.getAudioTracks()];
+      } catch {
+        showToast("Captured video without audio track — pick a PipeWire Monitor in Live Dub or check Share Audio.", "warn");
+      }
+    }
+    const combined = new MediaStream([...combinedTracks, ...audioTracks]);
+
+    if (cinemaUI.sessionId) {
+      await api.stopCinemaSession(cinemaUI.sessionId, false).catch(() => {});
+    }
+    resetCinemaPlayerElements();
+
+    const opts = currentCinemaSharedOptions();
+    const res = await api.startCinema({
+      ...opts,
+      source_type: "capture",
+      title: "Live Window / Tab Cinema Buffer",
+    });
+    cinemaUI.captureStream = displayStream;
+    cinemaUI.captureExtraAudio = extraAudio;
+    cinemaUI.captureActive = true;
+    document.getElementById("cinema-capture-btn")?.classList.add("hidden");
+    document.getElementById("cinema-capture-stop-btn")?.classList.remove("hidden");
+
+    renderCinemaSessionSnapshot(res.session);
+    startCinemaPolling(res.session.id);
+
+    // Stop cleanly when user closes the shared tab/window.
+    displayStream.getVideoTracks()[0]?.addEventListener("ended", () => {
+      void stopCinemaWindowCapture(true);
+    });
+
+    const chunkMs = Math.max(5000, Math.round((opts.chunk_sec || 10) * 1000));
+    const mimeCandidates = [
+      "video/webm;codecs=vp8,opus",
+      "video/webm;codecs=vp9,opus",
+      "video/webm",
+    ];
+    const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || "";
+
+    const recordOneSlice = () => {
+      if (!cinemaUI.captureActive || !cinemaUI.sessionId) return;
+      /** @type {BlobPart[]} */
+      const parts = [];
+      let rec;
+      try {
+        rec = mimeType ? new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 2_500_000 }) : new MediaRecorder(combined);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "MediaRecorder failed to start", "err");
+        void stopCinemaWindowCapture(true);
+        return;
+      }
+      cinemaUI.captureRecorder = rec;
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) parts.push(ev.data);
+      };
+      rec.onstop = () => {
+        if (parts.length > 0 && cinemaUI.sessionId) {
+          const blob = new Blob(parts, { type: mimeType || "video/webm" });
+          const fd = new FormData();
+          fd.append("chunk", blob, "capture.webm");
+          void api.ingestCinemaChunk(cinemaUI.sessionId, fd).catch(() => {});
+        }
+        if (cinemaUI.captureActive) {
+          recordOneSlice();
+        }
+      };
+      rec.start();
+      cinemaUI.captureSliceTimer = window.setTimeout(() => {
+        if (rec.state !== "inactive") {
+          try { rec.stop(); } catch { /* ignore */ }
+        }
+      }, chunkMs);
+    };
+
+    recordOneSlice();
+    showToast(`Capturing window into ${opts.buffer_target_sec}s Cinema Buffer — playback starts automatically once filled!`, "ok");
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "Screen/tab capture cancelled", "err");
+  }
+}
+
+function bindBufferedCinemaEvents() {
+  const { a, b } = getCinemaVideos();
+  for (const v of [a, b]) {
+    if (!v) continue;
+    v.addEventListener("timeupdate", () => {
+      if (v === getCinemaVideos().active) {
+        updateCinemaSubtitleOverlay(v);
+      }
+    });
+    v.addEventListener("ended", () => {
+      if (v !== getCinemaVideos().active) return;
+      const nextIdx = cinemaUI.playingIndex + 1;
+      const segs = Array.isArray(cinemaUI.session?.segments) ? cinemaUI.session.segments : [];
+      if (segs.some((s) => s.index === nextIdx)) {
+        playCinemaSegment(nextIdx);
+      } else if (cinemaUI.session && !cinemaUI.session.source_eof) {
+        cinemaUI.waitingForNext = true;
+        const veil = document.getElementById("cinema-buffering-veil");
+        const vt = document.getElementById("cinema-veil-title");
+        if (vt) vt.textContent = "Buffering next synchronized segment…";
+        veil?.classList.remove("hidden");
+      }
+    });
+  }
+
+  document.getElementById("cinema-cc-toggle")?.addEventListener("change", () => {
+    const { active } = getCinemaVideos();
+    if (active) updateCinemaSubtitleOverlay(active);
+  });
+
+  document.getElementById("cinema-start-url-btn")?.addEventListener("click", async () => {
+    const url = /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-url-input"))?.value.trim() || "";
+    if (!url) {
+      showToast("Paste a YouTube, Twitch, or direct video stream URL first.", "err");
+      return;
+    }
+    try {
+      await stopCinemaWindowCapture(false);
+      if (cinemaUI.sessionId) await api.stopCinemaSession(cinemaUI.sessionId, false).catch(() => {});
+      resetCinemaPlayerElements();
+      const opts = currentCinemaSharedOptions();
+      const res = await api.startCinema({ ...opts, source_type: "url", source: url });
+      renderCinemaSessionSnapshot(res.session);
+      startCinemaPolling(res.session.id);
+      showToast(`Buffering stream into ${opts.buffer_target_sec}s synchronized Cinema Buffer…`, "ok");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not start stream buffer", "err");
+    }
+  });
+
+  document.getElementById("cinema-start-path-btn")?.addEventListener("click", async () => {
+    const p = /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-path-input"))?.value.trim() || "";
+    if (!p) {
+      showToast("Enter a local video file path first (e.g. /home/h3x/Videos/film.mkv).", "err");
+      return;
+    }
+    try {
+      await stopCinemaWindowCapture(false);
+      if (cinemaUI.sessionId) await api.stopCinemaSession(cinemaUI.sessionId, false).catch(() => {});
+      resetCinemaPlayerElements();
+      const opts = currentCinemaSharedOptions();
+      const res = await api.startCinema({ ...opts, source_type: "file", source: p });
+      renderCinemaSessionSnapshot(res.session);
+      startCinemaPolling(res.session.id);
+      showToast(`Buffering local video into ${opts.buffer_target_sec}s synchronized Cinema Buffer…`, "ok");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not buffer local video file", "err");
+    }
+  });
+
+  document.getElementById("cinema-file-upload")?.addEventListener("change", async (e) => {
+    const inp = /** @type {HTMLInputElement} */ (e.target);
+    const file = inp.files?.[0];
+    if (!file) return;
+    inp.value = "";
+    try {
+      await stopCinemaWindowCapture(false);
+      if (cinemaUI.sessionId) await api.stopCinemaSession(cinemaUI.sessionId, false).catch(() => {});
+      resetCinemaPlayerElements();
+      const opts = currentCinemaSharedOptions();
+      const fd = new FormData();
+      fd.append("file", file, file.name);
+      fd.append("title", file.name);
+      fd.append("whisper_model", opts.whisper_model);
+      fd.append("task", opts.task);
+      fd.append("voice", opts.voice);
+      fd.append("speed", String(opts.speed));
+      fd.append("scrub_vocals", opts.scrub_vocals ? "true" : "false");
+      fd.append("polish_dialogue", opts.polish_dialogue ? "true" : "false");
+      fd.append("iso_sync", opts.iso_sync ? "true" : "false");
+      fd.append("voice_gain", String(opts.voice_gain));
+      fd.append("bg_gain", String(opts.bg_gain));
+      fd.append("duck_gain", String(opts.duck_gain));
+      fd.append("chunk_sec", String(opts.chunk_sec));
+      fd.append("buffer_target_sec", String(opts.buffer_target_sec));
+      showToast(`Uploading "${file.name}" into Cinema Buffer…`, "ok");
+      const res = await api.startCinemaUpload(fd);
+      renderCinemaSessionSnapshot(res.session);
+      startCinemaPolling(res.session.id);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Video upload failed", "err");
+    }
+  });
+
+  document.getElementById("cinema-capture-btn")?.addEventListener("click", () => {
+    void startCinemaWindowCapture();
+  });
+
+  document.getElementById("cinema-capture-stop-btn")?.addEventListener("click", () => {
+    void stopCinemaWindowCapture(true);
+    showToast("Stopped window capture — remaining buffered segments will finish playing.", "ok");
+  });
+
+  document.getElementById("cinema-play-btn")?.addEventListener("click", () => {
+    const segs = Array.isArray(cinemaUI.session?.segments) ? cinemaUI.session.segments : [];
+    if (segs.length === 0) return;
+    if (cinemaUI.playingIndex < 0) {
+      cinemaUI.autoStarted = true;
+      playCinemaSegment(segs[0].index);
+    } else {
+      const { active } = getCinemaVideos();
+      if (active) void active.play().catch(() => {});
+    }
+  });
+
+  document.getElementById("cinema-mpv-btn")?.addEventListener("click", async () => {
+    if (!cinemaUI.session?.playlist_url) return;
+    const fullURL = `${window.location.origin}${cinemaUI.session.playlist_url}`;
+    try {
+      await navigator.clipboard.writeText(fullURL);
+      showToast(`Copied MPV playlist URL: mpv "${fullURL}"`, "ok");
+    } catch {
+      showToast(`MPV playlist URL: ${fullURL}`, "info");
+    }
+  });
+
+  document.getElementById("cinema-stop-btn")?.addEventListener("click", async () => {
+    await stopCinemaWindowCapture(false);
+    if (cinemaUI.sessionId) {
+      try {
+        await api.stopCinemaSession(cinemaUI.sessionId, false);
+        const res = await api.getCinemaSession(cinemaUI.sessionId, cinemaUI.playingIndex).catch(() => null);
+        if (res?.session) renderCinemaSessionSnapshot(res.session);
+      } catch { /* ignore */ }
+    }
+    const { a, b } = getCinemaVideos();
+    a?.pause();
+    b?.pause();
+    showToast("Cinema buffering session stopped (ready segments remain downloadable).", "ok");
+  });
+}
+
 bindEvents();
 bindPipeWireAndVoiceStudioEvents();
+bindBufferedCinemaEvents();
 renderStudioTranscript();
 void refreshAll();

@@ -1,0 +1,1185 @@
+package speech
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// CinemaConfig configures a time-shifted buffered video+audio dubbing session.
+type CinemaConfig struct {
+	SourceType      string  `json:"source_type"`                 // "url", "file", "capture"
+	Source          string  `json:"source,omitempty"`            // URL or local filesystem path
+	Title           string  `json:"title,omitempty"`             // display label
+	WhisperModel    string  `json:"whisper_model,omitempty"`     // small, medium, large-v3-turbo
+	Task            string  `json:"task,omitempty"`              // translate (-> English) or transcribe
+	SourceLanguage  string  `json:"source_language,omitempty"`   // "" = auto-detect
+	Voice           string  `json:"voice,omitempty"`             // "auto" or named/custom Kokoro voice
+	Speed           float64 `json:"speed,omitempty"`             // default 1.05
+	ScrubVocals     *bool   `json:"scrub_vocals,omitempty"`      // default true
+	PolishDialogue  *bool   `json:"polish_dialogue,omitempty"`   // default true
+	IsoSync         *bool   `json:"iso_sync,omitempty"`          // default true (mouth-timed adaptation + atempo)
+	VoiceGain       float64 `json:"voice_gain,omitempty"`        // default 0.78
+	BGGain          float64 `json:"bg_gain,omitempty"`           // default 1.25
+	DuckGain        float64 `json:"duck_gain,omitempty"`         // default 0.82
+	ChunkSec        float64 `json:"chunk_sec,omitempty"`         // default 10.0 (5..20s)
+	BufferTargetSec float64 `json:"buffer_target_sec,omitempty"` // default 20.0 (8..90s)
+	OllamaURL       string  `json:"-"`                           // populated by app.Service
+	PolishModel     string  `json:"-"`                           // populated by app.Service
+}
+
+// CinemaSegment represents one synchronized dubbed MP4 segment ready for playback.
+type CinemaSegment struct {
+	Index            int          `json:"index"`
+	StartSec         float64      `json:"start_sec"`
+	EndSec           float64      `json:"end_sec"`
+	DurationSec      float64      `json:"duration_sec"`
+	URL              string       `json:"url"`
+	DetectedLanguage string       `json:"detected_language,omitempty"`
+	PolishedBy       string       `json:"polished_by,omitempty"`
+	DubMs            int          `json:"dub_ms"`
+	Lines            []DubSegment `json:"lines,omitempty"`
+	filePath         string
+}
+
+// CinemaSnapshot is the JSON-safe live status view of a Buffered Cinema session.
+type CinemaSnapshot struct {
+	ID               string          `json:"id"`
+	SourceType       string          `json:"source_type"`
+	Source           string          `json:"source,omitempty"`
+	Title            string          `json:"title"`
+	State            string          `json:"state"` // buffering, ready, completed, stopped, error
+	ReadyToPlay      bool            `json:"ready_to_play"`
+	BufferTargetSec  float64         `json:"buffer_target_sec"`
+	BufferedSec      float64         `json:"buffered_sec"`
+	BufferPct        float64         `json:"buffer_pct"`
+	ChunkSec         float64         `json:"chunk_sec"`
+	TotalDurationSec float64         `json:"total_duration_sec,omitempty"`
+	IngestedChunks   int             `json:"ingested_chunks"`
+	DubbedChunks     int             `json:"dubbed_chunks"`
+	SourceEOF        bool            `json:"source_eof"`
+	DetectedLanguage string          `json:"detected_language,omitempty"`
+	PolishedBy       string          `json:"polished_by,omitempty"`
+	LastError        string          `json:"last_error,omitempty"`
+	Note             string          `json:"note,omitempty"`
+	HasYTDLP         bool            `json:"has_ytdlp"`
+	HasFFmpeg        bool            `json:"has_ffmpeg"`
+	HasMPV           bool            `json:"has_mpv"`
+	LipSyncMode      string          `json:"lip_sync_mode"`
+	DownloadURL      string          `json:"download_url"`
+	PlaylistURL      string          `json:"playlist_url"`
+	Segments         []CinemaSegment `json:"segments"`
+	CreatedAt        time.Time       `json:"created_at"`
+	UpdatedAt        time.Time       `json:"updated_at"`
+}
+
+type cinemaSession struct {
+	mu               sync.Mutex
+	id               string
+	cfg              CinemaConfig
+	dir              string
+	state            string
+	totalDurationSec float64
+	bufferedSec      float64
+	ingestedChunks   int
+	dubbedChunks     int
+	playingIndex     int
+	sourceEOF        bool
+	detectedLang     string
+	polishedBy       string
+	lastError        string
+	note             string
+	segments         []CinemaSegment
+	createdAt        time.Time
+	updatedAt        time.Time
+
+	ctx       context.Context
+	cancel    context.CancelFunc
+	ingestCh  chan string
+	ingestEnd bool
+	doneCh    chan struct{}
+}
+
+// CinemaCapabilities reports installed host tools for buffered video dubbing.
+type CinemaCapabilities struct {
+	HasFFmpeg  bool   `json:"has_ffmpeg"`
+	HasFFprobe bool   `json:"has_ffprobe"`
+	HasYTDLP   bool   `json:"has_ytdlp"`
+	HasMPV     bool   `json:"has_mpv"`
+	CacheRoot  string `json:"cache_root"`
+}
+
+func (m *Manager) cinemaCacheRoot() string {
+	if strings.TrimSpace(m.modelsDir) != "" {
+		return filepath.Join(m.modelsDir, "cinema-cache")
+	}
+	return filepath.Join(os.TempDir(), "romy-cinema")
+}
+
+// CinemaCapabilities probes ffmpeg, ffprobe, yt-dlp, and mpv availability.
+func (m *Manager) CinemaCapabilities() CinemaCapabilities {
+	_, ff := exec.LookPath("ffmpeg")
+	_, fp := exec.LookPath("ffprobe")
+	_, yt := exec.LookPath("yt-dlp")
+	_, mv := exec.LookPath("mpv")
+	return CinemaCapabilities{
+		HasFFmpeg:  ff == nil,
+		HasFFprobe: fp == nil,
+		HasYTDLP:   yt == nil,
+		HasMPV:     mv == nil,
+		CacheRoot:  m.cinemaCacheRoot(),
+	}
+}
+
+func boolDefault(p *bool, def bool) bool {
+	if p == nil {
+		return def
+	}
+	return *p
+}
+
+func normalizeCinemaConfig(cfg CinemaConfig) CinemaConfig {
+	cfg.SourceType = strings.ToLower(strings.TrimSpace(cfg.SourceType))
+	cfg.Source = strings.TrimSpace(cfg.Source)
+	cfg.Title = strings.TrimSpace(cfg.Title)
+	cfg.WhisperModel = nonEmptyStr(cfg.WhisperModel, "small")
+	cfg.Task = nonEmptyStr(cfg.Task, "translate")
+	cfg.Voice = nonEmptyStr(cfg.Voice, "auto")
+	if cfg.Speed <= 0 {
+		cfg.Speed = 1.05
+	}
+	if cfg.VoiceGain <= 0 {
+		cfg.VoiceGain = 0.78
+	}
+	if cfg.BGGain <= 0 {
+		cfg.BGGain = 1.25
+	}
+	if cfg.DuckGain <= 0 {
+		cfg.DuckGain = 0.82
+	}
+	if cfg.ChunkSec <= 0 {
+		cfg.ChunkSec = 10.0
+	}
+	if cfg.ChunkSec < 5.0 {
+		cfg.ChunkSec = 5.0
+	}
+	if cfg.ChunkSec > 20.0 {
+		cfg.ChunkSec = 20.0
+	}
+	if cfg.BufferTargetSec <= 0 {
+		cfg.BufferTargetSec = 20.0
+	}
+	if cfg.BufferTargetSec < 8.0 {
+		cfg.BufferTargetSec = 8.0
+	}
+	if cfg.BufferTargetSec > 90.0 {
+		cfg.BufferTargetSec = 90.0
+	}
+	t := true
+	if cfg.ScrubVocals == nil {
+		cfg.ScrubVocals = &t
+	}
+	if cfg.PolishDialogue == nil {
+		cfg.PolishDialogue = &t
+	}
+	if cfg.IsoSync == nil {
+		cfg.IsoSync = &t
+	}
+	return cfg
+}
+
+func newCinemaID() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return "cin-" + hex.EncodeToString(b[:])
+}
+
+// StartCinema starts a new time-shifted buffered video+audio dubbing session
+// from a local file path, a YouTube/web/HLS stream URL, or a live browser capture.
+func (m *Manager) StartCinema(cfg CinemaConfig) (CinemaSnapshot, error) {
+	cfg = normalizeCinemaConfig(cfg)
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		return CinemaSnapshot{}, errors.New("ffmpeg is required for Buffered Cinema Dubber")
+	}
+	switch cfg.SourceType {
+	case "file":
+		if cfg.Source == "" {
+			return CinemaSnapshot{}, errors.New("local video file path is required")
+		}
+		st, err := os.Stat(cfg.Source)
+		if err != nil || st.IsDir() {
+			return CinemaSnapshot{}, fmt.Errorf("video file not accessible: %s", cfg.Source)
+		}
+		if cfg.Title == "" {
+			cfg.Title = filepath.Base(cfg.Source)
+		}
+	case "url":
+		low := strings.ToLower(cfg.Source)
+		if !strings.HasPrefix(low, "http://") && !strings.HasPrefix(low, "https://") {
+			return CinemaSnapshot{}, errors.New("stream URL must start with http:// or https://")
+		}
+		if cfg.Title == "" {
+			cfg.Title = cfg.Source
+			if len(cfg.Title) > 64 {
+				cfg.Title = cfg.Title[:61] + "…"
+			}
+		}
+	case "capture":
+		if cfg.Title == "" {
+			cfg.Title = "Live Screen / Tab Cinema Capture"
+		}
+	default:
+		return CinemaSnapshot{}, fmt.Errorf("unsupported cinema source_type %q (expected file, url, or capture)", cfg.SourceType)
+	}
+
+	id := newCinemaID()
+	sessDir := filepath.Join(m.cinemaCacheRoot(), id)
+	if err := os.MkdirAll(sessDir, 0o750); err != nil {
+		return CinemaSnapshot{}, fmt.Errorf("create cinema cache dir: %w", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	now := time.Now().UTC()
+	sess := &cinemaSession{
+		id:        id,
+		cfg:       cfg,
+		dir:       sessDir,
+		state:     "buffering",
+		note:      fmt.Sprintf("Filling %.0fs time-shifted buffer (%.0fs chunks) with vocal scrubbing + mouth-timed English dubbing…", cfg.BufferTargetSec, cfg.ChunkSec),
+		createdAt: now,
+		updatedAt: now,
+		ctx:       ctx,
+		cancel:    cancel,
+		ingestCh:  make(chan string, 64),
+		doneCh:    make(chan struct{}),
+	}
+
+	// Reset speaker voice fingerprints for a fresh film/stream.
+	_ = m.ResetSpeakers(context.Background())
+
+	m.cinemaMu.Lock()
+	if m.cinemaSessions == nil {
+		m.cinemaSessions = make(map[string]*cinemaSession)
+	}
+	// Keep at most 2 older sessions on disk to avoid unbounded cache growth.
+	m.pruneOldCinemaSessionsLocked(2)
+	m.cinemaSessions[id] = sess
+	m.cinemaMu.Unlock()
+
+	switch cfg.SourceType {
+	case "file":
+		go m.runCinemaFileOrURL(sess)
+	case "url":
+		go m.runCinemaFileOrURL(sess)
+	case "capture":
+		go m.runCinemaCaptureWorker(sess)
+	}
+
+	return m.snapshotCinema(sess), nil
+}
+
+// StartCinemaUpload saves an uploaded video stream to a new Cinema session cache
+// and starts the buffered dubbing pipeline immediately.
+func (m *Manager) StartCinemaUpload(r io.Reader, filename string, cfg CinemaConfig) (CinemaSnapshot, error) {
+	cfg = normalizeCinemaConfig(cfg)
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		return CinemaSnapshot{}, errors.New("ffmpeg is required for Buffered Cinema Dubber")
+	}
+	id := newCinemaID()
+	sessDir := filepath.Join(m.cinemaCacheRoot(), id)
+	if err := os.MkdirAll(sessDir, 0o750); err != nil {
+		return CinemaSnapshot{}, fmt.Errorf("create cinema cache dir: %w", err)
+	}
+	ext := strings.ToLower(filepath.Ext(filename))
+	if ext == "" || len(ext) > 8 {
+		ext = ".mp4"
+	}
+	dstPath := filepath.Join(sessDir, "source"+ext)
+	f, err := os.Create(dstPath)
+	if err != nil {
+		_ = os.RemoveAll(sessDir)
+		return CinemaSnapshot{}, fmt.Errorf("create uploaded cinema file: %w", err)
+	}
+	if _, err := io.Copy(f, r); err != nil {
+		_ = f.Close()
+		_ = os.RemoveAll(sessDir)
+		return CinemaSnapshot{}, fmt.Errorf("save uploaded cinema file: %w", err)
+	}
+	_ = f.Close()
+
+	cfg.SourceType = "file"
+	cfg.Source = dstPath
+	if cfg.Title == "" {
+		cfg.Title = nonEmptyStr(filepath.Base(filename), "Uploaded Video")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	now := time.Now().UTC()
+	sess := &cinemaSession{
+		id:        id,
+		cfg:       cfg,
+		dir:       sessDir,
+		state:     "buffering",
+		note:      fmt.Sprintf("Uploaded %s — filling %.0fs time-shifted buffer…", cfg.Title, cfg.BufferTargetSec),
+		createdAt: now,
+		updatedAt: now,
+		ctx:       ctx,
+		cancel:    cancel,
+		ingestCh:  make(chan string, 64),
+		doneCh:    make(chan struct{}),
+	}
+
+	_ = m.ResetSpeakers(context.Background())
+
+	m.cinemaMu.Lock()
+	if m.cinemaSessions == nil {
+		m.cinemaSessions = make(map[string]*cinemaSession)
+	}
+	m.pruneOldCinemaSessionsLocked(2)
+	m.cinemaSessions[id] = sess
+	m.cinemaMu.Unlock()
+
+	go m.runCinemaFileOrURL(sess)
+	return m.snapshotCinema(sess), nil
+}
+
+// IngestCinemaChunk accepts one live-captured video+audio chunk (WebM/MP4/MKV)
+// from Romy-Face's browser screen/tab capture and queues it into the Cinema buffer.
+func (m *Manager) IngestCinemaChunk(id string, data []byte, ext string) (CinemaSnapshot, error) {
+	sess := m.getCinemaSession(id)
+	if sess == nil {
+		return CinemaSnapshot{}, fmt.Errorf("cinema session %q not found", id)
+	}
+	if len(data) == 0 {
+		return CinemaSnapshot{}, errors.New("empty video chunk")
+	}
+	ext = strings.ToLower(strings.TrimSpace(ext))
+	if ext == "" || !strings.HasPrefix(ext, ".") || len(ext) > 8 {
+		ext = ".webm"
+	}
+
+	sess.mu.Lock()
+	if sess.ingestEnd || sess.state == "stopped" {
+		sess.mu.Unlock()
+		return CinemaSnapshot{}, errors.New("cinema capture session is already closed")
+	}
+	idx := sess.ingestedChunks
+	sess.ingestedChunks++
+	sess.updatedAt = time.Now().UTC()
+	sess.mu.Unlock()
+
+	rawPath := filepath.Join(sess.dir, fmt.Sprintf("capture_%05d%s", idx, ext))
+	if err := os.WriteFile(rawPath, data, 0o640); err != nil {
+		return CinemaSnapshot{}, fmt.Errorf("write captured chunk: %w", err)
+	}
+
+	select {
+	case sess.ingestCh <- rawPath:
+	case <-sess.ctx.Done():
+		_ = os.Remove(rawPath)
+		return CinemaSnapshot{}, errors.New("cinema session stopped")
+	}
+	return m.snapshotCinema(sess), nil
+}
+
+// FinishCinemaIngest signals that browser capture has ended so queued chunks finish cleanly.
+func (m *Manager) FinishCinemaIngest(id string) (CinemaSnapshot, error) {
+	sess := m.getCinemaSession(id)
+	if sess == nil {
+		return CinemaSnapshot{}, fmt.Errorf("cinema session %q not found", id)
+	}
+	sess.mu.Lock()
+	if !sess.ingestEnd {
+		sess.ingestEnd = true
+		sess.sourceEOF = true
+		close(sess.ingestCh)
+	}
+	sess.updatedAt = time.Now().UTC()
+	sess.mu.Unlock()
+	return m.snapshotCinema(sess), nil
+}
+
+// GetCinemaStatus returns live buffer progress and ready MP4 segments.
+// Optional playingIndex lets the pipeline know where the viewer is so long movies
+// stay ~80s ahead without exhausting disk space.
+func (m *Manager) GetCinemaStatus(id string, playingIndex int) (CinemaSnapshot, error) {
+	sess := m.getCinemaSession(id)
+	if sess == nil {
+		return CinemaSnapshot{}, fmt.Errorf("cinema session %q not found", id)
+	}
+	if playingIndex >= 0 {
+		sess.mu.Lock()
+		if playingIndex > sess.playingIndex {
+			sess.playingIndex = playingIndex
+		}
+		sess.mu.Unlock()
+	}
+	return m.snapshotCinema(sess), nil
+}
+
+// ListCinemaSessions returns all active/recent Cinema sessions.
+func (m *Manager) ListCinemaSessions() []CinemaSnapshot {
+	m.cinemaMu.Lock()
+	list := make([]*cinemaSession, 0, len(m.cinemaSessions))
+	for _, s := range m.cinemaSessions {
+		list = append(list, s)
+	}
+	m.cinemaMu.Unlock()
+	out := make([]CinemaSnapshot, 0, len(list))
+	for _, s := range list {
+		out = append(out, m.snapshotCinema(s))
+	}
+	return out
+}
+
+// CinemaSegmentPath returns the on-disk MP4 path for a specific dubbed segment.
+func (m *Manager) CinemaSegmentPath(id string, idx int) (string, error) {
+	sess := m.getCinemaSession(id)
+	if sess == nil {
+		return "", fmt.Errorf("cinema session %q not found", id)
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	for _, seg := range sess.segments {
+		if seg.Index == idx && seg.filePath != "" {
+			return seg.filePath, nil
+		}
+	}
+	return "", fmt.Errorf("segment %d not ready yet", idx)
+}
+
+// BuildCinemaCombinedMP4 concatenates all completed dubbed segments into one seamless MP4 file.
+func (m *Manager) BuildCinemaCombinedMP4(ctx context.Context, id string) (string, string, error) {
+	sess := m.getCinemaSession(id)
+	if sess == nil {
+		return "", "", fmt.Errorf("cinema session %q not found", id)
+	}
+	sess.mu.Lock()
+	segs := append([]CinemaSegment(nil), sess.segments...)
+	dir := sess.dir
+	title := sess.cfg.Title
+	sess.mu.Unlock()
+
+	if len(segs) == 0 {
+		return "", "", errors.New("no dubbed segments ready to export yet")
+	}
+	listPath := filepath.Join(dir, "export_concat.txt")
+	var b strings.Builder
+	for _, seg := range segs {
+		escaped := strings.ReplaceAll(seg.filePath, "'", "'\\''")
+		b.WriteString("file '")
+		b.WriteString(escaped)
+		b.WriteString("'\n")
+	}
+	if err := os.WriteFile(listPath, []byte(b.String()), 0o640); err != nil {
+		return "", "", err
+	}
+	outPath := filepath.Join(dir, "romy_dubbed_export.mp4")
+	cmd := exec.CommandContext(ctx, "ffmpeg",
+		"-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+		"-f", "concat", "-safe", "0", "-i", listPath,
+		"-c", "copy", "-movflags", "+faststart", outPath,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		// Fallback re-encode if segment parameters changed mid-stream (e.g. live capture resize).
+		cmd2 := exec.CommandContext(ctx, "ffmpeg",
+			"-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+			"-f", "concat", "-safe", "0", "-i", listPath,
+			"-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+			"-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", outPath,
+		)
+		if out2, err2 := cmd2.CombinedOutput(); err2 != nil {
+			return "", "", fmt.Errorf("export mp4 failed: %s / %s", strings.TrimSpace(string(out)), strings.TrimSpace(string(out2)))
+		}
+	}
+	safeName := sanitizeCinemaFilename(title) + "_dubbed.mp4"
+	return outPath, safeName, nil
+}
+
+// BuildCinemaM3U builds an M3U playlist of ready segments for external players like mpv.
+func (m *Manager) BuildCinemaM3U(id, baseURL string) (string, error) {
+	sess := m.getCinemaSession(id)
+	if sess == nil {
+		return "", fmt.Errorf("cinema session %q not found", id)
+	}
+	sess.mu.Lock()
+	segs := append([]CinemaSegment(nil), sess.segments...)
+	sess.mu.Unlock()
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	var b strings.Builder
+	b.WriteString("#EXTM3U\n")
+	for _, seg := range segs {
+		b.WriteString(fmt.Sprintf("#EXTINF:%.2f,Segment %d\n", seg.DurationSec, seg.Index+1))
+		if baseURL != "" {
+			b.WriteString(baseURL + seg.URL + "\n")
+		} else {
+			b.WriteString(seg.URL + "\n")
+		}
+	}
+	return b.String(), nil
+}
+
+// StopCinema stops a Cinema session and optionally removes its cached segments.
+func (m *Manager) StopCinema(id string, removeFiles bool) error {
+	m.cinemaMu.Lock()
+	sess := m.cinemaSessions[id]
+	if sess != nil && removeFiles {
+		delete(m.cinemaSessions, id)
+	}
+	m.cinemaMu.Unlock()
+	if sess == nil {
+		return nil
+	}
+	sess.cancel()
+	sess.mu.Lock()
+	if sess.state != "completed" && sess.state != "error" {
+		sess.state = "stopped"
+		sess.note = "Cinema session stopped."
+	}
+	if !sess.ingestEnd {
+		sess.ingestEnd = true
+		close(sess.ingestCh)
+	}
+	sess.updatedAt = time.Now().UTC()
+	sess.mu.Unlock()
+
+	select {
+	case <-sess.doneCh:
+	case <-time.After(3 * time.Second):
+	}
+	if removeFiles {
+		_ = os.RemoveAll(sess.dir)
+	}
+	return nil
+}
+
+// closeAllCinemaSessions stops all active sessions and cleans up cache dirs on shutdown.
+func (m *Manager) closeAllCinemaSessions() {
+	m.cinemaMu.Lock()
+	ids := make([]string, 0, len(m.cinemaSessions))
+	for id := range m.cinemaSessions {
+		ids = append(ids, id)
+	}
+	m.cinemaMu.Unlock()
+	for _, id := range ids {
+		_ = m.StopCinema(id, true)
+	}
+}
+
+func (m *Manager) pruneOldCinemaSessionsLocked(keep int) {
+	if len(m.cinemaSessions) <= keep {
+		return
+	}
+	for id, s := range m.cinemaSessions {
+		if len(m.cinemaSessions) <= keep {
+			break
+		}
+		s.mu.Lock()
+		st := s.state
+		s.mu.Unlock()
+		if st == "stopped" || st == "error" || st == "completed" {
+			s.cancel()
+			_ = os.RemoveAll(s.dir)
+			delete(m.cinemaSessions, id)
+		}
+	}
+}
+
+func (m *Manager) getCinemaSession(id string) *cinemaSession {
+	m.cinemaMu.Lock()
+	defer m.cinemaMu.Unlock()
+	if m.cinemaSessions == nil {
+		return nil
+	}
+	return m.cinemaSessions[id]
+}
+
+func (m *Manager) snapshotCinema(sess *cinemaSession) CinemaSnapshot {
+	caps := m.CinemaCapabilities()
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	segs := make([]CinemaSegment, len(sess.segments))
+	copy(segs, sess.segments)
+	pct := 0.0
+	if sess.cfg.BufferTargetSec > 0 {
+		pct = (sess.bufferedSec / sess.cfg.BufferTargetSec) * 100.0
+		if pct > 100.0 {
+			pct = 100.0
+		}
+	}
+	ready := sess.bufferedSec >= sess.cfg.BufferTargetSec || (sess.sourceEOF && len(segs) > 0)
+	return CinemaSnapshot{
+		ID:               sess.id,
+		SourceType:       sess.cfg.SourceType,
+		Source:           sess.cfg.Source,
+		Title:            sess.cfg.Title,
+		State:            sess.state,
+		ReadyToPlay:      ready,
+		BufferTargetSec:  sess.cfg.BufferTargetSec,
+		BufferedSec:      round2(sess.bufferedSec),
+		BufferPct:        round2(pct),
+		ChunkSec:         sess.cfg.ChunkSec,
+		TotalDurationSec: round2(sess.totalDurationSec),
+		IngestedChunks:   sess.ingestedChunks,
+		DubbedChunks:     sess.dubbedChunks,
+		SourceEOF:        sess.sourceEOF,
+		DetectedLanguage: sess.detectedLang,
+		PolishedBy:       sess.polishedBy,
+		LastError:        sess.lastError,
+		Note:             sess.note,
+		HasYTDLP:         caps.HasYTDLP,
+		HasFFmpeg:        caps.HasFFmpeg,
+		HasMPV:           caps.HasMPV,
+		LipSyncMode:      "isochronous_mouth_timed",
+		DownloadURL:      fmt.Sprintf("/api/v1/speech/cinema/%s/download.mp4", sess.id),
+		PlaylistURL:      fmt.Sprintf("/api/v1/speech/cinema/%s/playlist.m3u", sess.id),
+		Segments:         segs,
+		CreatedAt:        sess.createdAt,
+		UpdatedAt:        sess.updatedAt,
+	}
+}
+
+func (m *Manager) runCinemaCaptureWorker(sess *cinemaSession) {
+	defer close(sess.doneCh)
+	idx := 0
+	for rawPath := range sess.ingestCh {
+		if sess.ctx.Err() != nil {
+			_ = os.Remove(rawPath)
+			break
+		}
+		if err := m.dubAndMuxCinemaChunk(sess, rawPath, idx); err != nil {
+			sess.mu.Lock()
+			sess.lastError = err.Error()
+			sess.updatedAt = time.Now().UTC()
+			sess.mu.Unlock()
+		} else {
+			idx++
+		}
+	}
+	sess.mu.Lock()
+	if sess.state != "stopped" && sess.state != "error" {
+		if len(sess.segments) > 0 {
+			sess.state = "completed"
+			sess.note = fmt.Sprintf("Capture finished — %d synchronized dubbed segments (%.1fs) ready.", len(sess.segments), sess.bufferedSec)
+		} else {
+			sess.state = "stopped"
+			sess.note = "Capture stopped with no completed segments."
+		}
+	}
+	sess.updatedAt = time.Now().UTC()
+	sess.mu.Unlock()
+}
+
+func (m *Manager) runCinemaFileOrURL(sess *cinemaSession) {
+	defer close(sess.doneCh)
+	ctx := sess.ctx
+
+	if sess.cfg.SourceType == "file" {
+		if dur := probeMediaDuration(ctx, sess.cfg.Source); dur > 0 {
+			sess.mu.Lock()
+			sess.totalDurationSec = dur
+			sess.mu.Unlock()
+		}
+	}
+
+	rawList := filepath.Join(sess.dir, "raw_segments.txt")
+	rawPattern := filepath.Join(sess.dir, "raw_%05d.mkv")
+	segTimeStr := fmt.Sprintf("%.2f", sess.cfg.ChunkSec)
+
+	var ytdlpCmd *exec.Cmd
+	var ffCmd *exec.Cmd
+	var stderrBuf strings.Builder
+
+	useYTDLP := sess.cfg.SourceType == "url" && !isDirectMediaURL(sess.cfg.Source)
+	if useYTDLP {
+		if _, err := exec.LookPath("yt-dlp"); err != nil {
+			m.failCinemaSession(sess, "yt-dlp is not installed; install yt-dlp or paste a direct .mp4/.mkv/.m3u8 URL")
+			return
+		}
+		ytdlpCmd = exec.CommandContext(ctx, "yt-dlp",
+			"--no-playlist",
+			"--no-part",
+			"-f", "b[ext=mp4][height<=1080]/bv*[vcodec^=avc1][height<=1080]+ba/b[height<=1080]/bv*[height<=1080]+ba/b",
+			"--merge-output-format", "mkv",
+			"-o", "-",
+			sess.cfg.Source,
+		)
+		ytOut, err := ytdlpCmd.StdoutPipe()
+		if err != nil {
+			m.failCinemaSession(sess, "yt-dlp stdout pipe: "+err.Error())
+			return
+		}
+		ytdlpCmd.Stderr = &cappedWriter{b: &stderrBuf, max: 4096}
+
+		ffCmd = exec.CommandContext(ctx, "ffmpeg",
+			"-nostdin", "-hide_banner", "-loglevel", "error",
+			"-i", "pipe:0",
+			"-map", "0:v:0", "-map", "0:a:0?",
+			"-c", "copy",
+			"-f", "segment",
+			"-segment_time", segTimeStr,
+			"-reset_timestamps", "1",
+			"-segment_list", rawList,
+			"-segment_list_type", "flat",
+			rawPattern,
+		)
+		ffCmd.Stdin = ytOut
+		ffCmd.Stderr = &cappedWriter{b: &stderrBuf, max: 4096}
+
+		if err := ytdlpCmd.Start(); err != nil {
+			m.failCinemaSession(sess, "start yt-dlp: "+err.Error())
+			return
+		}
+		if err := ffCmd.Start(); err != nil {
+			_ = ytdlpCmd.Process.Kill()
+			_ = ytdlpCmd.Wait()
+			m.failCinemaSession(sess, "start ffmpeg segmenter: "+err.Error())
+			return
+		}
+	} else {
+		ffCmd = exec.CommandContext(ctx, "ffmpeg",
+			"-nostdin", "-hide_banner", "-loglevel", "error",
+			"-i", sess.cfg.Source,
+			"-map", "0:v:0", "-map", "0:a:0?",
+			"-c", "copy",
+			"-f", "segment",
+			"-segment_time", segTimeStr,
+			"-reset_timestamps", "1",
+			"-segment_list", rawList,
+			"-segment_list_type", "flat",
+			rawPattern,
+		)
+		ffCmd.Stderr = &cappedWriter{b: &stderrBuf, max: 4096}
+		if err := ffCmd.Start(); err != nil {
+			m.failCinemaSession(sess, "start ffmpeg segmenter: "+err.Error())
+			return
+		}
+	}
+
+	// Track segmenter completion in background.
+	segDone := make(chan error, 1)
+	go func() {
+		ffErr := ffCmd.Wait()
+		if ytdlpCmd != nil {
+			ytErr := ytdlpCmd.Wait()
+			if ffErr == nil && ytErr != nil {
+				ffErr = ytErr
+			}
+		}
+		segDone <- ffErr
+	}()
+
+	paused := false
+	resumeSegmenter := func() {
+		if paused && ffCmd.Process != nil {
+			_ = syscall.Kill(ffCmd.Process.Pid, syscall.SIGCONT)
+			paused = false
+		}
+	}
+	defer func() {
+		resumeSegmenter()
+		if ffCmd != nil && ffCmd.Process != nil {
+			_ = ffCmd.Process.Kill()
+		}
+		if ytdlpCmd != nil && ytdlpCmd.Process != nil {
+			_ = ytdlpCmd.Process.Kill()
+		}
+	}()
+
+	processed := make(map[string]bool)
+	nextIdx := 0
+	var segErr error
+	eof := false
+
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+
+		// Read any newly finalized raw chunks from ffmpeg's flat segment list.
+		newFiles := readNewSegmentEntries(rawList, sess.dir, processed)
+		if len(newFiles) > 0 {
+			sess.mu.Lock()
+			sess.ingestedChunks += len(newFiles)
+			sess.updatedAt = time.Now().UTC()
+			sess.mu.Unlock()
+		}
+
+		// Gentle backpressure on local files so a 2-hour movie doesn't fill disk ahead of the viewer.
+		if sess.cfg.SourceType == "file" && !eof && ffCmd.Process != nil {
+			sess.mu.Lock()
+			ahead := sess.dubbedChunks - sess.playingIndex
+			minBufferSegs := int(sess.cfg.BufferTargetSec/sess.cfg.ChunkSec) + 4
+			if minBufferSegs < 6 {
+				minBufferSegs = 6
+			}
+			sess.mu.Unlock()
+			if !paused && (len(newFiles) >= 3 || ahead >= minBufferSegs+4) {
+				if syscall.Kill(ffCmd.Process.Pid, syscall.SIGSTOP) == nil {
+					paused = true
+				}
+			} else if paused && len(newFiles) == 0 && ahead < minBufferSegs {
+				resumeSegmenter()
+			}
+		}
+
+		for _, rawPath := range newFiles {
+			if ctx.Err() != nil {
+				return
+			}
+			// Wait gently if we're already far ahead of viewer on a long local file.
+			for sess.cfg.SourceType == "file" && !eof {
+				sess.mu.Lock()
+				ahead := sess.dubbedChunks - sess.playingIndex
+				minAhead := int(sess.cfg.BufferTargetSec/sess.cfg.ChunkSec) + 5
+				if minAhead < 7 {
+					minAhead = 7
+				}
+				longFile := sess.totalDurationSec > 180
+				sess.mu.Unlock()
+				if !longFile || ahead < minAhead {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(500 * time.Millisecond):
+				}
+			}
+			if err := m.dubAndMuxCinemaChunk(sess, rawPath, nextIdx); err != nil {
+				sess.mu.Lock()
+				sess.lastError = err.Error()
+				sess.updatedAt = time.Now().UTC()
+				sess.mu.Unlock()
+			} else {
+				nextIdx++
+			}
+		}
+
+		if eof {
+			// Re-check once more in case ffmpeg flushed final entry right before exit.
+			tailFiles := readNewSegmentEntries(rawList, sess.dir, processed)
+			for _, rawPath := range tailFiles {
+				if ctx.Err() != nil {
+					return
+				}
+				if err := m.dubAndMuxCinemaChunk(sess, rawPath, nextIdx); err == nil {
+					nextIdx++
+				}
+			}
+			break
+		}
+
+		select {
+		case segErr = <-segDone:
+			eof = true
+			sess.mu.Lock()
+			sess.sourceEOF = true
+			sess.updatedAt = time.Now().UTC()
+			sess.mu.Unlock()
+		case <-ctx.Done():
+			return
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if sess.state == "stopped" {
+		return
+	}
+	if len(sess.segments) == 0 {
+		msg := "no playable video segments produced"
+		if errTxt := strings.TrimSpace(stderrBuf.String()); errTxt != "" {
+			msg = errTxt
+		} else if segErr != nil {
+			msg = segErr.Error()
+		}
+		sess.state = "error"
+		sess.lastError = msg
+		sess.note = "Failed to ingest source: " + msg
+	} else {
+		sess.state = "completed"
+		sess.note = fmt.Sprintf("Complete — %d synchronized dubbed segments (%.1fs) ready for playback or MP4 download.", len(sess.segments), sess.bufferedSec)
+	}
+	sess.updatedAt = time.Now().UTC()
+}
+
+func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx int) error {
+	ctx := sess.ctx
+	defer func() { _ = os.Remove(rawPath) }()
+
+	chunkDur := probeMediaDuration(ctx, rawPath)
+	if chunkDur <= 0.1 {
+		chunkDur = sess.cfg.ChunkSec
+	}
+
+	origWav := filepath.Join(sess.dir, fmt.Sprintf("orig_%05d.wav", idx))
+	dubWav := filepath.Join(sess.dir, fmt.Sprintf("dub_%05d.wav", idx))
+	outMP4 := filepath.Join(sess.dir, fmt.Sprintf("seg_%05d.mp4", idx))
+	defer func() {
+		_ = os.Remove(origWav)
+		_ = os.Remove(dubWav)
+	}()
+
+	// 1. Extract clean 48 kHz stereo PCM audio from this video chunk.
+	extCmd := exec.CommandContext(ctx, "ffmpeg",
+		"-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+		"-i", rawPath,
+		"-vn", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", origWav,
+	)
+	hasAudio := extCmd.Run() == nil
+
+	var dubResp DubResponse
+	dubAudioReady := false
+	if hasAudio {
+		if wavBytes, err := os.ReadFile(origWav); err == nil && len(wavBytes) > 1024 {
+			dReq := DubRequest{
+				AudioBytes:     wavBytes,
+				Filename:       fmt.Sprintf("cinema_%05d.wav", idx),
+				WhisperModel:   sess.cfg.WhisperModel,
+				Task:           sess.cfg.Task,
+				SourceLanguage: sess.cfg.SourceLanguage,
+				Voice:          sess.cfg.Voice,
+				Speed:          sess.cfg.Speed,
+				Synthesize:     true,
+				ScrubVocals:    boolDefault(sess.cfg.ScrubVocals, true),
+				VoiceGain:      sess.cfg.VoiceGain,
+				BGGain:         sess.cfg.BGGain,
+				DuckGain:       sess.cfg.DuckGain,
+				PolishDialogue: boolDefault(sess.cfg.PolishDialogue, true),
+				IsoSync:        boolDefault(sess.cfg.IsoSync, true),
+				PreserveLength: true,
+				OllamaURL:      sess.cfg.OllamaURL,
+				PolishModel:    sess.cfg.PolishModel,
+			}
+			resp, dErr := m.Dub(ctx, dReq)
+			if dErr != nil {
+				return fmt.Errorf("dub chunk %d: %w", idx, dErr)
+			}
+			dubResp = resp
+			if strings.TrimSpace(resp.AudioWAVBase64) != "" {
+				if decoded, bErr := base64.StdEncoding.DecodeString(resp.AudioWAVBase64); bErr == nil && len(decoded) > 256 {
+					if wErr := os.WriteFile(dubWav, decoded, 0o640); wErr == nil {
+						dubAudioReady = true
+					}
+				}
+			}
+		}
+	}
+
+	audioSource := dubWav
+	if !dubAudioReady {
+		if hasAudio {
+			audioSource = origWav
+		} else {
+			audioSource = ""
+		}
+	}
+
+	// 2. Mux original video + sample-locked dubbed English audio into a faststart MP4 segment.
+	// Fast path tries lossless video copy (-c:v copy); universal fallback transcodes WebM/exotic codecs to H.264.
+	var muxErr error
+	if audioSource != "" {
+		fast := exec.CommandContext(ctx, "ffmpeg",
+			"-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+			"-i", rawPath, "-i", audioSource,
+			"-map", "0:v:0", "-map", "1:a:0",
+			"-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+			"-shortest", "-movflags", "+faststart", outMP4,
+		)
+		if err := fast.Run(); err != nil {
+			fallback := exec.CommandContext(ctx, "ffmpeg",
+				"-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+				"-i", rawPath, "-i", audioSource,
+				"-map", "0:v:0", "-map", "1:a:0",
+				"-c:v", "libx264", "-preset", "ultrafast", "-crf", "22", "-pix_fmt", "yuv420p",
+				"-c:a", "aac", "-b:a", "192k",
+				"-shortest", "-movflags", "+faststart", outMP4,
+			)
+			if out, err2 := fallback.CombinedOutput(); err2 != nil {
+				muxErr = fmt.Errorf("mux segment %d failed: %s", idx, strings.TrimSpace(string(out)))
+			}
+		}
+	} else {
+		noAudio := exec.CommandContext(ctx, "ffmpeg",
+			"-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+			"-i", rawPath,
+			"-map", "0:v:0", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "22", "-pix_fmt", "yuv420p",
+			"-movflags", "+faststart", outMP4,
+		)
+		if out, err := noAudio.CombinedOutput(); err != nil {
+			muxErr = fmt.Errorf("mux video-only segment %d failed: %s", idx, strings.TrimSpace(string(out)))
+		}
+	}
+	if muxErr != nil {
+		return muxErr
+	}
+
+	finalDur := probeMediaDuration(ctx, outMP4)
+	if finalDur <= 0.1 {
+		finalDur = chunkDur
+	}
+
+	sess.mu.Lock()
+	startSec := sess.bufferedSec
+	endSec := startSec + finalDur
+	seg := CinemaSegment{
+		Index:            idx,
+		StartSec:         round2(startSec),
+		EndSec:           round2(endSec),
+		DurationSec:      round2(finalDur),
+		URL:              fmt.Sprintf("/api/v1/speech/cinema/%s/segments/%d.mp4", sess.id, idx),
+		DetectedLanguage: dubResp.DetectedLanguage,
+		PolishedBy:       dubResp.PolishedBy,
+		DubMs:            int(dubResp.DurationMS),
+		Lines:            dubResp.Segments,
+		filePath:         outMP4,
+	}
+	sess.segments = append(sess.segments, seg)
+	sess.bufferedSec = endSec
+	sess.dubbedChunks++
+	if dubResp.DetectedLanguage != "" {
+		sess.detectedLang = dubResp.DetectedLanguage
+	}
+	if dubResp.PolishedBy != "" {
+		sess.polishedBy = dubResp.PolishedBy
+	}
+	if sess.state == "buffering" && sess.bufferedSec >= sess.cfg.BufferTargetSec {
+		sess.state = "ready"
+		sess.note = fmt.Sprintf("Buffer ready (%.1fs buffered) — playing synchronized English dub!", sess.bufferedSec)
+	} else if sess.state == "buffering" {
+		sess.note = fmt.Sprintf("Buffering %.1fs / %.0fs (segment %d dubbed in %dms)…", sess.bufferedSec, sess.cfg.BufferTargetSec, idx+1, dubResp.DurationMS)
+	} else if sess.state == "ready" {
+		sess.note = fmt.Sprintf("Streaming synchronized dub — %d segments (%.1fs) buffered.", len(sess.segments), sess.bufferedSec)
+	}
+	sess.updatedAt = time.Now().UTC()
+	sess.mu.Unlock()
+	return nil
+}
+
+func (m *Manager) failCinemaSession(sess *cinemaSession, msg string) {
+	sess.mu.Lock()
+	sess.state = "error"
+	sess.lastError = msg
+	sess.note = msg
+	sess.updatedAt = time.Now().UTC()
+	sess.mu.Unlock()
+}
+
+func readNewSegmentEntries(listPath, dir string, seen map[string]bool) []string {
+	f, err := os.Open(listPath)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	var out []string
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		name := strings.TrimSpace(sc.Text())
+		if name == "" || seen[name] {
+			continue
+		}
+		full := name
+		if !filepath.IsAbs(full) {
+			full = filepath.Join(dir, name)
+		}
+		if st, sErr := os.Stat(full); sErr == nil && st.Size() > 0 {
+			seen[name] = true
+			out = append(out, full)
+		}
+	}
+	return out
+}
+
+func probeMediaDuration(ctx context.Context, path string) float64 {
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		return 0
+	}
+	pCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(pCtx, "ffprobe",
+		"-v", "error",
+		"-show_entries", "format=duration",
+		"-of", "default=noprint_wrappers=1:nokey=1",
+		path,
+	).Output()
+	if err != nil {
+		return 0
+	}
+	v, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	if err != nil || v <= 0 {
+		return 0
+	}
+	return v
+}
+
+func isDirectMediaURL(u string) bool {
+	low := strings.ToLower(strings.TrimSpace(u))
+	if idx := strings.IndexByte(low, '?'); idx >= 0 {
+		low = low[:idx]
+	}
+	for _, ext := range []string{".mp4", ".mkv", ".webm", ".mov", ".m4v", ".ts", ".m3u8", ".avi"} {
+		if strings.HasSuffix(low, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+func sanitizeCinemaFilename(s string) string {
+	s = strings.TrimSpace(s)
+	if ext := filepath.Ext(s); ext != "" && len(ext) <= 6 {
+		s = strings.TrimSuffix(s, ext)
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else if r == ' ' || r == '.' {
+			b.WriteByte('_')
+		}
+	}
+	out := strings.Trim(b.String(), "_-")
+	if out == "" {
+		return "romy_cinema"
+	}
+	if len(out) > 48 {
+		out = out[:48]
+	}
+	return out
+}
+
+func round2(v float64) float64 {
+	return float64(int(v*100+0.5)) / 100.0
+}
+
+type cappedWriter struct {
+	b   *strings.Builder
+	max int
+}
+
+func (w *cappedWriter) Write(p []byte) (int, error) {
+	if w.b.Len() < w.max {
+		rem := w.max - w.b.Len()
+		if len(p) > rem {
+			w.b.Write(p[:rem])
+		} else {
+			w.b.Write(p)
+		}
+	}
+	return len(p), nil
+}

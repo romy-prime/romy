@@ -734,6 +734,7 @@
 
         <div class="kb-subnav" id="dub-subnav" role="tablist" style="margin-bottom:14px;">
           <button type="button" class="kb-subtab active" data-dub-tab="live" role="tab" aria-selected="true">🔊 PipeWire &amp; File Dubber</button>
+          <button type="button" class="kb-subtab" data-dub-tab="cinema" role="tab" aria-selected="false">🎬 Buffered Cinema (Synced Video)</button>
           <button type="button" class="kb-subtab" data-dub-tab="studio" role="tab" aria-selected="false">🎛 Voice Creator Studio</button>
         </div>
 
@@ -874,7 +875,132 @@
           </div>
         </div>
 
-        <!-- DUB SUB-PANEL 2: VOICE CREATOR STUDIO (BLEND + PITCH + SEED MATCHER) -->
+        <!-- DUB SUB-PANEL 2: BUFFERED CINEMA (TIME-SHIFTED VIDEO+AUDIO DUBBER) -->
+        <div class="kb-tab-panel" id="dub-panel-cinema">
+          <div class="card" style="margin-bottom: 14px; border-left: 3px solid var(--accent);">
+            <div class="card-header">
+              <h2>🎬 Time-Shifted Buffered Cinema Dubber (Zero A/V Desync)</h2>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <span class="pill pill-info" id="cinema-caps-pill">checking tools…</span>
+                <span class="pill pill-purple" title="Stage 1 active: duration-targeted LLM dialogue + pitch-preserving atempo fit. Stage 2 Wav2Lip/MuseTalk hooks into this same segment pipeline.">Mouth-Timed Sync</span>
+              </div>
+            </div>
+            <p class="muted small" style="margin:0 0 12px 0;">
+              Buffers video + audio ahead into synchronized chunks so Romy has full sentences, scrubs original foreign voices while keeping music &amp; SFX, adapts dialogue to match the actor's mouth duration, and plays back locked to the exact video frame. Uses your voice, mix sliders, and model settings from the Live Dub tab.
+            </p>
+
+            <!-- Source 1: Web / YouTube / Live Stream URL -->
+            <div class="form-row" style="gap: 8px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 10px;">
+              <div class="field" style="flex: 1; min-width: 260px;">
+                <label for="cinema-url-input">Web Video / YouTube / Live Stream URL (<code>yt-dlp</code> or direct <code>.mp4</code>/<code>.m3u8</code>)</label>
+                <input id="cinema-url-input" type="url" placeholder="https://www.youtube.com/watch?v=… or direct stream URL" />
+              </div>
+              <button type="button" class="btn btn-primary" id="cinema-start-url-btn">▶ Buffer &amp; Dub URL</button>
+            </div>
+
+            <!-- Source 2: Local File Path OR Browser Upload -->
+            <div class="form-row" style="gap: 8px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 10px;">
+              <div class="field" style="flex: 1; min-width: 260px;">
+                <label for="cinema-path-input">Local Video File Path on Server (zero upload delay)</label>
+                <input id="cinema-path-input" type="text" placeholder="/home/h3x/Videos/foreign-film.mkv" />
+              </div>
+              <button type="button" class="btn btn-sm" id="cinema-start-path-btn">📂 Buffer Local Path</button>
+              <label class="btn btn-sm" style="cursor:pointer;">
+                ⬆ Upload Video File…
+                <input type="file" id="cinema-file-upload" accept="video/*,.mp4,.mkv,.webm,.mov,.avi" style="display:none;" />
+              </label>
+            </div>
+
+            <!-- Source 3: Live Window / Tab Capture + Buffer Controls -->
+            <div class="form-row" style="gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-top: 6px;">
+              <div class="field" style="min-width: 140px;">
+                <label for="cinema-buffer-sec">Buffer Lead-In</label>
+                <select id="cinema-buffer-sec">
+                  <option value="12">12s (fast start)</option>
+                  <option value="20" selected>20s (recommended)</option>
+                  <option value="30">30s (extra smooth)</option>
+                  <option value="45">45s (deep buffer)</option>
+                </select>
+              </div>
+              <div class="field" style="min-width: 135px;">
+                <label for="cinema-chunk-sec">Chunk Size</label>
+                <select id="cinema-chunk-sec">
+                  <option value="8">8s (snappy)</option>
+                  <option value="10" selected>10s (full sentences)</option>
+                  <option value="12">12s (cinema)</option>
+                  <option value="15">15s (long lines)</option>
+                </select>
+              </div>
+              <label class="muted small" style="display:flex;align-items:center;gap:6px;padding-bottom:8px;" title="Guides LLM word count and applies subtle pitch-preserving tempo lock to match the actor's mouth open/close duration">
+                <input type="checkbox" id="cinema-iso-sync" checked />
+                Mouth-Timed Isochronous Sync
+              </label>
+              <label class="muted small" style="display:flex;align-items:center;gap:6px;padding-bottom:8px;">
+                <input type="checkbox" id="cinema-cc-toggle" checked />
+                Show Synced Subtitles
+              </label>
+              <div style="display:flex;gap:8px;padding-bottom:2px;margin-left:auto;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary btn-sm" id="cinema-capture-btn">📺 Capture Window / Tab into Buffer</button>
+                <button type="button" class="btn btn-danger btn-sm hidden" id="cinema-capture-stop-btn">⏹ Stop Capture</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Synchronized Buffered Cinema Player -->
+          <div class="card" id="cinema-player-card" style="margin-bottom: 14px;">
+            <div class="card-header">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <h2 id="cinema-session-title" style="margin:0;">Cinema Player</h2>
+                <span class="pill pill-muted" id="cinema-state-pill">idle</span>
+                <span class="pill pill-info hidden" id="cinema-lang-pill"></span>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary btn-sm hidden" id="cinema-play-btn">▶ Play Buffered</button>
+                <a class="btn btn-sm hidden" id="cinema-download-btn" href="#" download>⬇ Download Full Dubbed MP4</a>
+                <button type="button" class="btn btn-sm hidden" id="cinema-mpv-btn" title="Copy M3U playlist URL for mpv">📋 Copy MPV URL</button>
+                <button type="button" class="btn btn-danger btn-sm hidden" id="cinema-stop-btn">⏹ Stop Session</button>
+              </div>
+            </div>
+
+            <!-- Live Buffer Progress Bar -->
+            <div style="margin-bottom: 10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                <span class="small" id="cinema-status-note">Choose a URL, local video file, or window capture above to start buffered synchronized dubbing.</span>
+                <span class="muted small" id="cinema-buffer-stats">0.0s buffered</span>
+              </div>
+              <div style="width:100%;height:8px;border-radius:6px;background:rgba(255,255,255,0.08);overflow:hidden;">
+                <div id="cinema-buffer-bar" style="width:0%;height:100%;background:var(--accent);transition:width 0.3s ease;"></div>
+              </div>
+            </div>
+
+            <!-- Double-Buffered Seamless Video Stage -->
+            <div id="cinema-video-stage" style="position:relative;width:100%;aspect-ratio:16/9;max-height:560px;background:#07090e;border-radius:10px;overflow:hidden;border:1px solid var(--border);">
+              <video id="cinema-video-a" controls playsinline preload="auto" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;"></video>
+              <video id="cinema-video-b" controls playsinline preload="auto" class="hidden" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;"></video>
+              <div id="cinema-subtitle-overlay" style="position:absolute;left:6%;right:6%;bottom:54px;text-align:center;pointer-events:none;z-index:5;"></div>
+              <div id="cinema-buffering-veil" class="hidden" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(7,9,14,0.78);z-index:6;gap:8px;padding:20px;text-align:center;">
+                <strong style="font-size:1.05rem;" id="cinema-veil-title">Filling Cinema Buffer…</strong>
+                <span class="muted small" id="cinema-veil-sub">Scrubbing foreign voices, keeping music &amp; SFX, matching mouth timing…</span>
+              </div>
+            </div>
+
+            <!-- Buffered Segment Timeline Strip -->
+            <div id="cinema-segment-strip" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;"></div>
+          </div>
+
+          <!-- Cinema Synced Script / Dialogue Log -->
+          <div class="card">
+            <div class="card-header">
+              <h2>Synced Film Script &amp; Speaker Map</h2>
+              <span class="muted small" id="cinema-script-count">0 lines</span>
+            </div>
+            <div id="cinema-script-log" style="display:flex;flex-direction:column;gap:8px;max-height:320px;overflow-y:auto;">
+              <div class="muted small">Translated dialogue with timestamps will appear here as segments finish buffering.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- DUB SUB-PANEL 3: VOICE CREATOR STUDIO (BLEND + PITCH + SEED MATCHER) -->
         <div class="kb-tab-panel" id="dub-panel-studio">
           <div class="conn-grid">
             <div class="kb-cc-col">
