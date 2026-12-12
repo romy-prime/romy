@@ -50,30 +50,31 @@ type CatalogFitResult struct {
 }
 
 var builtinCatalog = []CatalogItem{
-	// Starter Coach & Compact General Models (fit CPU-only and all GPU tiers)
+	// Starter Coach & Compact General Models (benchmark-validated Coach hierarchy:
+	// qwen2.5:3b default -> qwen2.5:1.5b constrained -> qwen2.5:0.5b ultra-low-RAM).
+	{
+		ID: "model:qwen2.5:3b", Name: "Qwen 2.5 3B (Recommended Default Coach)", Kind: "model", Category: "coach",
+		Provider: "ollama", InstallRef: "qwen2.5:3b", Pipelines: []string{"chat.general", "text.complete", "text.proofread"},
+		MinMemoryBytes: 3600 * miB, WeightBytes: 1900 * miB, MaxContext: 32768, CoachEligible: true,
+		Description: "Default recommended Coach (~1.8 GiB Q4). Benchmark winner for strict JSON intent routing, typo cleanup, context enrichment, and curation.",
+	},
+	{
+		ID: "model:qwen2.5:1.5b", Name: "Qwen 2.5 1.5B (Compact Coach)", Kind: "model", Category: "coach",
+		Provider: "ollama", InstallRef: "qwen2.5:1.5b", Pipelines: []string{"chat.general", "text.complete", "text.proofread"},
+		MinMemoryBytes: 2200 * miB, WeightBytes: 1000 * miB, MaxContext: 32768, CoachEligible: true,
+		Description: "Compact Coach fallback (~0.9 GiB Q4) for 8–12 GiB CPU-only laptops or small 4 GiB GPUs.",
+	},
 	{
 		ID: "model:qwen2.5:0.5b", Name: "Qwen 2.5 0.5B (Ultra-Light Coach)", Kind: "model", Category: "coach",
 		Provider: "ollama", InstallRef: "qwen2.5:0.5b", Pipelines: []string{"chat.general", "text.complete", "text.proofread"},
 		MinMemoryBytes: 900 * miB, WeightBytes: 480 * miB, MaxContext: 32768, CoachEligible: true,
-		Description: "Fastest tiny Coach model (~480 MiB). Runs cleanly even on 4–8 GiB CPU-only systems.",
+		Description: "Ultra-light fallback Coach (~400 MiB Q4) for <=6 GiB CPU-only systems or minimal-footprint routing.",
 	},
 	{
-		ID: "model:llama3.2:1b", Name: "Llama 3.2 1B (Compact Coach)", Kind: "model", Category: "coach",
+		ID: "model:llama3.2:1b", Name: "Llama 3.2 1B (Quick Chat)", Kind: "model", Category: "chat",
 		Provider: "ollama", InstallRef: "llama3.2:1b", Pipelines: []string{"chat.general", "text.complete", "text.proofread"},
-		MinMemoryBytes: 1800 * miB, WeightBytes: 1300 * miB, MaxContext: 16384, CoachEligible: true,
-		Description: "Lightweight 1B Coach & quick chat model (~1.3 GiB). Strong fit for CPU-only 8 GiB+ or small GPUs.",
-	},
-	{
-		ID: "model:qwen2.5:1.5b", Name: "Qwen 2.5 1.5B (Balanced Coach)", Kind: "model", Category: "coach",
-		Provider: "ollama", InstallRef: "qwen2.5:1.5b", Pipelines: []string{"chat.general", "text.complete", "text.proofread"},
-		MinMemoryBytes: 2200 * miB, WeightBytes: 1200 * miB, MaxContext: 32768, CoachEligible: true,
-		Description: "Balanced Coach & everyday assistant (~1.2 GiB) with 32k context capability.",
-	},
-	{
-		ID: "model:qwen2.5:3b", Name: "Qwen 2.5 3B (Smart Coach & Chat)", Kind: "model", Category: "coach",
-		Provider: "ollama", InstallRef: "qwen2.5:3b", Pipelines: []string{"chat.general", "text.complete", "text.proofread"},
-		MinMemoryBytes: 3600 * miB, WeightBytes: 2200 * miB, MaxContext: 32768, CoachEligible: true,
-		Description: "Strong 3B Coach & general chat model (~2.2 GiB). Ideal on 8 GiB GPUs or 16+ GiB RAM systems.",
+		MinMemoryBytes: 1800 * miB, WeightBytes: 1300 * miB, MaxContext: 16384, CoachEligible: false,
+		Description: "Lightweight 1B quick chat model (~1.2 GiB). Available for general chat; not recommended for strict JSON Coach routing.",
 	},
 	{
 		ID: "model:llama3.1:8b", Name: "Llama 3.1 8B Instruct", Kind: "model", Category: "chat",
@@ -460,7 +461,8 @@ func tierSortRank(color string) int {
 }
 
 // RecommendCoachModels returns all Coach-eligible starter models graded for
-// this exact host, marking the best-fit option as "recommended".
+// this exact host, marking the best-fit option as "recommended" and placing it
+// first so novice onboarding always defaults to the most reliable Coach.
 func RecommendCoachModels(profile HardwareProfile, installedModels map[string]bool, availableAdapters map[string]bool) []CatalogFitResult {
 	all := EvaluateCatalog(profile, installedModels, availableAdapters)
 	coaches := make([]CatalogFitResult, 0, 4)
@@ -473,13 +475,13 @@ func RecommendCoachModels(profile HardwareProfile, installedModels map[string]bo
 		coaches = append(coaches, r)
 		idx := len(coaches) - 1
 		if r.Selectable {
-			// Pick the smartest Coach that fits comfortably with generous headroom:
-			// on CPU-only <=8 GiB prefer 0.5B–1.5B; on >=16 GiB RAM or >=6 GiB GPU prefer 1.5B–3B.
+			// Pick the smartest benchmark-validated Coach that fits cleanly:
+			// <=6 GiB CPU-only -> 0.5B; <=10 GiB CPU-only -> 1.5B; >=12 GiB RAM or GPU -> 3B default.
 			maxCoachWeight := uint64(2500 * miB)
-			if profile.CPUOnly && profile.SystemRAMBytes <= 10*giB {
-				maxCoachWeight = 1400 * miB
-			} else if profile.CPUOnly && profile.SystemRAMBytes <= 6*giB {
+			if profile.CPUOnly && profile.SystemRAMBytes <= 6*giB {
 				maxCoachWeight = 700 * miB
+			} else if profile.CPUOnly && profile.SystemRAMBytes <= 10*giB {
+				maxCoachWeight = 1400 * miB
 			}
 			if r.Item.WeightBytes <= maxCoachWeight && r.Item.WeightBytes >= bestWeight {
 				bestWeight = r.Item.WeightBytes
@@ -489,7 +491,12 @@ func RecommendCoachModels(profile HardwareProfile, installedModels map[string]bo
 	}
 	if bestIdx >= 0 {
 		coaches[bestIdx].Compatibility = "recommended"
-		coaches[bestIdx].Reason = "Recommended Coach for your hardware: " + coaches[bestIdx].Reason
+		coaches[bestIdx].Reason = "Recommended Default Coach for your hardware: " + coaches[bestIdx].Reason
+		if bestIdx > 0 {
+			rec := coaches[bestIdx]
+			copy(coaches[1:bestIdx+1], coaches[0:bestIdx])
+			coaches[0] = rec
+		}
 	}
 	return coaches
 }

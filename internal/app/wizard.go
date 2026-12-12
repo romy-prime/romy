@@ -539,21 +539,35 @@ func selectWizardCoach(options []advisor.CatalogFitResult, override string) (*ad
 }
 
 func pickRecommendedCoach(options []advisor.CatalogFitResult) *advisor.CatalogFitResult {
-	// 1. Prefer an already-installed compatible Coach model so setup is instant.
+	// 1. Prefer the hardware-recommended Coach (e.g. qwen2.5:3b) when already installed.
 	for i := range options {
-		if options[i].Selectable && options[i].AlreadyInstalled {
+		if options[i].Selectable && options[i].AlreadyInstalled && strings.EqualFold(options[i].Compatibility, "recommended") {
 			chosen := options[i]
 			return &chosen
 		}
 	}
-	// 2. Otherwise pick the top hardware-recommended Coach model.
+	// 2. Otherwise pick the top hardware-recommended Coach so novice users always
+	// get a reliable Coach (qwen2.5:3b) rather than settling for an inferior tiny model.
 	for i := range options {
 		if options[i].Selectable && strings.EqualFold(options[i].Compatibility, "recommended") {
 			chosen := options[i]
 			return &chosen
 		}
 	}
-	// 3. Fallback to any selectable Coach model.
+	// 3. Fallback to the highest-capability installed selectable Coach model.
+	bestInstalled := -1
+	for i := range options {
+		if options[i].Selectable && options[i].AlreadyInstalled {
+			if bestInstalled < 0 || options[i].Item.WeightBytes > options[bestInstalled].Item.WeightBytes {
+				bestInstalled = i
+			}
+		}
+	}
+	if bestInstalled >= 0 {
+		chosen := options[bestInstalled]
+		return &chosen
+	}
+	// 4. Fallback to any selectable Coach model.
 	for i := range options {
 		if options[i].Selectable {
 			chosen := options[i]
