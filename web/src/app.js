@@ -91,6 +91,10 @@ const state = {
   kbCollections: [],
   /** @type {string} */
   selectedKBCollection: "",
+  /** @type {"auto"|"on"|"off"} */
+  webMode: "auto",
+  /** @type {any} */
+  webBridge: null,
   /** @type {string} */
   memorySearch: "",
   /** @type {string} */
@@ -801,6 +805,7 @@ async function handleStudioSubmit(event) {
     prompt,
     session_id: state.activeSessionId || undefined,
     knowledge_collection: state.selectedKBCollection || undefined,
+    web_mode: state.webMode || "auto",
   };
   if (isAutoMode || evalItem?.pipeline?.required_operation === "inference.chat") {
     payload.messages = state.chatHistory;
@@ -1677,6 +1682,14 @@ function bindEvents() {
     syncKBTopicFocus(/** @type {HTMLSelectElement} */ (e.target).value);
   });
 
+  const webModeSel = document.getElementById("topbar-web-mode");
+  if (webModeSel) {
+    webModeSel.addEventListener("change", (e) => {
+      const val = /** @type {HTMLSelectElement} */ (e.target).value;
+      state.webMode = val === "on" || val === "off" ? val : "auto";
+    });
+  }
+
   /* ---- Knowledge Base Control Center Events ---- */
   byId("kbcc-refresh-btn").addEventListener("click", () => {
     void loadKBControlCenterData().then(() => showToast("Knowledge Base Control Center refreshed.", "ok"));
@@ -2447,9 +2460,25 @@ function bindEvents() {
   });
 }
 
+async function loadWebBridgeStatus() {
+  try {
+    const res = await api.webBridgeStatus();
+    state.webBridge = res.bridge || null;
+    const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById("topbar-web-mode"));
+    if (sel && sel.options.length > 0 && state.webBridge) {
+      const n = Number(state.webBridge.active_wg_count || 0);
+      sel.options[0].textContent = n > 0 ? `Auto (${n} WG)` : "Auto (Clock)";
+      sel.title = state.webBridge.note || "Live WebBridge over Romy's split-tunnel WireGuard pool";
+    }
+  } catch {
+    // Non-fatal if core is still warming up.
+  }
+}
+
 /* ==================== MEMORY & KNOWLEDGE VIEW ==================== */
 
 async function loadKnowledgeCollectionsForStudio() {
+  void loadWebBridgeStatus();
   try {
     const res = await api.knowledgeCollections();
     state.kbCollections = res.collections || [];

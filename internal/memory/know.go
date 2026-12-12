@@ -1235,8 +1235,18 @@ func (a *LocalKnowledgeAdapter) Search(_ context.Context, query, collection stri
 		// Score body content primarily (with title as secondary) so boilerplate SDK
 		// files that merely contain the product name in their folder path don't tie
 		// with actual documentation chunks matching the user's question!
-		bodyCov, bodyMatched := scoreChunkConcepts(chunkText, concepts)
-		allCov, allMatched := scoreChunkConcepts(title+"\n"+chunkText, concepts)
+		bodyCov, bodyMatched, bodySpecific := scoreChunkConcepts(chunkText, concepts)
+		allCov, allMatched, allSpecific := scoreChunkConcepts(title+"\n"+chunkText, concepts)
+		// Relevance cutoff: if the query has specific (non-generic) concepts (e.g.
+		// "ireland", "msp3526", "gentoo"), drop unrelated chunks that match zero
+		// specific concepts (only generic filler words like "time", "right", "now")!
+		if hasSpecificConcepts(concepts) && allSpecific == 0 {
+			continue
+		}
+		if bodyMatched == 0 && allMatched == 0 {
+			continue
+		}
+		_ = bodySpecific
 		covScore := bodyCov*0.75 + allCov*0.25
 		docBias := knowledgeDocumentQualityBias(title, sourceType)
 		// Combine distinct concept coverage (primary), doc-type quality bias, and BM25 tiebreaker.
@@ -1563,6 +1573,8 @@ var genericQueryTokens = map[string]bool{
 	"system": true, "computer": true, "specs": true, "hardware": true, "teh": true,
 	"hey": true, "romy": true, "give": true, "inch": true, "module": true, "please": true,
 	"correct": true, "way": true, "add": true, "change": true, "cahnge": true, "set": true,
+	"time": true, "right": true, "now": true, "today": true, "weather": true, "forecast": true,
+	"current": true, "there": true, "here": true, "whats": true, "how": true, "live": true,
 }
 
 func knowledgeDocumentQualityBias(title, sourceType string) float64 {
@@ -1715,14 +1727,24 @@ func buildConceptFTSQuery(concepts []queryConcept) string {
 	return strings.Join(parts, " OR ")
 }
 
-func scoreChunkConcepts(text string, concepts []queryConcept) (float64, int) {
+func hasSpecificConcepts(concepts []queryConcept) bool {
+	for _, c := range concepts {
+		if c.Weight >= 0.5 {
+			return true
+		}
+	}
+	return false
+}
+
+func scoreChunkConcepts(text string, concepts []queryConcept) (float64, int, int) {
 	if len(concepts) == 0 {
-		return 0, 0
+		return 0, 0, 0
 	}
 	low := strings.ToLower(text)
 	var score float64
 	var totalWeight float64
 	matched := 0
+	specificMatched := 0
 	for _, c := range concepts {
 		totalWeight += c.Weight
 		bestTermScore := 0.0
@@ -1740,6 +1762,9 @@ func scoreChunkConcepts(text string, concepts []queryConcept) (float64, int) {
 		}
 		if bestTermScore > 0 {
 			matched++
+			if c.Weight >= 0.5 {
+				specificMatched++
+			}
 			score += c.Weight * bestTermScore
 		}
 	}
@@ -1750,7 +1775,7 @@ func scoreChunkConcepts(text string, concepts []queryConcept) (float64, int) {
 	if matched >= 2 {
 		score += float64(matched-1) * 0.45
 	}
-	return score, matched
+	return score, matched, specificMatched
 }
 
 // extractBestExcerpt centers the returned snippet window around the line(s)

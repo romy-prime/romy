@@ -109,6 +109,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/knowledge/web/jobs", s.listWebCrawlJobs)
 	s.mux.HandleFunc("GET /api/v1/knowledge/web/jobs/{id}", s.getWebCrawlJob)
 	s.mux.HandleFunc("POST /api/v1/knowledge/web/jobs/{id}/cancel", s.cancelWebCrawlJob)
+	s.mux.HandleFunc("GET /api/v1/web/bridge/status", s.webBridgeStatus)
+	s.mux.HandleFunc("POST /api/v1/web/bridge/query", s.queryWebBridge)
 	s.mux.HandleFunc("GET /api/v1/credentials", s.listCredentials)
 	s.mux.HandleFunc("POST /api/v1/credentials", s.putCredential)
 	s.mux.HandleFunc("DELETE /api/v1/credentials/{id}", s.deleteCredential)

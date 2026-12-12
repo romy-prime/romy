@@ -562,4 +562,21 @@ Number   Module Pin     Pin Function Description
 	if !strings.Contains(gHits[0].Excerpt, "/etc/portage/package.use") {
 		t.Fatalf("expected #1 Gentoo hit to mention /etc/portage/package.use, got:\n%s", gHits[0].Excerpt)
 	}
+
+	// Unrelated live world query ("time in Ireland and weather") must NOT recall
+	// unrelated hardware/timer docs just because they contain "time" or "right".
+	if _, _, err := eng.Know().Ingest(KnowledgeIngestInput{
+		Collection: "general",
+		Title:      "lvgl/docs/overview/timer",
+		Content:    "Delete screen on next call of lv_timer_handler, not right now. Pointing to the right side of the board.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	irHits, err := eng.Know().Search(context.Background(), "what is the time in Ireland right now and how is the weather there", "", 4)
+	if err != nil {
+		t.Fatalf("Ireland search error: %v", err)
+	}
+	if len(irHits) != 0 {
+		t.Fatalf("expected 0 irrelevant KB hits for Ireland weather/time query, got %+v", irHits)
+	}
 }

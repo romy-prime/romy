@@ -454,4 +454,14 @@ export class RomyCoreClient {
   cancelWebCrawlJob(id) {
     return this.request("POST", `/knowledge/web/jobs/${encodeURIComponent(id)}/cancel`, {});
   }
+
+  /** @returns {Promise<{ ok: boolean, bridge: any }>} */
+  webBridgeStatus() {
+    return this.request("GET", "/web/bridge/status");
+  }
+
+  /** @param {object} payload @returns {Promise<{ ok: boolean, result: any }>} */
+  queryWebBridge(payload) {
+    return this.request("POST", "/web/bridge/query", payload);
+  }
 }

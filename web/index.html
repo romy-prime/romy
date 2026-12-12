@@ -91,6 +91,14 @@
         </div>
         <div class="app-topbar-right">
           <button type="button" class="pill pill-info hidden" id="topbar-crawl-pill" title="View active polite web absorption">Absorbing web…</button>
+          <label class="topbar-focus-wrap" for="topbar-web-mode">
+            <span class="muted small">🌐 Web</span>
+            <select id="topbar-web-mode" class="topbar-select" title="Live WebBridge over Romy's split-tunnel WireGuard pool (fail-closed)">
+              <option value="auto">Auto (WG Pool)</option>
+              <option value="on">Always Web</option>
+              <option value="off">Offline</option>
+            </select>
+          </label>
           <label class="topbar-focus-wrap" for="topbar-kb-focus">
             <span class="muted small">KB Focus</span>
             <select id="topbar-kb-focus" class="topbar-select" title="Focus Romy's recall on one curated Topic Knowledge Base">

@@ -82,6 +82,7 @@ type PipelineExecuteRequest struct {
 	Workflow            json.RawMessage          `json:"workflow,omitempty"`
 	SessionID           string                   `json:"session_id,omitempty"`
 	KnowledgeCollection string                   `json:"knowledge_collection,omitempty"`
+	WebMode             string                   `json:"web_mode,omitempty"` // "", "auto", "on", "off"
 	DisableMemory       bool                     `json:"disable_memory,omitempty"`
 }
 

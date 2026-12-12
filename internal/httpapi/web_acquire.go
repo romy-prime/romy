@@ -186,3 +186,33 @@ func (s *Server) cancelWebCrawlJob(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Web crawl cancellation requested"})
 }
+
+func (s *Server) webBridgeStatus(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"bridge": s.app.WebBridgeStatus(ctx),
+	})
+}
+
+func (s *Server) queryWebBridge(w http.ResponseWriter, r *http.Request) {
+	var req webacquire.WebBridgeRequest
+	if err := decodeBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Default to fail-closed split-tunnel WireGuard enforcement unless caller explicitly opts out.
+	req.RequireTunnel = true
+	ctx, cancel := context.WithTimeout(r.Context(), 18*time.Second)
+	defer cancel()
+	result, err := s.app.QueryWebBridge(ctx, req)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"result": result,
+	})
+}

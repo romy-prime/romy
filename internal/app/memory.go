@@ -10,6 +10,7 @@ import (
 
 	"romy/internal/connectors"
 	"romy/internal/memory"
+	"romy/internal/webacquire"
 )
 
 // serviceModelRunner bridges romy-think & romy-learn to Romy Core's managed
@@ -334,25 +335,69 @@ func (s *Service) KnowledgeSearch(ctx context.Context, query, collection string,
 	return eng.Know().Search(ctx, query, collection, limit)
 }
 
-// enrichChatSystemPrompt performs Role 1 (romy-think) active recall and appends
-// grounded context to the system prompt only when relevant memories exist.
+// enrichChatSystemPrompt performs Role 1 (romy-think) active recall and
+// optional fail-closed WebBridge live lookups over Romy's WireGuard pool,
+// appending grounded context to the system prompt when relevant evidence exists.
 func (s *Service) enrichChatSystemPrompt(ctx context.Context, req PipelineExecuteRequest, pipelineID, baseSystem string) (string, []memory.RecallHit) {
-	eng := s.memoryEngine()
-	if eng == nil || req.DisableMemory || pipelineID == "text.proofread" {
+	if pipelineID == "text.proofread" {
 		return baseSystem, nil
 	}
 	query := extractLatestUserText(req)
 	if query == "" {
 		return baseSystem, nil
 	}
-	recall := eng.RecallWithCollection(ctx, query, req.SessionID, req.KnowledgeCollection, 4)
-	if len(recall.Hits) == 0 || strings.TrimSpace(recall.ContextBlock) == "" {
-		return baseSystem, nil
+
+	var blocks []string
+	if strings.TrimSpace(baseSystem) != "" {
+		blocks = append(blocks, strings.TrimSpace(baseSystem))
 	}
-	if strings.TrimSpace(baseSystem) == "" {
-		return recall.ContextBlock, recall.Hits
+	var allHits []memory.RecallHit
+
+	// 1. Live WebBridge over split-tunnel WireGuard pool (world clock, weather, URL fetch, web search).
+	webMode := strings.ToLower(strings.TrimSpace(req.WebMode))
+	if webMode == "" {
+		webMode = "auto"
 	}
-	return strings.TrimSpace(baseSystem) + "\n\n" + recall.ContextBlock, recall.Hits
+	if webMode != "off" {
+		triggerWeb := webMode == "on" || webacquire.QueryNeedsWebBridge(query)
+		if triggerWeb {
+			bridgeMode := "auto"
+			if webMode == "on" && !webacquire.QueryWantsTime(query) && !webacquire.QueryWantsWeather(query) && webacquire.ExtractFirstURL(query) == "" {
+				bridgeMode = "search"
+			}
+			wCtx, cancel := context.WithTimeout(ctx, 11*time.Second)
+			wRes, wErr := s.QueryWebBridge(wCtx, webacquire.WebBridgeRequest{
+				Query:         query,
+				Mode:          bridgeMode,
+				MaxResults:    4,
+				ReadTopResult: true,
+				RequireTunnel: true,
+			})
+			cancel()
+			if wErr == nil && len(wRes.Hits) > 0 {
+				webBlock, webHits := formatWebBridgeContextBlock(wRes)
+				if webBlock != "" {
+					blocks = append(blocks, webBlock)
+					allHits = append(allHits, webHits...)
+				}
+			}
+		}
+	}
+
+	// 2. Local 5-layer memory & romy-know Topic KB recall.
+	eng := s.memoryEngine()
+	if eng != nil && !req.DisableMemory {
+		recall := eng.RecallWithCollection(ctx, query, req.SessionID, req.KnowledgeCollection, 4)
+		if len(recall.Hits) > 0 && strings.TrimSpace(recall.ContextBlock) != "" {
+			blocks = append(blocks, recall.ContextBlock)
+			allHits = append(allHits, recall.Hits...)
+		}
+	}
+
+	if len(blocks) == 0 {
+		return "", allHits
+	}
+	return strings.Join(blocks, "\n\n"), allHits
 }
 
 func (s *Service) captureGeneratedMedia(sessionID, prompt, negativePrompt, model string, seed int64, images []connectors.GeneratedImage) {
