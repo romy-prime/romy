@@ -774,6 +774,12 @@
                 <option value="1.22">1.22× (fast)</option>
               </select>
             </div>
+            <div class="field" style="min-width: 210px;">
+              <label for="dub-audio-device">Audio Input / Monitor (Linux PipeWire)</label>
+              <select id="dub-audio-device" title="Pick a PipeWire Monitor (desktop/film audio) or microphone">
+                <option value="">Default Input / Ask Browser</option>
+              </select>
+            </div>
             <label class="muted small" style="display:flex;align-items:center;gap:6px;padding-bottom:8px;">
               <input type="checkbox" id="dub-play-audio" checked />
               Speak English Dub Live
@@ -781,8 +787,8 @@
           </div>
 
           <div class="form-actions" style="justify-content: flex-start; gap: 10px; flex-wrap: wrap;">
-            <button type="button" class="btn btn-primary" id="dub-capture-tab-btn">🎬 Capture Tab / Film Audio</button>
-            <button type="button" class="btn" id="dub-capture-mic-btn">🎙 Listen via Microphone</button>
+            <button type="button" class="btn btn-primary" id="dub-capture-mic-btn">🎙 Start Listening (Input / Monitor)</button>
+            <button type="button" class="btn" id="dub-capture-tab-btn" title="Chromium/Chrome tab audio capture (Firefox on Linux does not expose tab audio here — use Start Listening + PipeWire Monitor instead)">🎬 Capture Chrome Tab Audio</button>
             <button type="button" class="btn btn-danger hidden" id="dub-stop-btn">⏹ Stop Live Dub</button>
             <button type="button" class="btn btn-sm" id="dub-reset-speakers-btn">↻ Reset Speakers</button>
             <label class="btn btn-sm" style="cursor:pointer;">
@@ -792,7 +798,7 @@
             <span class="pill pill-info hidden" id="dub-live-pill">Listening…</span>
           </div>
           <p class="muted small" style="margin-top: 8px;" id="dub-hint">
-            Tip: Click <strong>Capture Tab / Film Audio</strong> and pick the browser tab or window playing a French/foreign film (enable "Share tab audio"). Romy segments sentences at pauses, detects speaker voice changes, and speaks English back with distinct Kokoro voices!
+            <strong>Linux / Firefox tip:</strong> Firefox on Linux doesn't show a "Share tab audio" checkbox in screen-share. Instead, click <strong>🎙 Start Listening</strong> and pick your <strong>Monitor of …</strong> (desktop/film loopback) in the input selector — or open <code>pavucontrol</code> → <em>Recording</em> while listening and switch Firefox's capture stream to <em>Monitor of your speakers/headphones</em>! (Chromium/Chrome users can also use <em>Capture Chrome Tab Audio</em>.)
           </p>
         </div>
 

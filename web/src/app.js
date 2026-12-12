@@ -3776,7 +3776,34 @@ const dubRuntime = {
   installPollTimer: null,
 };
 
+async function refreshDubAudioInputs() {
+  const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-audio-device"));
+  if (!sel || !navigator.mediaDevices?.enumerateDevices) return;
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const inputs = devices.filter((d) => d.kind === "audioinput");
+    const prev = sel.value;
+    replaceChildren(
+      sel,
+      el("option", { value: "" }, "Default Input / Ask Browser"),
+      ...inputs.map((d, idx) =>
+        el("option", { value: d.deviceId }, d.label || `Audio Input ${idx + 1} (grant access to see names)`)
+      )
+    );
+    if (prev && inputs.some((d) => d.deviceId === prev)) {
+      sel.value = prev;
+    } else {
+      // Automatically highlight a PipeWire/PulseAudio Monitor source if visible!
+      const mon = inputs.find((d) => /monitor/i.test(d.label || ""));
+      if (mon) sel.value = mon.deviceId;
+    }
+  } catch {
+    // Non-fatal if browser restricts enumerateDevices before permission grant.
+  }
+}
+
 async function loadSpeechDubStatus() {
+  void refreshDubAudioInputs();
   const pillEl = document.getElementById("dub-engine-pill");
   const installBtn = document.getElementById("dub-install-btn");
   const repairBtn = document.getElementById("dub-repair-btn");
@@ -4037,11 +4064,18 @@ async function startLiveDubCapture(sourceType) {
       });
       if (stream.getAudioTracks().length === 0) {
         stopLiveDubCapture();
-        showToast("No audio track shared — be sure to check 'Share tab audio' in the browser picker!", "err");
+        showToast("Your browser didn't provide tab audio (Firefox on Linux doesn't expose it here). Use 'Start Listening (Input / Monitor)' and pick your PipeWire Monitor instead!", "err");
         return;
       }
     } else {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const devSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-audio-device"));
+      const devId = devSel?.value || "";
+      /** @type {MediaTrackConstraints | boolean} */
+      const audioConstraint = devId
+        ? { deviceId: { exact: devId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+        : { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+      stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
+      void refreshDubAudioInputs();
     }
 
     const audioCtx = new AudioContext();
