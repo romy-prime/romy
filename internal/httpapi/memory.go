@@ -260,6 +260,88 @@ func (s *Server) listKnowledgeCollections(w http.ResponseWriter, r *http.Request
 	})
 }
 
+func (s *Server) upsertKnowledgeCollection(w http.ResponseWriter, r *http.Request) {
+	var in memory.KnowledgeCollectionInput
+	if err := decodeBody(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if pathName := strings.TrimSpace(r.PathValue("name")); pathName != "" && strings.TrimSpace(in.Name) == "" {
+		in.Name = pathName
+	}
+	col, err := s.app.KnowledgeUpsertCollection(in)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	status := http.StatusOK
+	if r.Method == http.MethodPost {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, map[string]any{
+		"ok":         true,
+		"collection": col,
+	})
+}
+
+func (s *Server) deleteKnowledgeCollection(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.KnowledgeDeleteCollection(r.PathValue("name")); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) updateKnowledgeDocument(w http.ResponseWriter, r *http.Request) {
+	var in memory.KnowledgeDocumentUpdateInput
+	if err := decodeBody(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	doc, err := s.app.KnowledgeUpdateDocument(r.PathValue("id"), in)
+	if err != nil {
+		code := http.StatusBadRequest
+		if strings.Contains(strings.ToLower(err.Error()), "not found") {
+			code = http.StatusNotFound
+		}
+		writeError(w, code, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"document": doc,
+	})
+}
+
+func (s *Server) deleteKnowledgeDocument(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.KnowledgeDeleteDocument(r.PathValue("id")); err != nil {
+		code := http.StatusInternalServerError
+		if strings.Contains(strings.ToLower(err.Error()), "not found") {
+			code = http.StatusNotFound
+		}
+		writeError(w, code, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) ingestKnowledgeFolder(w http.ResponseWriter, r *http.Request) {
+	var in memory.KnowledgeFolderIngestInput
+	if err := decodeBody(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	rep, err := s.app.KnowledgeIngestFolder(in)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"report": rep,
+	})
+}
+
 func (s *Server) listKnowledgeDocuments(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit := 50

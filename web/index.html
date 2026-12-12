@@ -106,6 +106,13 @@
                 <div class="muted small" id="studio-target-hint">Auto lets Coach pick the best idle compute pipe and model.</div>
               </div>
             </div>
+            <div class="field" id="studio-kb-field">
+              <label for="studio-kb-topic">Knowledge Base Topic Focus <span class="muted">(optional)</span></label>
+              <select id="studio-kb-topic">
+                <option value="">All Active Knowledge Bases</option>
+              </select>
+              <div class="muted small">Focus Romy's recall on one curated Topic Knowledge Base, or leave on All Active.</div>
+            </div>
             <div class="field" id="studio-system-field">
               <label for="studio-system">System Prompt <span class="muted">(optional override)</span></label>
               <textarea id="studio-system" rows="2" placeholder="Leave blank to use default."></textarea>
@@ -273,6 +280,27 @@
         </header>
 
         <div class="memory-layers-grid" id="memory-layers-grid"></div>
+
+        <div class="card" style="margin-bottom: 14px;">
+          <div class="card-header">
+            <h3>Curated Topic Knowledge Bases (<code>romy-know</code>)</h3>
+            <span class="muted small" id="kb-topics-summary">0 topics</span>
+          </div>
+          <form id="kb-topic-create-form" class="override-grid" style="margin-bottom: 10px; align-items: end;">
+            <div class="field">
+              <label for="kb-new-topic-name">New Topic Knowledge Base</label>
+              <input id="kb-new-topic-name" type="text" placeholder="e.g. Gentoo Tuning, Home Lab, Novel Research" required />
+            </div>
+            <div class="field" style="display:flex;gap:8px;align-items:flex-end;">
+              <div style="flex:1;">
+                <label for="kb-new-topic-desc">Description</label>
+                <input id="kb-new-topic-desc" type="text" placeholder="What belongs in this curated topic?" />
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm">+ Create Topic</button>
+            </div>
+          </form>
+          <div id="kb-topics-list" class="connector-pills"></div>
+        </div>
 
         <div class="split-grid">
           <div class="card">

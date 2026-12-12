@@ -314,3 +314,82 @@ func TestTwoRoleModelDrivenEnrichmentAndCuration(t *testing.T) {
 		t.Fatalf("expected LLM-enriched recall context block, got %+v", recall)
 	}
 }
+
+func TestTopicKnowledgeBaseBuilderAndFolderImport(t *testing.T) {
+	root := t.TempDir()
+	eng, err := OpenEngine(Options{
+		WarmDir:      filepath.Join(root, "warm"),
+		KnowledgeDir: filepath.Join(root, "kb"),
+		Policy:       config.DefaultMemoryTierSettings(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	// Create a curated Topic Knowledge Base.
+	col, err := eng.Know().UpsertCollection(KnowledgeCollectionInput{
+		Name:        "Gentoo Kernel Tuning",
+		Description: "Kernel flags, tmpfs, and Portage tuning notes",
+		Tags:        []string{"gentoo", "linux"},
+	})
+	if err != nil || col.Name != "gentoo-kernel-tuning" || !col.Enabled {
+		t.Fatalf("UpsertCollection failed: col=%+v err=%v", col, err)
+	}
+
+	// Prepare a topic folder and batch-import it.
+	topicDir := filepath.Join(root, "topic-notes")
+	if err := os.MkdirAll(topicDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(topicDir, "tmpfs.md"), []byte("Configure /run/romycore/working-memory as a 4 GiB tmpfs mount for zero SSD wear."), 0o644)
+	_ = os.WriteFile(filepath.Join(topicDir, "portage.txt"), []byte("Use pkgcheck scan before pushing any ebuild updates to romycore."), 0o644)
+
+	rep, err := eng.Know().IngestFolder(KnowledgeFolderIngestInput{
+		Collection: col.Name,
+		FolderPath: topicDir,
+		Recursive:  true,
+		Tags:       []string{"zn2"},
+	})
+	if err != nil || rep.Added != 2 || rep.Unchanged != 0 {
+		t.Fatalf("IngestFolder first run failed: rep=%+v err=%v", rep, err)
+	}
+	// Re-importing unchanged folder must be 100% idempotent.
+	rep2, err := eng.Know().IngestFolder(KnowledgeFolderIngestInput{
+		Collection: col.Name,
+		FolderPath: topicDir,
+		Recursive:  true,
+	})
+	if err != nil || rep2.Added != 0 || rep2.Unchanged != 2 {
+		t.Fatalf("IngestFolder idempotent re-run failed: rep=%+v err=%v", rep2, err)
+	}
+
+	// Disable the collection and confirm automatic all-KB search skips it,
+	// while explicit topic search still finds it!
+	disabled := false
+	if _, err := eng.Know().UpsertCollection(KnowledgeCollectionInput{Name: col.Name, Enabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	allHits, err := eng.Know().Search(context.Background(), "pkgcheck ebuild", "", 5)
+	if err != nil || len(allHits) != 0 {
+		t.Fatalf("expected disabled collection excluded from auto-search, got %+v", allHits)
+	}
+	focusedHits, err := eng.Know().Search(context.Background(), "pkgcheck ebuild", col.Name, 5)
+	if err != nil || len(focusedHits) == 0 {
+		t.Fatalf("expected focused topic search to find document in %s", col.Name)
+	}
+
+	// Edit document -> creates immutable v2!
+	docs, _ := eng.Know().ListDocuments(col.Name, 10)
+	if len(docs) != 2 {
+		t.Fatalf("expected 2 docs in %s, got %d", col.Name, len(docs))
+	}
+	newContent := "Use pkgcheck scan and verify thick Manifest hashes before pushing to romycore."
+	updated, err := eng.Know().UpdateDocument(docs[0].ID, KnowledgeDocumentUpdateInput{
+		Content:    &newContent,
+		ChangeNote: "Added thick Manifest rule",
+	})
+	if err != nil || updated.CurrentVersion != 2 || len(updated.Versions) != 2 {
+		t.Fatalf("UpdateDocument immutable v2 failed: doc=%+v err=%v", updated, err)
+	}
+}

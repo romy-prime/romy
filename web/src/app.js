@@ -87,6 +87,10 @@ const state = {
   memoryQueue: [],
   /** @type {any[]} */
   kbDocs: [],
+  /** @type {any[]} */
+  kbCollections: [],
+  /** @type {string} */
+  selectedKBCollection: "",
   /** @type {string} */
   memorySearch: "",
   /** @type {string} */
@@ -384,9 +388,12 @@ async function persistSessionTurn(userContent, userMeta, assistantContent, assis
 
 async function refreshAll() {
   await loadCoreHealth();
-  await Promise.all([loadAvailability(), loadCatalogueAndPipelines(), loadSessions()]);
+  await Promise.all([loadAvailability(), loadCatalogueAndPipelines(), loadSessions(), loadKnowledgeCollectionsForStudio()]);
   if (state.view === "system") {
     await loadSystemData();
+  }
+  if (state.view === "memory") {
+    await loadMemoryData();
   }
 }
 
@@ -724,6 +731,7 @@ async function handleStudioSubmit(event) {
     pipeline_id: isAutoMode ? "auto" : state.selectedPipelineId,
     prompt,
     session_id: state.activeSessionId || undefined,
+    knowledge_collection: state.selectedKBCollection || undefined,
   };
   if (isAutoMode || evalItem?.pipeline?.required_operation === "inference.chat") {
     payload.messages = state.chatHistory;
@@ -1503,6 +1511,40 @@ function bindEvents() {
     void loadMemoryRecordsOnly();
   });
 
+  byId("studio-kb-topic").addEventListener("change", (e) => {
+    state.selectedKBCollection = /** @type {HTMLSelectElement} */ (e.target).value;
+    const badge = byId("studio-auto-badge-text");
+    if (state.selectedKBCollection) {
+      badge.textContent = `Auto · Coach · KB: ${state.selectedKBCollection}`;
+    } else {
+      badge.textContent = "Auto · Coach";
+    }
+  });
+
+  byId("kb-topic-create-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const nameEl = /** @type {HTMLInputElement} */ (byId("kb-new-topic-name"));
+    const descEl = /** @type {HTMLInputElement} */ (byId("kb-new-topic-desc"));
+    const name = nameEl.value.trim();
+    if (!name) return;
+    try {
+      const res = await api.createKnowledgeCollection({
+        name,
+        display_name: name,
+        description: descEl.value.trim(),
+        enabled: true,
+      });
+      nameEl.value = "";
+      descEl.value = "";
+      const colInput = /** @type {HTMLInputElement} */ (byId("kb-collection"));
+      if (res.collection?.name) colInput.value = res.collection.name;
+      showToast(`Created Topic Knowledge Base "${res.collection?.display_name || name}".`, "ok");
+      await loadMemoryData();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not create topic KB", "err");
+    }
+  });
+
   byId("knowledge-ingest-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const titleEl = /** @type {HTMLInputElement} */ (byId("kb-title"));
@@ -1531,18 +1573,47 @@ function bindEvents() {
 
 /* ==================== MEMORY & KNOWLEDGE VIEW ==================== */
 
+async function loadKnowledgeCollectionsForStudio() {
+  try {
+    const res = await api.knowledgeCollections();
+    state.kbCollections = res.collections || [];
+    renderStudioKBTopicSelector();
+  } catch {}
+}
+
+function renderStudioKBTopicSelector() {
+  const sel = /** @type {HTMLSelectElement} */ (byId("studio-kb-topic"));
+  const prev = state.selectedKBCollection;
+  replaceChildren(
+    sel,
+    el("option", { value: "" }, "All Active Knowledge Bases"),
+    ...state.kbCollections.map((/** @type {any} */ c) =>
+      el(
+        "option",
+        { value: c.name },
+        `${c.display_name || c.name} (${c.document_count || 0} docs${c.enabled === false ? " · paused" : ""})`
+      )
+    )
+  );
+  sel.value = state.kbCollections.some((c) => c.name === prev) ? prev : "";
+  state.selectedKBCollection = sel.value;
+}
+
 async function loadMemoryData() {
   try {
-    const [stRes, recRes, qRes, kbRes] = await Promise.all([
+    const [stRes, recRes, qRes, kbRes, colRes] = await Promise.all([
       api.memoryStatus(),
       api.memoryRecords(state.memorySearch, state.memoryTier),
       api.curationQueue(""),
       api.knowledgeDocuments(""),
+      api.knowledgeCollections(),
     ]);
     state.memoryStatus = stRes.memory || null;
     state.memoryRecords = recRes.records || [];
     state.memoryQueue = qRes.queue || [];
     state.kbDocs = kbRes.documents || [];
+    state.kbCollections = colRes.collections || [];
+    renderStudioKBTopicSelector();
     const totalCount = (state.memoryStatus?.total_records || 0) + state.kbDocs.length;
     byId("nav-memory-count").textContent = String(totalCount);
     renderMemoryView();
@@ -1649,6 +1720,37 @@ function renderMemoryView() {
   }
 
   renderMemoryRecords();
+
+  // Topic Knowledge Bases chips
+  const topicsWrap = byId("kb-topics-list");
+  byId("kb-topics-summary").textContent = `${state.kbCollections.length} topic(s)`;
+  if (state.kbCollections.length === 0) {
+    replaceChildren(topicsWrap, el("span", { className: "muted small" }, "No Topic Knowledge Bases yet. Create one above to curate topic-specific notes and files."));
+  } else {
+    replaceChildren(
+      topicsWrap,
+      ...state.kbCollections.map((/** @type {any} */ c) =>
+        el(
+          "div",
+          { className: "profile-item", style: "display:flex;align-items:center;gap:8px;padding:6px 10px;" },
+          el("strong", null, c.display_name || c.name),
+          pill(`${c.document_count || 0} docs`, "purple"),
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-secondary btn-sm",
+              onClick: async () => {
+                await api.updateKnowledgeCollection(c.name, { enabled: !c.enabled });
+                void loadMemoryData();
+              },
+            },
+            c.enabled ? "Active" : "Paused"
+          )
+        )
+      )
+    );
+  }
 
   // Knowledge base docs
   const kbWrap = byId("kb-docs-body");

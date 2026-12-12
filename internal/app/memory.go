@@ -258,6 +258,46 @@ func (s *Service) KnowledgeCollections() ([]memory.KnowledgeCollection, error) {
 	return eng.Know().Collections()
 }
 
+func (s *Service) KnowledgeUpsertCollection(in memory.KnowledgeCollectionInput) (memory.KnowledgeCollection, error) {
+	eng := s.memoryEngine()
+	if eng == nil || eng.Know() == nil {
+		return memory.KnowledgeCollection{}, errors.New("knowledge subsystem is not initialized")
+	}
+	return eng.Know().UpsertCollection(in)
+}
+
+func (s *Service) KnowledgeDeleteCollection(name string) error {
+	eng := s.memoryEngine()
+	if eng == nil || eng.Know() == nil {
+		return errors.New("knowledge subsystem is not initialized")
+	}
+	return eng.Know().DeleteCollection(name)
+}
+
+func (s *Service) KnowledgeUpdateDocument(id string, in memory.KnowledgeDocumentUpdateInput) (memory.KnowledgeDocument, error) {
+	eng := s.memoryEngine()
+	if eng == nil || eng.Know() == nil {
+		return memory.KnowledgeDocument{}, errors.New("knowledge subsystem is not initialized")
+	}
+	return eng.Know().UpdateDocument(id, in)
+}
+
+func (s *Service) KnowledgeDeleteDocument(id string) error {
+	eng := s.memoryEngine()
+	if eng == nil || eng.Know() == nil {
+		return errors.New("knowledge subsystem is not initialized")
+	}
+	return eng.Know().DeleteDocument(id)
+}
+
+func (s *Service) KnowledgeIngestFolder(in memory.KnowledgeFolderIngestInput) (memory.KnowledgeFolderIngestReport, error) {
+	eng := s.memoryEngine()
+	if eng == nil || eng.Know() == nil {
+		return memory.KnowledgeFolderIngestReport{}, errors.New("knowledge subsystem is not initialized")
+	}
+	return eng.Know().IngestFolder(in)
+}
+
 func (s *Service) KnowledgeListDocuments(collection string, limit int) ([]memory.KnowledgeDocument, error) {
 	eng := s.memoryEngine()
 	if eng == nil || eng.Know() == nil {
@@ -305,7 +345,7 @@ func (s *Service) enrichChatSystemPrompt(ctx context.Context, req PipelineExecut
 	if query == "" {
 		return baseSystem, nil
 	}
-	recall := eng.Recall(ctx, query, req.SessionID, 4)
+	recall := eng.RecallWithCollection(ctx, query, req.SessionID, req.KnowledgeCollection, 4)
 	if len(recall.Hits) == 0 || strings.TrimSpace(recall.ContextBlock) == "" {
 		return baseSystem, nil
 	}

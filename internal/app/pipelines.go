@@ -79,9 +79,10 @@ type PipelineExecuteRequest struct {
 	Sampler        string                   `json:"sampler,omitempty"`
 	Scheduler      string                   `json:"scheduler,omitempty"`
 	BatchSize      int                      `json:"batch_size,omitempty"`
-	Workflow       json.RawMessage          `json:"workflow,omitempty"`
-	SessionID      string                   `json:"session_id,omitempty"`
-	DisableMemory  bool                     `json:"disable_memory,omitempty"`
+	Workflow            json.RawMessage          `json:"workflow,omitempty"`
+	SessionID           string                   `json:"session_id,omitempty"`
+	KnowledgeCollection string                   `json:"knowledge_collection,omitempty"`
+	DisableMemory       bool                     `json:"disable_memory,omitempty"`
 }
 
 // PipelineExecuteResponse returns normalized output together with the exact

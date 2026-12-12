@@ -464,6 +464,12 @@ func (e *Engine) DeleteRecord(id string) error {
 // optionally synthesizes a concise context block with the active enrichment
 // model, and falls back deterministically so chat remains snappy.
 func (e *Engine) Recall(ctx context.Context, query, sessionID string, maxHits int) RecallResult {
+	return e.RecallWithCollection(ctx, query, sessionID, "", maxHits)
+}
+
+// RecallWithCollection behaves like Recall but optionally focuses romy-know
+// retrieval on a single curated Topic Knowledge Base (when collection != "").
+func (e *Engine) RecallWithCollection(ctx context.Context, query, sessionID, collection string, maxHits int) RecallResult {
 	start := time.Now()
 	if maxHits <= 0 {
 		maxHits = 5
@@ -524,7 +530,7 @@ func (e *Engine) Recall(ctx context.Context, query, sessionID string, maxHits in
 
 	// 3. Query Layer 4 Structured Knowledge Bases (romy-know).
 	if e.know != nil {
-		kHits, kErr := e.know.Search(ctx, res.Query, "", maxHits)
+		kHits, kErr := e.know.Search(ctx, res.Query, collection, maxHits)
 		if kErr == nil {
 			for _, kh := range kHits {
 				key := "kb:" + kh.DocumentID + ":" + fmt.Sprintf("%d", kh.ChunkIndex)
@@ -532,6 +538,10 @@ func (e *Engine) Recall(ctx context.Context, query, sessionID string, maxHits in
 					continue
 				}
 				seen[key] = true
+				boost := 0.15
+				if strings.TrimSpace(collection) != "" {
+					boost = 0.45 // prioritize explicitly focused Topic KB
+				}
 				hits = append(hits, RecallHit{
 					ID:           kh.DocumentID,
 					SourceLayer:  TierKnowledge,
@@ -540,7 +550,7 @@ func (e *Engine) Recall(ctx context.Context, query, sessionID string, maxHits in
 					Title:        kh.Title,
 					Excerpt:      kh.Excerpt,
 					Citation:     kh.Citation,
-					Score:        kh.Score + 0.15,
+					Score:        kh.Score + boost,
 					Confirmation: ConfirmConfirmed,
 				})
 			}

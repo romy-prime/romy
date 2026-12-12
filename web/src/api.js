@@ -302,10 +302,35 @@ export class RomyCoreClient {
     return this.request("POST", `/memory/queue/${encodeURIComponent(id)}/review`, { decision });
   }
 
+  /** @returns {Promise<{ ok: boolean, collections: any[] }>} */
+  knowledgeCollections() {
+    return this.request("GET", "/knowledge/collections");
+  }
+
+  /** @param {object} payload @returns {Promise<{ ok: boolean, collection: any }>} */
+  createKnowledgeCollection(payload) {
+    return this.request("POST", "/knowledge/collections", payload);
+  }
+
+  /** @param {string} name @param {object} payload @returns {Promise<{ ok: boolean, collection: any }>} */
+  updateKnowledgeCollection(name, payload) {
+    return this.request("PATCH", `/knowledge/collections/${encodeURIComponent(name)}`, payload);
+  }
+
+  /** @param {string} name */
+  deleteKnowledgeCollection(name) {
+    return this.request("DELETE", `/knowledge/collections/${encodeURIComponent(name)}`);
+  }
+
   /** @param {string} [collection] @returns {Promise<{ ok: boolean, documents: any[] }>} */
   knowledgeDocuments(collection = "") {
     const q = collection ? `?collection=${encodeURIComponent(collection)}` : "";
     return this.request("GET", `/knowledge/documents${q}`);
+  }
+
+  /** @param {string} id */
+  deleteKnowledgeDocument(id) {
+    return this.request("DELETE", `/knowledge/documents/${encodeURIComponent(id)}`);
   }
 
   /** @param {object} payload @returns {Promise<{ ok: boolean, changed: boolean, document: any }>} */

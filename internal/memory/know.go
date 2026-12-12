@@ -33,11 +33,56 @@ type KnowledgeAdapterStatus struct {
 	Note          string `json:"note,omitempty"`
 }
 
-// KnowledgeCollection groups related versioned documents in romy-know.
+// KnowledgeCollection groups related versioned documents on a topic in romy-know.
 type KnowledgeCollection struct {
 	Name          string    `json:"name"`
+	DisplayName   string    `json:"display_name"`
+	Description   string    `json:"description,omitempty"`
+	Tags          []string  `json:"tags,omitempty"`
+	Enabled       bool      `json:"enabled"` // when true, active in automatic romy-think chat recall
 	DocumentCount int       `json:"document_count"`
+	ChunkCount    int       `json:"chunk_count"`
+	CreatedAt     time.Time `json:"created_at,omitempty"`
 	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// KnowledgeCollectionInput creates or updates a curated Topic Knowledge Base.
+type KnowledgeCollectionInput struct {
+	Name        string   `json:"name"`
+	DisplayName string   `json:"display_name,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	Enabled     *bool    `json:"enabled,omitempty"`
+}
+
+// KnowledgeDocumentUpdateInput edits a document (creating an immutable new version
+// when Content changes) or moves it to another Topic Knowledge Base.
+type KnowledgeDocumentUpdateInput struct {
+	Title      *string  `json:"title,omitempty"`
+	Collection *string  `json:"collection,omitempty"`
+	Content    *string  `json:"content,omitempty"`
+	Tags       []string `json:"tags,omitempty"`
+	ChangeNote string   `json:"change_note,omitempty"`
+}
+
+// KnowledgeFolderIngestInput batch-imports supported text/code/markdown files
+// from a local directory into a Topic Knowledge Base.
+type KnowledgeFolderIngestInput struct {
+	Collection string   `json:"collection"`
+	FolderPath string   `json:"folder_path"`
+	Recursive  bool     `json:"recursive"`
+	Tags       []string `json:"tags,omitempty"`
+}
+
+// KnowledgeFolderIngestReport summarizes one batch folder import.
+type KnowledgeFolderIngestReport struct {
+	Collection string   `json:"collection"`
+	FolderPath string   `json:"folder_path"`
+	Added      int      `json:"added"`
+	Updated    int      `json:"updated"`
+	Unchanged  int      `json:"unchanged"`
+	Skipped    int      `json:"skipped"`
+	Errors     []string `json:"errors,omitempty"`
 }
 
 // KnowledgeDocument represents a logical knowledge item with immutable versions.
@@ -195,6 +240,20 @@ func (k *Know) Collections() ([]KnowledgeCollection, error) {
 	return k.local.Collections()
 }
 
+func (k *Know) UpsertCollection(in KnowledgeCollectionInput) (KnowledgeCollection, error) {
+	if k == nil || k.local == nil {
+		return KnowledgeCollection{}, errors.New("knowledge store is not initialized")
+	}
+	return k.local.UpsertCollection(in)
+}
+
+func (k *Know) DeleteCollection(name string) error {
+	if k == nil || k.local == nil {
+		return errors.New("knowledge store is not initialized")
+	}
+	return k.local.DeleteCollection(name)
+}
+
 func (k *Know) ListDocuments(collection string, limit int) ([]KnowledgeDocument, error) {
 	if k == nil || k.local == nil {
 		return nil, errors.New("knowledge store is not initialized")
@@ -207,6 +266,27 @@ func (k *Know) GetDocument(id string) (KnowledgeDocument, bool, error) {
 		return KnowledgeDocument{}, false, errors.New("knowledge store is not initialized")
 	}
 	return k.local.GetDocument(id)
+}
+
+func (k *Know) UpdateDocument(id string, in KnowledgeDocumentUpdateInput) (KnowledgeDocument, error) {
+	if k == nil || k.local == nil {
+		return KnowledgeDocument{}, errors.New("knowledge store is not initialized")
+	}
+	return k.local.UpdateDocument(id, in)
+}
+
+func (k *Know) DeleteDocument(id string) error {
+	if k == nil || k.local == nil {
+		return errors.New("knowledge store is not initialized")
+	}
+	return k.local.DeleteDocument(id)
+}
+
+func (k *Know) IngestFolder(in KnowledgeFolderIngestInput) (KnowledgeFolderIngestReport, error) {
+	if k == nil || k.local == nil {
+		return KnowledgeFolderIngestReport{}, errors.New("knowledge store is not initialized")
+	}
+	return k.local.IngestFolder(in)
 }
 
 func (k *Know) Ingest(in KnowledgeIngestInput) (KnowledgeDocument, bool, error) {
@@ -302,6 +382,15 @@ func (a *LocalKnowledgeAdapter) Close() error {
 
 func (a *LocalKnowledgeAdapter) migrate() error {
 	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS kb_collections (
+			name TEXT PRIMARY KEY,
+			display_name TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			tags_json TEXT NOT NULL DEFAULT '[]',
+			enabled INTEGER NOT NULL DEFAULT 1,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS kb_documents (
 			id TEXT PRIMARY KEY,
 			collection TEXT NOT NULL DEFAULT 'general',
@@ -398,10 +487,7 @@ func (a *LocalKnowledgeAdapter) Ingest(in KnowledgeIngestInput) (KnowledgeDocume
 	if content == "" {
 		return KnowledgeDocument{}, false, errors.New("knowledge document content is required")
 	}
-	collection := strings.ToLower(strings.TrimSpace(in.Collection))
-	if collection == "" {
-		collection = "general"
-	}
+	collection := normalizeCollectionSlug(in.Collection)
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
 		title = truncateRunes(strings.Join(strings.Fields(content), " "), 72)
@@ -460,6 +546,7 @@ func (a *LocalKnowledgeAdapter) Ingest(in KnowledgeIngestInput) (KnowledgeDocume
 			return KnowledgeDocument{}, false, err
 		}
 		docID = id
+		a.ensureCollectionLocked(collection, nowStr)
 		if err := a.db.Exec(
 			`INSERT INTO kb_documents (id, collection, title, source_type, source_ref, tags_json, current_version, latest_hash, created_at, updated_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -469,6 +556,7 @@ func (a *LocalKnowledgeAdapter) Ingest(in KnowledgeIngestInput) (KnowledgeDocume
 		}
 	} else {
 		nextVer = existingVer + 1
+		a.ensureCollectionLocked(collection, nowStr)
 		if err := a.db.Exec(
 			`UPDATE kb_documents SET title = ?, tags_json = ?, current_version = ?, latest_hash = ?, updated_at = ? WHERE id = ?`,
 			title, string(tagsJSON), nextVer, contentHash, nowStr, docID,
@@ -521,24 +609,400 @@ func (a *LocalKnowledgeAdapter) Ingest(in KnowledgeIngestInput) (KnowledgeDocume
 	return doc, true, err
 }
 
+func normalizeCollectionSlug(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	var b strings.Builder
+	lastDash := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
+			b.WriteRune(r)
+			lastDash = false
+		} else if r == '-' || r == ' ' || r == '/' {
+			if b.Len() > 0 && !lastDash {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		}
+	}
+	res := strings.Trim(b.String(), "-")
+	if res == "" {
+		return "general"
+	}
+	return res
+}
+
+func (a *LocalKnowledgeAdapter) ensureCollectionLocked(slug, nowStr string) {
+	slug = normalizeCollectionSlug(slug)
+	rows, err := a.db.Query(`SELECT name FROM kb_collections WHERE name = ? LIMIT 1`, slug)
+	if err == nil && len(rows) > 0 {
+		_ = a.db.Exec(`UPDATE kb_collections SET updated_at = ? WHERE name = ?`, nowStr, slug)
+		return
+	}
+	display := strings.ReplaceAll(slug, "-", " ")
+	display = strings.ReplaceAll(display, "_", " ")
+	if len(display) > 0 {
+		display = strings.ToUpper(display[:1]) + display[1:]
+	}
+	_ = a.db.Exec(
+		`INSERT OR IGNORE INTO kb_collections (name, display_name, description, tags_json, enabled, created_at, updated_at)
+		 VALUES (?, ?, '', '[]', 1, ?, ?)`,
+		slug, display, nowStr, nowStr,
+	)
+}
+
+func (a *LocalKnowledgeAdapter) UpsertCollection(in KnowledgeCollectionInput) (KnowledgeCollection, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.db == nil {
+		return KnowledgeCollection{}, errors.New("knowledge store is closed")
+	}
+	rawName := strings.TrimSpace(in.Name)
+	if rawName == "" && strings.TrimSpace(in.DisplayName) != "" {
+		rawName = in.DisplayName
+	}
+	if rawName == "" {
+		return KnowledgeCollection{}, errors.New("knowledge base name is required")
+	}
+	slug := normalizeCollectionSlug(rawName)
+	display := strings.TrimSpace(in.DisplayName)
+	if display == "" {
+		display = rawName
+	}
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339Nano)
+
+	rows, err := a.db.Query(`SELECT display_name, description, tags_json, enabled, created_at FROM kb_collections WHERE name = ? LIMIT 1`, slug)
+	if err != nil {
+		return KnowledgeCollection{}, err
+	}
+	if len(rows) == 0 {
+		enabled := true
+		if in.Enabled != nil {
+			enabled = *in.Enabled
+		}
+		tagsJSON, _ := json.Marshal(normalizeTags(in.Tags))
+		if err := a.db.Exec(
+			`INSERT INTO kb_collections (name, display_name, description, tags_json, enabled, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			slug, display, strings.TrimSpace(in.Description), string(tagsJSON), enabled, nowStr, nowStr,
+		); err != nil {
+			return KnowledgeCollection{}, err
+		}
+	} else {
+		curDisplay := asStr(rows[0][0])
+		curDesc := asStr(rows[0][1])
+		curTagsJSON := asStr(rows[0][2])
+		curEnabled := asInt(rows[0][3]) != 0
+
+		if strings.TrimSpace(in.DisplayName) != "" {
+			curDisplay = strings.TrimSpace(in.DisplayName)
+		}
+		if in.Description != "" {
+			curDesc = strings.TrimSpace(in.Description)
+		}
+		if in.Tags != nil {
+			b, _ := json.Marshal(normalizeTags(in.Tags))
+			curTagsJSON = string(b)
+		}
+		if in.Enabled != nil {
+			curEnabled = *in.Enabled
+		}
+		if err := a.db.Exec(
+			`UPDATE kb_collections SET display_name = ?, description = ?, tags_json = ?, enabled = ?, updated_at = ? WHERE name = ?`,
+			curDisplay, curDesc, curTagsJSON, curEnabled, nowStr, slug,
+		); err != nil {
+			return KnowledgeCollection{}, err
+		}
+	}
+	cols, err := a.collectionsLocked()
+	if err != nil {
+		return KnowledgeCollection{}, err
+	}
+	for _, c := range cols {
+		if c.Name == slug {
+			return c, nil
+		}
+	}
+	return KnowledgeCollection{Name: slug, DisplayName: display, Enabled: true, UpdatedAt: now}, nil
+}
+
+func (a *LocalKnowledgeAdapter) DeleteCollection(name string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.db == nil {
+		return errors.New("knowledge store is closed")
+	}
+	slug := normalizeCollectionSlug(name)
+	_ = a.db.Exec(`DELETE FROM kb_chunks_fts WHERE collection = ?`, slug)
+	_ = a.db.Exec(`DELETE FROM kb_documents WHERE collection = ?`, slug)
+	return a.db.Exec(`DELETE FROM kb_collections WHERE name = ?`, slug)
+}
+
+func (a *LocalKnowledgeAdapter) UpdateDocument(id string, in KnowledgeDocumentUpdateInput) (KnowledgeDocument, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.db == nil {
+		return KnowledgeDocument{}, errors.New("knowledge store is closed")
+	}
+	doc, found, err := a.getDocLocked(strings.TrimSpace(id))
+	if err != nil {
+		return KnowledgeDocument{}, err
+	}
+	if !found {
+		return KnowledgeDocument{}, fmt.Errorf("knowledge document %q not found", id)
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	title := doc.Title
+	if in.Title != nil && strings.TrimSpace(*in.Title) != "" {
+		title = strings.TrimSpace(*in.Title)
+	}
+	col := doc.Collection
+	if in.Collection != nil && strings.TrimSpace(*in.Collection) != "" {
+		col = normalizeCollectionSlug(*in.Collection)
+		a.ensureCollectionLocked(col, nowStr)
+	}
+	tags := doc.Tags
+	if in.Tags != nil {
+		tags = normalizeTags(in.Tags)
+	}
+	tagsJSON, _ := json.Marshal(tags)
+
+	nextVer := doc.CurrentVersion
+	latestHash := doc.LatestHash
+	latestContent := ""
+	if len(doc.Versions) > 0 {
+		latestContent = doc.Versions[len(doc.Versions)-1].Content
+	}
+	contentChanged := false
+	if in.Content != nil {
+		trimmed := strings.TrimSpace(*in.Content)
+		if trimmed != "" {
+			h := sha256.Sum256([]byte(trimmed))
+			newHash := hex.EncodeToString(h[:])
+			if newHash != latestHash {
+				nextVer++
+				latestHash = newHash
+				latestContent = trimmed
+				contentChanged = true
+				verID, vErr := newID("kver")
+				if vErr != nil {
+					return KnowledgeDocument{}, vErr
+				}
+				if err := a.db.Exec(
+					`INSERT INTO kb_versions (id, document_id, version, content_hash, content, change_note, provenance, created_at)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+					verID, doc.ID, nextVer, latestHash, trimmed,
+					nonEmpty(strings.TrimSpace(in.ChangeNote), "Edited in Knowledge Base Builder"),
+					"user-edit", nowStr,
+				); err != nil {
+					return KnowledgeDocument{}, err
+				}
+			}
+		}
+	}
+
+	if err := a.db.Exec(
+		`UPDATE kb_documents SET collection = ?, title = ?, tags_json = ?, current_version = ?, latest_hash = ?, updated_at = ? WHERE id = ?`,
+		col, title, string(tagsJSON), nextVer, latestHash, nowStr, doc.ID,
+	); err != nil {
+		return KnowledgeDocument{}, err
+	}
+
+	// Rebuild FTS chunks if content, title, collection, or tags changed.
+	if contentChanged || title != doc.Title || col != doc.Collection || in.Tags != nil {
+		_ = a.db.Exec(`DELETE FROM kb_chunks WHERE document_id = ?`, doc.ID)
+		_ = a.db.Exec(`DELETE FROM kb_chunks_fts WHERE document_id = ?`, doc.ID)
+		chunks := chunkDocument(latestContent, 700)
+		tagsStr := strings.Join(tags, " ")
+		for idx, ch := range chunks {
+			chunkID, cErr := newID("kchk")
+			if cErr != nil {
+				return KnowledgeDocument{}, cErr
+			}
+			label := fmt.Sprintf("section %d", idx+1)
+			_ = a.db.Exec(
+				`INSERT INTO kb_chunks (id, document_id, version, chunk_index, section_label, content) VALUES (?, ?, ?, ?, ?, ?)`,
+				chunkID, doc.ID, nextVer, idx+1, label, ch,
+			)
+			_ = a.db.Exec(
+				`INSERT INTO kb_chunks_fts (chunk_id, document_id, collection, title, content, tags) VALUES (?, ?, ?, ?, ?, ?)`,
+				chunkID, doc.ID, col, title, ch, tagsStr,
+			)
+		}
+	}
+
+	updated, _, err := a.getDocLocked(doc.ID)
+	return updated, err
+}
+
+func (a *LocalKnowledgeAdapter) DeleteDocument(id string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.db == nil {
+		return errors.New("knowledge store is closed")
+	}
+	id = strings.TrimSpace(id)
+	_, found, err := a.getDocLocked(id)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("knowledge document %q not found", id)
+	}
+	_ = a.db.Exec(`DELETE FROM kb_chunks_fts WHERE document_id = ?`, id)
+	return a.db.Exec(`DELETE FROM kb_documents WHERE id = ?`, id)
+}
+
+var supportedIntakeExts = map[string]bool{
+	".md": true, ".markdown": true, ".txt": true, ".rst": true, ".org": true,
+	".conf": true, ".cfg": true, ".ini": true, ".toml": true, ".yaml": true, ".yml": true,
+	".json": true, ".csv": true, ".tsv": true, ".log": true,
+	".go": true, ".py": true, ".cpp": true, ".cc": true, ".c": true, ".h": true, ".hpp": true,
+	".rs": true, ".js": true, ".ts": true, ".html": true, ".css": true, ".sh": true, ".ebuild": true,
+}
+
+func (a *LocalKnowledgeAdapter) IngestFolder(in KnowledgeFolderIngestInput) (KnowledgeFolderIngestReport, error) {
+	col := normalizeCollectionSlug(in.Collection)
+	folder := filepath.Clean(strings.TrimSpace(in.FolderPath))
+	if folder == "" {
+		return KnowledgeFolderIngestReport{}, errors.New("folder_path is required")
+	}
+	info, err := os.Stat(folder)
+	if err != nil {
+		return KnowledgeFolderIngestReport{}, fmt.Errorf("stat folder: %w", err)
+	}
+	if !info.IsDir() {
+		return KnowledgeFolderIngestReport{}, errors.New("folder_path must be a directory")
+	}
+	_, _ = a.UpsertCollection(KnowledgeCollectionInput{Name: col})
+
+	rep := KnowledgeFolderIngestReport{
+		Collection: col,
+		FolderPath: folder,
+	}
+
+	var files []string
+	walkErr := filepath.WalkDir(folder, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			rep.Errors = append(rep.Errors, fmt.Sprintf("%s: %v", p, err))
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if p != folder {
+				if strings.HasPrefix(name, ".") || name == "node_modules" || name == "build" || name == "__pycache__" {
+					return filepath.SkipDir
+				}
+				if !in.Recursive {
+					return filepath.SkipDir
+				}
+			}
+			return nil
+		}
+		if strings.HasPrefix(name, ".") {
+			rep.Skipped++
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(name))
+		if !supportedIntakeExts[ext] {
+			rep.Skipped++
+			return nil
+		}
+		files = append(files, p)
+		if len(files) >= 500 {
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if walkErr != nil && !errors.Is(walkErr, filepath.SkipAll) {
+		return rep, walkErr
+	}
+
+	for _, fpath := range files {
+		st, sErr := os.Stat(fpath)
+		if sErr != nil || st.Size() == 0 || st.Size() > 2*1024*1024 {
+			rep.Skipped++
+			continue
+		}
+		raw, rErr := os.ReadFile(fpath)
+		if rErr != nil {
+			rep.Errors = append(rep.Errors, fmt.Sprintf("%s: %v", filepath.Base(fpath), rErr))
+			continue
+		}
+		rel, _ := filepath.Rel(folder, fpath)
+		if rel == "" {
+			rel = filepath.Base(fpath)
+		}
+		doc, changed, iErr := a.Ingest(KnowledgeIngestInput{
+			Collection: col,
+			Title:      rel,
+			Content:    string(raw),
+			SourceType: "file",
+			SourceRef:  fpath,
+			Tags:       in.Tags,
+			ChangeNote: "Imported from folder " + filepath.Base(folder),
+			Provenance: "folder-import:" + folder,
+		})
+		if iErr != nil {
+			rep.Errors = append(rep.Errors, fmt.Sprintf("%s: %v", rel, iErr))
+			continue
+		}
+		if !changed {
+			rep.Unchanged++
+		} else if doc.CurrentVersion == 1 {
+			rep.Added++
+		} else {
+			rep.Updated++
+		}
+	}
+	return rep, nil
+}
+
 func (a *LocalKnowledgeAdapter) Collections() ([]KnowledgeCollection, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.db == nil {
 		return nil, errors.New("knowledge store is closed")
 	}
+	return a.collectionsLocked()
+}
+
+func (a *LocalKnowledgeAdapter) collectionsLocked() ([]KnowledgeCollection, error) {
+	// Backfill any collections referenced in kb_documents that don't yet have a kb_collections row.
+	docCols, err := a.db.Query(`SELECT DISTINCT collection FROM kb_documents`)
+	if err == nil {
+		nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+		for _, r := range docCols {
+			if c := asStr(r[0]); c != "" {
+				a.ensureCollectionLocked(c, nowStr)
+			}
+		}
+	}
+
 	rows, err := a.db.Query(
-		`SELECT collection, COUNT(*), MAX(updated_at) FROM kb_documents GROUP BY collection ORDER BY collection ASC`,
+		`SELECT c.name, c.display_name, c.description, c.tags_json, c.enabled, c.created_at, c.updated_at,
+		        (SELECT COUNT(*) FROM kb_documents d WHERE d.collection = c.name),
+		        (SELECT COUNT(*) FROM kb_chunks ch JOIN kb_documents d ON d.id = ch.document_id WHERE d.collection = c.name)
+		 FROM kb_collections c
+		 ORDER BY c.enabled DESC, c.display_name ASC`,
 	)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]KnowledgeCollection, 0, len(rows))
 	for _, r := range rows {
+		var tags []string
+		_ = json.Unmarshal([]byte(asStr(r[3])), &tags)
 		out = append(out, KnowledgeCollection{
 			Name:          asStr(r[0]),
-			DocumentCount: int(asInt(r[1])),
-			UpdatedAt:     parseTS(asStr(r[2])),
+			DisplayName:   asStr(r[1]),
+			Description:   asStr(r[2]),
+			Tags:          tags,
+			Enabled:       asInt(r[4]) != 0,
+			CreatedAt:     parseTS(asStr(r[5])),
+			UpdatedAt:     parseTS(asStr(r[6])),
+			DocumentCount: int(asInt(r[7])),
+			ChunkCount:    int(asInt(r[8])),
 		})
 	}
 	return out, nil
@@ -556,6 +1020,7 @@ func (a *LocalKnowledgeAdapter) ListDocuments(collection string, limit int) ([]K
 	var rows []sqlite.Row
 	var err error
 	if col := strings.ToLower(strings.TrimSpace(collection)); col != "" && col != "all" {
+		col = normalizeCollectionSlug(col)
 		rows, err = a.db.Query(
 			`SELECT d.id, d.collection, d.title, d.source_type, d.source_ref, d.tags_json, d.current_version, d.latest_hash, d.created_at, d.updated_at,
 			        COALESCE((SELECT content FROM kb_versions WHERE document_id = d.id AND version = d.current_version LIMIT 1), '')
@@ -672,11 +1137,15 @@ func (a *LocalKnowledgeAdapter) Search(_ context.Context, query, collection stri
 	           FROM kb_chunks_fts f
 	           JOIN kb_chunks c ON c.id = f.chunk_id
 	           JOIN kb_documents d ON d.id = c.document_id
+	           LEFT JOIN kb_collections col ON col.name = d.collection
 	           WHERE kb_chunks_fts MATCH ?`
 	args = append(args, ftsExpr)
 	if col := strings.ToLower(strings.TrimSpace(collection)); col != "" && col != "all" {
 		sqlStr += ` AND d.collection = ?`
-		args = append(args, col)
+		args = append(args, normalizeCollectionSlug(col))
+	} else {
+		// When searching across all KBs automatically, respect each topic's Enabled toggle!
+		sqlStr += ` AND COALESCE(col.enabled, 1) = 1`
 	}
 	sqlStr += ` ORDER BY bm25(kb_chunks_fts) ASC LIMIT ?`
 	args = append(args, limit)
