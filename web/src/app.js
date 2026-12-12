@@ -99,6 +99,8 @@ const state = {
   sessionsFilter: "",
   /** @type {string} */
   kbActiveTopic: "",
+  /** @type {"browse"|"web"|"add"} */
+  kbSubTab: "browse",
   /** @type {string} */
   kbDocsFilter: "",
   /** @type {string} */
@@ -1459,6 +1461,16 @@ function bindEvents() {
 
   byId("topbar-crawl-pill").addEventListener("click", () => {
     setView("kb");
+    setKBSubTab("web");
+  });
+
+  document.querySelectorAll(".kb-subtab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tab = btn.getAttribute("data-kb-tab");
+      if (tab === "browse" || tab === "web" || tab === "add") {
+        setKBSubTab(tab);
+      }
+    });
   });
 
   byId("sessions-filter").addEventListener("input", (e) => {
@@ -2123,6 +2135,46 @@ function bindEvents() {
     }
   });
 
+  byId("kbcc-folder-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const pathEl = /** @type {HTMLInputElement} */ (byId("kbcc-folder-path"));
+    const colEl = /** @type {HTMLInputElement} */ (byId("kbcc-folder-collection"));
+    const recEl = /** @type {HTMLInputElement} */ (byId("kbcc-folder-recursive"));
+    const btn = /** @type {HTMLButtonElement} */ (byId("kbcc-folder-btn"));
+    const outBox = byId("kbcc-folder-result");
+    const folderPath = pathEl.value.trim();
+    if (!folderPath) return;
+    btn.disabled = true;
+    btn.textContent = "Importing…";
+    try {
+      const res = await api.ingestKnowledgeFolder({
+        folder_path: folderPath,
+        collection: colEl.value.trim() || state.kbActiveTopic || "general",
+        recursive: recEl.checked,
+      });
+      const rep = res.report || {};
+      outBox.classList.remove("hidden");
+      replaceChildren(
+        outBox,
+        el("strong", null, `Imported folder into "${rep.collection || colEl.value.trim()}"`),
+        el(
+          "div",
+          { className: "muted small" },
+          `Added ${rep.added || 0} · Updated ${rep.updated || 0} · Unchanged ${rep.unchanged || 0} · Skipped ${rep.skipped || 0}`
+        )
+      );
+      showToast(`Imported ${rep.added || 0} new / ${rep.updated || 0} updated doc(s) from folder.`, "ok");
+      await loadKBControlCenterData();
+    } catch (err) {
+      outBox.classList.remove("hidden");
+      replaceChildren(outBox, el("div", { className: "msg msg-error small" }, err instanceof Error ? err.message : "Folder import failed"));
+      showToast(err instanceof Error ? err.message : "Folder import failed", "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Import Folder";
+    }
+  });
+
   byId("kbcc-docs-filter").addEventListener("input", (e) => {
     state.kbDocsFilter = /** @type {HTMLInputElement} */ (e.target).value;
     renderKBCCDocs();
@@ -2212,12 +2264,27 @@ function renderStudioKBTopicSelector() {
 
   const totalDocs = state.kbCollections.reduce((sum, c) => sum + (c.document_count || 0), 0);
   byId("topbar-kb-count").textContent = String(totalDocs);
+  const subDocsCount = document.getElementById("kb-subtab-docs-count");
+  if (subDocsCount) subDocsCount.textContent = String(totalDocs);
 
   const datalist = byId("kbcc-collections-datalist");
   replaceChildren(
     datalist,
     ...state.kbCollections.map((/** @type {any} */ c) => el("option", { value: c.name }))
   );
+}
+
+/** @param {"browse"|"web"|"add"} tab */
+function setKBSubTab(tab) {
+  state.kbSubTab = tab;
+  document.querySelectorAll(".kb-subtab").forEach((btn) => {
+    const isActive = btn.getAttribute("data-kb-tab") === tab;
+    btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-selected", isActive ? "true" : "false");
+  });
+  document.querySelectorAll(".kb-tab-panel").forEach((panel) => {
+    panel.classList.toggle("active", panel.id === `kb-panel-${tab}`);
+  });
 }
 
 /* ==================== KNOWLEDGE BASE CONTROL CENTER ==================== */
@@ -2397,6 +2464,7 @@ function renderKBCCTopics() {
           state.kbActiveTopic = c.name;
           /** @type {HTMLInputElement} */ (byId("kbcc-web-collection")).value = c.name;
           /** @type {HTMLInputElement} */ (byId("kbcc-note-collection")).value = c.name;
+          /** @type {HTMLInputElement} */ (byId("kbcc-folder-collection")).value = c.name;
           void loadKBControlCenterData();
         },
       },
@@ -2745,17 +2813,24 @@ function renderKBWebPreview() {
   }
   box.classList.remove("hidden");
   const sampleItems = (p.sample_links || []).map((/** @type {string} */ u) => el("li", null, u));
+  const rawTransport = p.transport || "direct";
+  const shortTransport = rawTransport.length > 34
+    ? rawTransport.replace(/\s*\(([^)]+)\)/, (_, inner) => {
+        const m = inner.match(/^(\d+\s+routes)/);
+        return m ? ` · ${m[1]}` : "";
+      })
+    : rawTransport;
   replaceChildren(
     box,
     el(
       "div",
-      { className: "status-row" },
+      { className: "status-row", style: "flex-wrap:wrap;gap:6px;" },
       el("strong", null, p.seed_title || p.host),
       el(
         "div",
         { className: "connector-pills" },
         pill(p.robots_allowed ? "robots.txt: allowed" : "robots.txt: DISALLOWED", p.robots_allowed ? "ok" : "err"),
-        pill(`route: ${p.transport || "direct"}`, "info"),
+        el("span", { className: "pill pill-info", title: rawTransport }, `route: ${shortTransport}`),
         pill(`jitter: ${(p.effective_min_delay_ms / 1000).toFixed(1)}–${(p.effective_max_delay_ms / 1000).toFixed(1)}s`, "purple")
       )
     ),
@@ -2775,6 +2850,11 @@ function renderKBWebPreview() {
 function renderKBWebJobs() {
   const wrap = byId("kbcc-web-jobs-list");
   byId("kbcc-web-jobs-count").textContent = `${state.webCrawlJobs.length} job(s)`;
+  const subJobsEl = document.getElementById("kb-subtab-jobs-count");
+  if (subJobsEl) {
+    const activeCnt = state.webCrawlJobs.filter((v) => v.job?.status === "queued" || v.job?.status === "running").length;
+    subJobsEl.textContent = activeCnt > 0 ? `${activeCnt} running` : String(state.webCrawlJobs.length);
+  }
   if (state.webCrawlJobs.length === 0) {
     replaceChildren(wrap, el("div", { className: "muted small" }, "No web absorptions run yet."));
     return;

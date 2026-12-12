@@ -338,6 +338,11 @@ export class RomyCoreClient {
     return this.request("POST", "/knowledge/ingest", payload);
   }
 
+  /** @param {object} payload @returns {Promise<{ ok: boolean, report: any }>} */
+  ingestKnowledgeFolder(payload) {
+    return this.request("POST", "/knowledge/ingest/folder", payload);
+  }
+
   /**
    * @param {string} query
    * @param {string} [collection]

@@ -217,156 +217,216 @@
         <header class="view-header">
           <div>
             <h1>Knowledge Base Control Center</h1>
-            <p class="muted">Curate Topic Knowledge Bases, absorb documentation politely from the web (optionally routed through your encrypted VPN proxy), and test instant recall.</p>
+            <p class="muted">Curate Topic Knowledge Bases, absorb open documentation politely through your split-tunnel WireGuard pool, and import local notes or folders.</p>
           </div>
           <div class="header-actions">
             <button type="button" class="btn btn-secondary" id="kbcc-refresh-btn">Refresh</button>
           </div>
         </header>
 
-        <div class="kb-cc-grid">
-          <!-- LEFT COLUMN: Topics, Polite Web Absorption, Credential Vault -->
-          <div class="kb-cc-col">
-            <!-- 1. Topic Knowledge Bases -->
-            <div class="card">
-              <div class="card-header">
-                <h3>Topic Knowledge Bases</h3>
-                <span class="muted small" id="kbcc-topics-count">0 topics</span>
+        <div class="kb-subnav" id="kb-subnav" role="tablist" aria-label="Knowledge Base sections">
+          <button type="button" class="kb-subtab active" data-kb-tab="browse" role="tab" aria-selected="true">
+            📚 Topics &amp; Documents
+            <span class="ws-tab-count" id="kb-subtab-docs-count">0</span>
+          </button>
+          <button type="button" class="kb-subtab" data-kb-tab="web" role="tab" aria-selected="false">
+            🌐 Absorb from Web
+            <span class="ws-tab-count" id="kb-subtab-jobs-count">0</span>
+          </button>
+          <button type="button" class="kb-subtab" data-kb-tab="add" role="tab" aria-selected="false">
+            ✎ Add Note / Import Folder
+          </button>
+        </div>
+
+        <!-- KB SUB-PAGE 1: TOPICS, SEARCH & CURATED DOCUMENTS -->
+        <div class="kb-tab-panel active" id="kb-panel-browse">
+          <div class="kb-browse-grid">
+            <div class="kb-cc-col">
+              <div class="card">
+                <div class="card-header">
+                  <h3>Topic Knowledge Bases</h3>
+                  <span class="muted small" id="kbcc-topics-count">0 topics</span>
+                </div>
+                <form id="kbcc-topic-form" class="kb-inline-form">
+                  <input id="kbcc-topic-name" type="text" placeholder="New topic (e.g. Gentoo Handbook, Python)" required />
+                  <input id="kbcc-topic-desc" type="text" placeholder="Short description (optional)" />
+                  <button type="submit" class="btn btn-primary btn-sm">+ Create Topic</button>
+                </form>
+                <div id="kbcc-topics-list" class="kb-topics-stack"></div>
               </div>
-              <form id="kbcc-topic-form" class="kb-inline-form">
-                <input id="kbcc-topic-name" type="text" placeholder="New topic (e.g. Gentoo Handbook, Home Lab)" required />
-                <input id="kbcc-topic-desc" type="text" placeholder="Short description (optional)" />
-                <button type="submit" class="btn btn-primary btn-sm">+ Create Topic</button>
-              </form>
-              <div id="kbcc-topics-list" class="kb-topics-stack"></div>
             </div>
 
-            <!-- 2. Polite Web Absorption -->
-            <div class="card">
-              <div class="card-header">
-                <h3>Polite Web Absorption</h3>
-                <span class="pill pill-ok">robots.txt · jittered</span>
+            <div class="kb-cc-col">
+              <div class="card">
+                <div class="card-header">
+                  <h3>Search Knowledge Base</h3>
+                  <span class="muted small" id="kbcc-active-topic-label">Scope: All Topics</span>
+                </div>
+                <form id="kbcc-search-form" class="kb-search-row">
+                  <input id="kbcc-search-input" type="search" placeholder="Test recall (e.g. Portage USE flags, PCIe wireless adapter)…" />
+                  <button type="submit" class="btn btn-primary btn-sm">Search</button>
+                  <button type="button" class="btn btn-secondary btn-sm hidden" id="kbcc-search-clear-btn">Clear</button>
+                </form>
+                <div id="kbcc-search-results" class="kb-search-results hidden"></div>
               </div>
-              <p class="muted small" style="margin:0 0 10px 0;">
-                Drop a site or handbook link below. Romy honors <code>robots.txt</code>, keeps strict 1-at-a-time concurrency with randomized delays so it never hammers hosts, and skips auth/anti-bot walls cleanly.
-              </p>
-              <form id="kbcc-web-form" novalidate>
-                <div class="field">
-                  <label for="kbcc-web-url">Web Link / Seed URL</label>
-                  <input id="kbcc-web-url" type="url" placeholder="https://docs.python.org/3/tutorial/" required />
+
+              <div class="card">
+                <div class="card-header">
+                  <h3 id="kbcc-docs-title">Curated Documents</h3>
+                  <div class="header-actions">
+                    <input id="kbcc-docs-filter" class="search-input" style="min-width:200px;" type="search" placeholder="Filter titles or URLs…" />
+                    <span class="muted small" id="kbcc-docs-count">0 docs</span>
+                  </div>
                 </div>
-                <div class="inline-field">
+                <div id="kbcc-docs-body" class="table-wrap"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- KB SUB-PAGE 2: POLITE WEB ABSORPTION (FULL 2-COLUMN WORKSPACE) -->
+        <div class="kb-tab-panel" id="kb-panel-web">
+          <div class="conn-grid">
+            <div class="kb-cc-col">
+              <div class="card">
+                <div class="card-header">
+                  <h3>Polite Web Absorption</h3>
+                  <span class="pill pill-ok">robots.txt · jittered</span>
+                </div>
+                <p class="muted small" style="margin:0 0 12px 0;">
+                  Drop an open documentation link below. Romy honors <code>robots.txt</code>, keeps strict 1-at-a-time concurrency with randomized delays so it never hammers hosts, and skips auth or anti-bot gates cleanly.
+                </p>
+                <form id="kbcc-web-form" novalidate>
                   <div class="field">
-                    <label for="kbcc-web-collection">Target Topic KB</label>
-                    <input id="kbcc-web-collection" list="kbcc-collections-datalist" type="text" placeholder="e.g. gentoo-handbook (auto if blank)" />
-                    <datalist id="kbcc-collections-datalist"></datalist>
+                    <label for="kbcc-web-url">Web Link / Seed URL</label>
+                    <input id="kbcc-web-url" type="url" placeholder="https://docs.python.org/3/tutorial/index.html" required />
+                  </div>
+                  <div class="inline-field">
+                    <div class="field">
+                      <label for="kbcc-web-collection">Target Topic KB</label>
+                      <input id="kbcc-web-collection" list="kbcc-collections-datalist" type="text" placeholder="e.g. python (auto if blank)" />
+                      <datalist id="kbcc-collections-datalist"></datalist>
+                    </div>
+                    <div class="field">
+                      <label for="kbcc-web-scope">Crawl Scope</label>
+                      <select id="kbcc-web-scope">
+                        <option value="path_prefix" selected>Path Prefix (e.g. Tutorial / Handbook section)</option>
+                        <option value="single_page">This Page Only</option>
+                        <option value="same_host">Same Host (bounded)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="param-grid">
+                    <div class="field">
+                      <label for="kbcc-web-max-pages">Max Pages</label>
+                      <input id="kbcc-web-max-pages" type="number" min="1" max="200" step="1" value="25" />
+                    </div>
+                    <div class="field">
+                      <label for="kbcc-web-min-sec">Min Delay (s)</label>
+                      <input id="kbcc-web-min-sec" type="number" min="1" max="30" step="0.1" value="1.8" />
+                    </div>
+                    <div class="field">
+                      <label for="kbcc-web-max-sec">Max Delay (s)</label>
+                      <input id="kbcc-web-max-sec" type="number" min="1" max="60" step="0.1" value="4.5" />
+                    </div>
                   </div>
                   <div class="field">
-                    <label for="kbcc-web-scope">Crawl Scope</label>
-                    <select id="kbcc-web-scope">
-                      <option value="path_prefix" selected>Path Prefix (e.g. Handbook section)</option>
-                      <option value="single_page">This Page Only</option>
-                      <option value="same_host">Same Host (bounded)</option>
+                    <div class="status-row">
+                      <label for="kbcc-web-cred" style="margin:0;">Outbound Route (WireGuard / VPN / Direct)</label>
+                      <button type="button" class="btn-link small" id="kbcc-manage-routes-btn">Manage Connections →</button>
+                    </div>
+                    <select id="kbcc-web-cred">
+                      <option value="">Direct (local host network)</option>
                     </select>
+                    <div class="muted small" id="kbcc-wg-status-hint">Checking host WireGuard interfaces…</div>
                   </div>
-                </div>
-                <div class="param-grid">
-                  <div class="field">
-                    <label for="kbcc-web-max-pages">Max Pages</label>
-                    <input id="kbcc-web-max-pages" type="number" min="1" max="200" step="1" value="25" />
+                  <div class="form-actions">
+                    <button type="button" class="btn btn-secondary btn-sm" id="kbcc-web-preview-btn">Preview Scope</button>
+                    <button type="submit" class="btn btn-primary btn-sm" id="kbcc-web-crawl-btn">Start Polite Absorb</button>
                   </div>
-                  <div class="field">
-                    <label for="kbcc-web-min-sec">Min Delay (s)</label>
-                    <input id="kbcc-web-min-sec" type="number" min="1" max="30" step="0.1" value="1.8" />
-                  </div>
-                  <div class="field">
-                    <label for="kbcc-web-max-sec">Max Delay (s)</label>
-                    <input id="kbcc-web-max-sec" type="number" min="1" max="60" step="0.1" value="4.5" />
-                  </div>
-                </div>
-                <div class="field">
-                  <div class="status-row">
-                    <label for="kbcc-web-cred" style="margin:0;">Outbound Route (WireGuard / VPN / Direct)</label>
-                    <button type="button" class="btn-link small" id="kbcc-manage-routes-btn">Manage Connections →</button>
-                  </div>
-                  <select id="kbcc-web-cred">
-                    <option value="">Direct (local host network)</option>
-                  </select>
-                  <div class="muted small" id="kbcc-wg-status-hint">Checking host WireGuard interfaces…</div>
-                </div>
-                <div class="form-actions">
-                  <button type="button" class="btn btn-secondary btn-sm" id="kbcc-web-preview-btn">Preview Scope</button>
-                  <button type="submit" class="btn btn-primary btn-sm" id="kbcc-web-crawl-btn">Start Polite Absorb</button>
-                </div>
-              </form>
+                </form>
 
-              <div id="kbcc-web-feedback" class="hidden" style="margin-top:10px;"></div>
-              <div id="kbcc-web-preview-box" class="kb-preview-box hidden"></div>
+                <div id="kbcc-web-feedback" class="hidden" style="margin-top:10px;"></div>
+                <div id="kbcc-web-preview-box" class="kb-preview-box hidden"></div>
+              </div>
+            </div>
 
-              <div class="kb-subsection">
-                <div class="status-row" style="margin-bottom:6px;">
-                  <strong class="small">Active &amp; Recent Web Absorptions</strong>
+            <div class="kb-cc-col">
+              <div class="card">
+                <div class="card-header">
+                  <h3>Active &amp; Recent Web Absorptions</h3>
                   <span class="muted small" id="kbcc-web-jobs-count">0 jobs</span>
                 </div>
                 <div id="kbcc-web-jobs-list"></div>
               </div>
             </div>
           </div>
+        </div>
 
-          <!-- RIGHT COLUMN: Search, Quick Note, Curated Documents -->
-          <div class="kb-cc-col">
-            <!-- 1. Test / Search Knowledge Base -->
-            <div class="card">
-              <div class="card-header">
-                <h3>Search Knowledge Base</h3>
-                <span class="muted small" id="kbcc-active-topic-label">Scope: All Topics</span>
+        <!-- KB SUB-PAGE 3: ADD MANUAL NOTE OR IMPORT LOCAL FOLDER -->
+        <div class="kb-tab-panel" id="kb-panel-add">
+          <div class="conn-grid">
+            <div class="kb-cc-col">
+              <div class="card">
+                <div class="card-header">
+                  <h3>Add Manual Note or Excerpt</h3>
+                  <span class="pill pill-info">versioned · FTS5</span>
+                </div>
+                <p class="muted small" style="margin:0 0 12px 0;">
+                  Paste reference notes, hardware dumps (<code>lspci</code>/<code>lsusb</code>), or saved handbook text directly into a Topic Knowledge Base.
+                </p>
+                <form id="kbcc-note-form">
+                  <div class="inline-field">
+                    <div class="field">
+                      <label for="kbcc-note-title">Title</label>
+                      <input id="kbcc-note-title" type="text" placeholder="e.g. Gentoo Kernel Config Notes" required />
+                    </div>
+                    <div class="field">
+                      <label for="kbcc-note-collection">Topic KB</label>
+                      <input id="kbcc-note-collection" list="kbcc-collections-datalist" type="text" value="general" placeholder="general" required />
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="kbcc-note-content">Content</label>
+                    <textarea id="kbcc-note-content" rows="10" placeholder="Paste documentation, command output, or curated reference text…" required></textarea>
+                  </div>
+                  <div class="form-actions">
+                    <span class="muted small">Line- &amp; heading-aware indexed automatically in <code>romy-know</code>.</span>
+                    <button type="submit" class="btn btn-primary btn-sm">Save to Knowledge Base</button>
+                  </div>
+                </form>
               </div>
-              <form id="kbcc-search-form" class="kb-search-row">
-                <input id="kbcc-search-input" type="search" placeholder="Test recall (e.g. Portage USE flags, PCIe wireless adapter)…" />
-                <button type="submit" class="btn btn-primary btn-sm">Search</button>
-                <button type="button" class="btn btn-secondary btn-sm hidden" id="kbcc-search-clear-btn">Clear</button>
-              </form>
-              <div id="kbcc-search-results" class="kb-search-results hidden"></div>
             </div>
 
-            <!-- 2. Quick Add Note / Excerpt -->
-            <details class="card kb-collapsible">
-              <summary class="kb-collapsible-summary">
-                <strong>+ Add Manual Note or Excerpt</strong>
-                <span class="muted small">Paste reference notes, hardware dumps, or guides into the selected Topic KB</span>
-              </summary>
-              <form id="kbcc-note-form" style="margin-top:12px;">
-                <div class="inline-field">
+            <div class="kb-cc-col">
+              <div class="card">
+                <div class="card-header">
+                  <h3>Import Local Folder of Docs</h3>
+                  <span class="pill pill-purple">.md · .txt · .html · code</span>
+                </div>
+                <p class="muted small" style="margin:0 0 12px 0;">
+                  Point Romy at any readable local directory (e.g. saved Gentoo Handbook HTML/markdown files or project docs) to batch-ingest all supported text files into a Topic Knowledge Base.
+                </p>
+                <form id="kbcc-folder-form">
                   <div class="field">
-                    <label for="kbcc-note-title">Title</label>
-                    <input id="kbcc-note-title" type="text" placeholder="e.g. Gentoo Kernel Config Notes" required />
+                    <label for="kbcc-folder-path">Local Folder Path</label>
+                    <input id="kbcc-folder-path" type="text" placeholder="/home/h3x/Documents/gentoo-handbook" required />
                   </div>
                   <div class="field">
-                    <label for="kbcc-note-collection">Topic KB</label>
-                    <input id="kbcc-note-collection" list="kbcc-collections-datalist" type="text" value="general" placeholder="general" required />
+                    <label for="kbcc-folder-collection">Target Topic KB</label>
+                    <input id="kbcc-folder-collection" list="kbcc-collections-datalist" type="text" value="general" placeholder="gentoo-handbook" required />
                   </div>
-                </div>
-                <div class="field">
-                  <label for="kbcc-note-content">Content</label>
-                  <textarea id="kbcc-note-content" rows="4" placeholder="Paste documentation, command output, or curated reference text…" required></textarea>
-                </div>
-                <div class="form-actions">
-                  <span class="muted small">Line- &amp; heading-aware indexed automatically in <code>romy-know</code>.</span>
-                  <button type="submit" class="btn btn-primary btn-sm">Save to Knowledge Base</button>
-                </div>
-              </form>
-            </details>
-
-            <!-- 3. Curated Documents -->
-            <div class="card">
-              <div class="card-header">
-                <h3 id="kbcc-docs-title">Curated Documents</h3>
-                <div class="header-actions">
-                  <input id="kbcc-docs-filter" class="search-input" style="min-width:180px;" type="search" placeholder="Filter titles or URLs…" />
-                  <span class="muted small" id="kbcc-docs-count">0 docs</span>
-                </div>
+                  <label class="checkbox-label" style="margin-bottom:12px;">
+                    <input type="checkbox" id="kbcc-folder-recursive" checked />
+                    <span>Include subfolders recursively</span>
+                  </label>
+                  <div class="form-actions">
+                    <span class="muted small">Unchanged files are skipped cleanly via content hashing.</span>
+                    <button type="submit" class="btn btn-primary btn-sm" id="kbcc-folder-btn">Import Folder</button>
+                  </div>
+                </form>
+                <div id="kbcc-folder-result" class="kb-preview-box hidden"></div>
               </div>
-              <div id="kbcc-docs-body" class="table-wrap"></div>
             </div>
           </div>
         </div>

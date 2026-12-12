@@ -1352,3 +1352,67 @@ tr:last-child td { border-bottom: none; }
   flex-wrap: wrap;
   gap: 6px;
 }
+
+/* Knowledge Base Sub-Navigation Bar & Full-Width Sub-Pages */
+.kb-subnav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  flex-wrap: wrap;
+}
+
+.kb-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 7px 14px;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.kb-subtab:hover {
+  color: var(--text);
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.kb-subtab.active {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.4);
+  color: var(--text);
+}
+
+.kb-tab-panel {
+  display: none;
+}
+
+.kb-tab-panel.active {
+  display: block;
+}
+
+.kb-browse-grid {
+  display: grid;
+  grid-template-columns: minmax(290px, 340px) 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.kb-preview-box .pill {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 1100px) {
+  .kb-browse-grid { grid-template-columns: 1fr; }
+}
