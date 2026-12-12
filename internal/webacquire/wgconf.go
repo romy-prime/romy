@@ -60,10 +60,18 @@ func ConvertToRomySplitTunnelConfig(req SplitTunnelConvertRequest) (SplitTunnelC
 
 	table := req.RoutingTable
 	if table <= 0 {
-		table = 51820
+		// Auto-offset routing table by trailing digits in interface name (e.g.
+		// romy-wg0 -> 51820, romy-wg1 -> 51821 ... romy-wg9 -> 51829) so up to
+		// 10+ simultaneous split-tunnel WireGuard configs never collide.
+		offset := trailingNumber(ifaceName)
+		table = 51820 + offset
 	}
 	if table == 254 || table == 255 || table == 253 {
 		return SplitTunnelConvertResult{}, fmt.Errorf("routing_table %d is reserved by Linux (main/local/default); use e.g. 51820", table)
+	}
+	priority := 10010
+	if table >= 51820 && table < 52820 {
+		priority = 10010 + (table - 51820)
 	}
 
 	type kv struct {
@@ -187,12 +195,12 @@ func ConvertToRomySplitTunnelConfig(req SplitTunnelConvertRequest) (SplitTunnelC
 	out.WriteString(fmt.Sprintf("Table = %d\n", table))
 	out.WriteString("PostUp = sysctl -qw net.ipv4.conf.%i.rp_filter=2\n")
 	for _, cidr := range ipv4Rules {
-		out.WriteString(fmt.Sprintf("PostUp = ip -4 rule add from %s lookup %d priority 10010\n", cidr, table))
-		out.WriteString(fmt.Sprintf("PreDown = ip -4 rule del from %s lookup %d priority 10010\n", cidr, table))
+		out.WriteString(fmt.Sprintf("PostUp = ip -4 rule add from %s lookup %d priority %d\n", cidr, table, priority))
+		out.WriteString(fmt.Sprintf("PreDown = ip -4 rule del from %s lookup %d priority %d\n", cidr, table, priority))
 	}
 	for _, cidr := range ipv6Rules {
-		out.WriteString(fmt.Sprintf("PostUp = ip -6 rule add from %s lookup %d priority 10010\n", cidr, table))
-		out.WriteString(fmt.Sprintf("PreDown = ip -6 rule del from %s lookup %d priority 10010\n", cidr, table))
+		out.WriteString(fmt.Sprintf("PostUp = ip -6 rule add from %s lookup %d priority %d\n", cidr, table, priority))
+		out.WriteString(fmt.Sprintf("PreDown = ip -6 rule del from %s lookup %d priority %d\n", cidr, table, priority))
 	}
 
 	out.WriteString("\n[Peer]\n")
@@ -225,4 +233,22 @@ func ConvertToRomySplitTunnelConfig(req SplitTunnelConvertRequest) (SplitTunnelC
 		ConfigText:      out.String(),
 		InstallCommands: cmds,
 	}, nil
+}
+
+func trailingNumber(name string) int {
+	i := len(name)
+	for i > 0 && name[i-1] >= '0' && name[i-1] <= '9' {
+		i--
+	}
+	if i == len(name) {
+		return 0
+	}
+	n := 0
+	for _, ch := range name[i:] {
+		n = n*10 + int(ch-'0')
+	}
+	if n > 900 {
+		return 0
+	}
+	return n
 }

@@ -35,7 +35,7 @@ const api = new RomyCoreClient("/api/v1");
  */
 
 const state = {
-  /** @type {"studio"|"kb"|"connectors"|"models"|"memory"|"router"|"system"} */
+  /** @type {"studio"|"kb"|"connections"|"connectors"|"models"|"memory"|"router"|"system"} */
   view: "studio",
   /** @type {import("./types.js").ConnectorTypeProfile[]} */
   connectorTypes: [],
@@ -143,7 +143,7 @@ function showToast(message, kind = "info") {
 }
 
 /**
- * @param {"studio"|"kb"|"connectors"|"models"|"memory"|"router"|"system"} nextView
+ * @param {"studio"|"kb"|"connections"|"connectors"|"models"|"memory"|"router"|"system"} nextView
  */
 function setView(nextView) {
   state.view = nextView;
@@ -168,6 +168,9 @@ function setView(nextView) {
   }
   if (nextView === "kb") {
     void loadKBControlCenterData();
+  }
+  if (nextView === "connections") {
+    void loadConnectionsData();
   }
 }
 
@@ -435,6 +438,7 @@ async function refreshAll() {
     loadSessions(),
     loadKnowledgeCollectionsForStudio(),
     loadWebCrawlJobsQuiet(),
+    loadConnectionsQuiet(),
   ]);
   if (state.view === "system") {
     await loadSystemData();
@@ -444,6 +448,9 @@ async function refreshAll() {
   }
   if (state.view === "kb") {
     await loadKBControlCenterData();
+  }
+  if (state.view === "connections") {
+    await loadConnectionsData();
   }
 }
 
@@ -1434,10 +1441,18 @@ function bindEvents() {
   document.querySelectorAll(".ws-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = btn.getAttribute("data-view");
-      if (target === "studio" || target === "kb") {
+      if (target === "studio" || target === "kb" || target === "connections") {
         setView(target);
       }
     });
+  });
+
+  byId("kbcc-manage-routes-btn").addEventListener("click", () => {
+    setView("connections");
+  });
+
+  byId("conn-refresh-btn").addEventListener("click", () => {
+    void loadConnectionsData().then(() => showToast("Connections & WireGuard pool refreshed.", "ok"));
   });
 
   byId("topbar-crawl-pill").addEventListener("click", () => {
@@ -1512,7 +1527,7 @@ function bindEvents() {
   const applyExpertMode = (enabled) => {
     state.expertMode = enabled;
     byId("expert-nav").classList.toggle("hidden", !enabled);
-    if (!enabled && state.view !== "studio" && state.view !== "kb") {
+    if (!enabled && state.view !== "studio" && state.view !== "kb" && state.view !== "connections") {
       setView("studio");
     }
     try { window.localStorage.setItem("romy_face_expert", enabled ? "1" : "0"); } catch {}
@@ -1736,6 +1751,10 @@ function bindEvents() {
     }
   });
 
+  byId("kbcc-wg-ifname").addEventListener("input", (e) => {
+    /** @type {HTMLInputElement} */ (e.target).dataset.userEdited = "1";
+  });
+
   byId("kbcc-wg-file").addEventListener("change", async (e) => {
     const input = /** @type {HTMLInputElement} */ (e.target);
     const file = input.files?.[0];
@@ -1760,8 +1779,7 @@ function bindEvents() {
     try {
       const resp = await api.convertWireGuardSplitTunnel({
         raw_config: raw,
-        interface_name: ifEl.value.trim() || "romy-wg0",
-        routing_table: 51820,
+        interface_name: ifEl.value.trim() || nextAvailableWGName(),
       });
       const r = resp.result;
       // Clear raw textarea immediately after conversion so the private key isn't left sitting in the DOM input.
@@ -1804,7 +1822,8 @@ function bindEvents() {
                 notes: `Split-tunnel table ${r.routing_table} · ${r.endpoint}`,
               });
               showToast(`Saved split-tunnel route "${saved.credential?.name}" (DNS: ${r.primary_dns || "1.1.1.1"}).`, "ok");
-              await loadKBControlCenterData();
+              delete ifEl.dataset.userEdited;
+              await loadConnectionsData();
               if (saved.credential?.id) {
                 /** @type {HTMLSelectElement} */ (byId("kbcc-web-cred")).value = saved.credential.id;
               }
@@ -2256,23 +2275,91 @@ function renderKBCCTopics() {
   replaceChildren(wrap, allRow, ...topicRows);
 }
 
+async function loadConnectionsQuiet() {
+  try {
+    const [credRes, wgRes] = await Promise.all([
+      api.listCredentials(),
+      api.wireguardStatus().catch(() => ({ wireguard: null })),
+    ]);
+    state.credentials = credRes.credentials || [];
+    state.wireguard = wgRes?.wireguard || null;
+    updateConnectionsBadge();
+    renderKBCCCredentials();
+  } catch {}
+}
+
+async function loadConnectionsData() {
+  try {
+    const [credRes, wgRes] = await Promise.all([
+      api.listCredentials(),
+      api.wireguardStatus().catch(() => ({ wireguard: null })),
+    ]);
+    state.credentials = credRes.credentials || [];
+    state.wireguard = wgRes?.wireguard || null;
+    updateConnectionsBadge();
+    renderKBCCCredentials();
+    const ifEl = /** @type {HTMLInputElement} */ (byId("kbcc-wg-ifname"));
+    if (ifEl && !ifEl.dataset.userEdited) {
+      ifEl.value = nextAvailableWGName();
+    }
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "Failed to load Connections state", "err");
+  }
+}
+
+function nextAvailableWGName() {
+  const taken = new Set();
+  for (const i of state.wireguard?.interfaces || []) {
+    if (i.name) taken.add(i.name);
+  }
+  for (const c of state.credentials || []) {
+    if (c.kind === "wireguard_iface" && c.endpoint) taken.add(c.endpoint);
+  }
+  for (let n = 0; n < 20; n++) {
+    const cand = `romy-wg${n}`;
+    if (!taken.has(cand)) return cand;
+  }
+  return "romy-wg0";
+}
+
+function updateConnectionsBadge() {
+  const activeSplit = (state.wireguard?.interfaces || []).filter(
+    (i) => i.up && !i.is_default_route && i.addresses?.length > 0
+  );
+  const badge = byId("topbar-conn-count");
+  badge.textContent = activeSplit.length > 0 ? `${activeSplit.length} UP` : String(state.credentials.length);
+}
+
 function renderKBCCCredentials() {
   const selectEl = /** @type {HTMLSelectElement} */ (byId("kbcc-web-cred"));
   const prevCred = selectEl.value;
   const wgHintEl = byId("kbcc-wg-status-hint");
   const wgIfaces = state.wireguard?.interfaces || [];
   const activeWG = wgIfaces.filter((i) => i.up && i.addresses?.length > 0);
+  const activeSplitWG = activeWG.filter((i) => !i.is_default_route);
+  updateConnectionsBadge();
+
   wgHintEl.textContent =
     state.wireguard?.hint ||
-    "Direct routing active. Start a host WireGuard interface (wg0 / hide) to bind crawls fail-closed.";
+    "Direct routing active. Open ☍ Connections to add hide.me split-tunnel WireGuard routes.";
 
+  // Populate Outbound Route dropdown in Knowledge Bases
   const routeOptions = [el("option", { value: "" }, "Direct (local host network)")];
+  if (activeSplitWG.length >= 2) {
+    routeOptions.push(
+      el(
+        "option",
+        { value: "wg-pool:auto" },
+        `Auto Split-Tunnel Pool (${activeSplitWG.length} active routes · round-robin · fail-closed)`
+      )
+    );
+  }
   for (const iface of activeWG) {
     routeOptions.push(
       el(
         "option",
         { value: `wg-live:${iface.name}` },
-        `WireGuard (live): ${iface.name} · ${iface.addresses[0]} (fail-closed)`
+        `WireGuard (live): ${iface.name} · ${iface.addresses[0]}${iface.is_default_route ? " · host default" : " · split-tunnel"}`
       )
     );
   }
@@ -2288,16 +2375,71 @@ function renderKBCCCredentials() {
     }
   }
   replaceChildren(selectEl, ...routeOptions);
-  if (
-    prevCred &&
-    Array.from(selectEl.options).some((opt) => opt.value === prevCred)
-  ) {
+  if (prevCred && Array.from(selectEl.options).some((opt) => opt.value === prevCred)) {
     selectEl.value = prevCred;
+  } else if (!prevCred && activeSplitWG.length >= 2) {
+    selectEl.value = "wg-pool:auto";
   } else if (!prevCred && activeWG.length > 0) {
-    // Auto-default to the first live WireGuard interface when available!
     selectEl.value = `wg-live:${activeWG[0].name}`;
   }
 
+  // Render Live Active Split-Tunnel WireGuard Pool card inside Connections view
+  const poolBadge = byId("conn-wg-pool-badge");
+  poolBadge.textContent = `${activeSplitWG.length} split-tunnel UP`;
+  poolBadge.className = activeSplitWG.length > 0 ? "pill pill-ok" : "pill pill-warn";
+  byId("conn-wg-summary").textContent =
+    activeSplitWG.length >= 2
+      ? `Multi-route pool ready (${activeSplitWG.length} simultaneous split-tunnel routes). Romy can rotate outbound requests cleanly across them while keeping your workstation 100% off VPN.`
+      : activeSplitWG.length === 1
+      ? `1 split-tunnel WireGuard route active (${activeSplitWG[0].name}). Convert additional hide.me configs below (romy-wg1, romy-wg2…) to enable automatic multi-route pooling.`
+      : state.wireguard?.hint || "No active split-tunnel WireGuard interfaces detected yet.";
+
+  const liveWrap = byId("conn-wg-live-list");
+  if (wgIfaces.length === 0) {
+    replaceChildren(
+      liveWrap,
+      el("div", { className: "muted small" }, "No host WireGuard interfaces detected yet. Convert a hide.me .conf below and run sudo wg-quick up romy-wg0.")
+    );
+  } else {
+    replaceChildren(
+      liveWrap,
+      ...wgIfaces.map((/** @type {any} */ iface) =>
+        el(
+          "div",
+          { className: "profile-item" },
+          el(
+            "div",
+            { className: "status-row" },
+            el("strong", null, iface.name),
+            el(
+              "div",
+              { className: "connector-pills" },
+              pill(iface.link_type || "wireguard", "info"),
+              pill(
+                iface.up && iface.addresses?.length > 0
+                  ? iface.is_default_route
+                    ? "UP · host default route!"
+                    : "UP · split-tunnel ✓"
+                  : "DOWN",
+                iface.up && iface.addresses?.length > 0
+                  ? iface.is_default_route
+                    ? "warn"
+                    : "ok"
+                  : "warn"
+              )
+            )
+          ),
+          el(
+            "div",
+            { className: "muted small", style: "margin-top:4px;" },
+            `${(iface.addresses || []).join(", ") || "no IP"} · MTU ${iface.mtu || "—"}`
+          )
+        )
+      )
+    );
+  }
+
+  byId("conn-routes-count").textContent = `${state.credentials.length} saved`;
   const listWrap = byId("kbcc-cred-list");
   if (state.credentials.length === 0) {
     replaceChildren(
@@ -2306,8 +2448,8 @@ function renderKBCCCredentials() {
         "div",
         { className: "muted small" },
         activeWG.length > 0
-          ? `Live host WireGuard interface(s) detected (${activeWG.map((i) => i.name).join(", ")}) — ready directly in the Route dropdown above, or save a named profile here.`
-          : "No saved VPN routes or proxy credentials yet. Save your hide.me WireGuard interface (e.g. hide or wg0) above."
+          ? `Live host WireGuard interface(s) detected (${activeWG.map((i) => i.name).join(", ")}) — ready in Knowledge Bases, or save named profiles with tunnel DNS below.`
+          : "No saved outbound routes or proxy credentials yet."
       )
     );
     return;
@@ -2396,7 +2538,7 @@ function renderKBCCCredentials() {
                 try {
                   await api.deleteCredential(c.id);
                   showToast(`Removed route "${c.name}".`, "ok");
-                  await loadKBControlCenterData();
+                  await loadConnectionsData();
                 } catch (err) {
                   showToast(err instanceof Error ? err.message : "Could not delete route", "err");
                 }

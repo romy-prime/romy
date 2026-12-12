@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"romy/internal/credentials"
@@ -77,26 +78,83 @@ func BuildHTTPClient(proxyProfile *credentials.ResolvedProfile, timeout time.Dur
 		return &http.Client{Transport: tr, Timeout: timeout}, label, nil
 
 	case credentials.KindWireGuardIface:
-		ifaceName := strings.TrimSpace(endpoint)
-		tunnelDNS := strings.TrimSpace(proxyProfile.TunnelDNS)
-		ipv4, ipv6, err := resolveInterfaceIPs(ifaceName)
-		if err != nil {
-			return nil, "", err
+		rawIfaces := strings.Split(endpoint, ",")
+		rawDNS := strings.Split(strings.TrimSpace(proxyProfile.TunnelDNS), ",")
+		type wgTarget struct {
+			iface string
+			dns   string
+			ip    string
 		}
-		ipDesc := ""
-		if ipv4 != nil {
-			ipDesc = ipv4.String()
-		} else if ipv6 != nil {
-			ipDesc = ipv6.String()
+		var pool []wgTarget
+		var lastErr error
+		for idx, raw := range rawIfaces {
+			ifaceName := strings.TrimSpace(raw)
+			if ifaceName == "" {
+				continue
+			}
+			ipv4, ipv6, err := resolveInterfaceIPs(ifaceName)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			ipDesc := ""
+			if ipv4 != nil {
+				ipDesc = ipv4.String()
+			} else if ipv6 != nil {
+				ipDesc = ipv6.String()
+			}
+			dns := ""
+			if idx < len(rawDNS) {
+				dns = strings.TrimSpace(rawDNS[idx])
+			} else if len(rawDNS) == 1 {
+				dns = strings.TrimSpace(rawDNS[0])
+			}
+			pool = append(pool, wgTarget{iface: ifaceName, dns: dns, ip: ipDesc})
+		}
+		if len(pool) == 0 {
+			if lastErr != nil {
+				return nil, "", lastErr
+			}
+			return nil, "", errors.New("no active WireGuard interface available — refusing to leak traffic directly")
 		}
 		tr.Proxy = nil
+		if len(pool) == 1 {
+			t := pool[0]
+			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return dialViaWireGuardInterface(ctx, t.iface, t.dns, network, addr)
+			}
+			label := fmt.Sprintf("wireguard:%s (%s)", t.iface, t.ip)
+			if t.dns != "" {
+				label = fmt.Sprintf("wireguard:%s (%s, dns %s)", t.iface, t.ip, t.dns)
+			}
+			return &http.Client{Transport: tr, Timeout: timeout}, label, nil
+		}
+
+		// Multi-route fail-closed split-tunnel pool: distributes connections round-robin
+		// across currently UP WireGuard interfaces and fails closed if all drop.
+		tr.DisableKeepAlives = true
+		var counter atomic.Uint64
 		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return dialViaWireGuardInterface(ctx, ifaceName, tunnelDNS, network, addr)
+			start := int(counter.Add(1)-1) % len(pool)
+			var dialErr error
+			for i := 0; i < len(pool); i++ {
+				cand := pool[(start+i)%len(pool)]
+				if _, _, err := resolveInterfaceIPs(cand.iface); err != nil {
+					dialErr = err
+					continue
+				}
+				return dialViaWireGuardInterface(ctx, cand.iface, cand.dns, network, addr)
+			}
+			if dialErr != nil {
+				return nil, dialErr
+			}
+			return nil, errors.New("all WireGuard interfaces in split-tunnel pool are down — refusing to leak traffic directly")
 		}
-		label := fmt.Sprintf("wireguard:%s (%s)", ifaceName, ipDesc)
-		if tunnelDNS != "" {
-			label = fmt.Sprintf("wireguard:%s (%s, dns %s)", ifaceName, ipDesc, tunnelDNS)
+		names := make([]string, 0, len(pool))
+		for _, t := range pool {
+			names = append(names, t.iface)
 		}
+		label := fmt.Sprintf("wireguard-pool (%d routes: %s)", len(pool), strings.Join(names, ", "))
 		return &http.Client{Transport: tr, Timeout: timeout}, label, nil
 
 	default:

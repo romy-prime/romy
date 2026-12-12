@@ -1295,5 +1295,27 @@ tr:last-child td { border-bottom: none; }
 }
 
 @media (max-width: 1100px) {
-  .kb-cc-grid { grid-template-columns: 1fr; }
+  .kb-cc-grid,
+  .conn-grid { grid-template-columns: 1fr; }
+}
+
+.conn-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.btn-link {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+}
+
+.btn-link:hover {
+  text-decoration: underline;
 }

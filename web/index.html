@@ -83,6 +83,10 @@
               ◈ Knowledge Bases
               <span class="ws-tab-count" id="topbar-kb-count">0</span>
             </button>
+            <button type="button" class="ws-tab" data-view="connections" role="tab" aria-selected="false">
+              ☍ Connections
+              <span class="ws-tab-count" id="topbar-conn-count">0</span>
+            </button>
           </div>
         </div>
         <div class="app-topbar-right">
@@ -281,7 +285,10 @@
                   </div>
                 </div>
                 <div class="field">
-                  <label for="kbcc-web-cred">Network / WireGuard / VPN Route</label>
+                  <div class="status-row">
+                    <label for="kbcc-web-cred" style="margin:0;">Outbound Route (WireGuard / VPN / Direct)</label>
+                    <button type="button" class="btn-link small" id="kbcc-manage-routes-btn">Manage Connections →</button>
+                  </div>
                   <select id="kbcc-web-cred">
                     <option value="">Direct (local host network)</option>
                   </select>
@@ -301,92 +308,6 @@
                   <span class="muted small" id="kbcc-web-jobs-count">0 jobs</span>
                 </div>
                 <div id="kbcc-web-jobs-list"></div>
-              </div>
-            </div>
-
-            <!-- 3. VPN Routes & Encrypted Credential Vault (hide.me WireGuard / Proxy) -->
-            <div class="card">
-              <div class="card-header">
-                <h3>VPN Routes &amp; Credential Vault</h3>
-                <span class="pill pill-purple">WireGuard · AES-256-GCM</span>
-              </div>
-              <p class="muted small" style="margin:0 0 10px 0;">
-                Bind crawls fail-closed to a host <strong>hide.me WireGuard</strong> interface (<code>wg0</code> / <code>hide</code> via Gentoo <code>wg-quick</code> or <code>hide.client.linux</code>), or store encrypted SOCKS5/HTTP proxy credentials (<code>0600</code>, never echoed).
-              </p>
-              <form id="kbcc-cred-form">
-                <div class="inline-field">
-                  <div class="field">
-                    <label for="kbcc-cred-preset">Route / Provider Preset</label>
-                    <select id="kbcc-cred-preset">
-                      <option value="hideme_wg" selected>hide.me WireGuard Interface (fail-closed)</option>
-                      <option value="custom_wg">Custom WireGuard Interface</option>
-                      <option value="hideme_socks5">hide.me SOCKS5 Proxy (inside VPN)</option>
-                      <option value="hideme_http">hide.me HTTP Proxy</option>
-                      <option value="custom_socks5">Custom SOCKS5 Proxy</option>
-                      <option value="custom_http">Custom HTTP Proxy</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="kbcc-cred-name">Profile Name</label>
-                    <input id="kbcc-cred-name" type="text" value="hide.me WireGuard" placeholder="e.g. hide.me WireGuard" required />
-                  </div>
-                </div>
-                <div class="inline-field">
-                  <div class="field">
-                    <label for="kbcc-cred-endpoint" id="kbcc-cred-endpoint-label">WireGuard Interface Name</label>
-                    <input id="kbcc-cred-endpoint" type="text" value="romy-wg0" placeholder="romy-wg0" required />
-                  </div>
-                  <div class="field" id="kbcc-cred-dns-wrap">
-                    <label for="kbcc-cred-dns">In-Tunnel DNS <span class="muted">(optional)</span></label>
-                    <input id="kbcc-cred-dns" type="text" placeholder="e.g. 10.130.0.1 (from .conf)" />
-                  </div>
-                </div>
-                <div class="inline-field hidden" id="kbcc-cred-auth-row">
-                  <div class="field">
-                    <label for="kbcc-cred-user">Account Username</label>
-                    <input id="kbcc-cred-user" type="text" autocomplete="off" placeholder="hide.me username" />
-                  </div>
-                  <div class="field">
-                    <label for="kbcc-cred-secret">Password / Token</label>
-                    <input id="kbcc-cred-secret" type="password" autocomplete="new-password" placeholder="Encrypted at rest" />
-                  </div>
-                </div>
-                <div class="form-actions">
-                  <span class="muted small" id="kbcc-cred-hint">Fail-closed: refuses to fall back to direct network if tunnel is down.</span>
-                  <button type="submit" class="btn btn-primary btn-sm" id="kbcc-cred-save-btn">Save Route</button>
-                </div>
-              </form>
-
-              <details class="kb-subsection" id="kbcc-wg-converter">
-                <summary style="cursor:pointer;color:#7dd3fc;font-weight:600;font-size:13px;">
-                  ✦ Convert hide.me WireGuard .conf → Romy-Only Split-Tunnel
-                </summary>
-                <p class="muted small" style="margin:6px 0 10px 0;">
-                  Converts your downloaded hide.me Static WireGuard <code>.conf</code> locally in memory (private key is <strong>never</strong> saved or logged by Romy). Strips host <code>DNS =</code> and enforces isolated <code>Table = 51820</code> rules so your workstation stays 100% off hide.me.
-                </p>
-                <div class="inline-field">
-                  <div class="field">
-                    <label for="kbcc-wg-file">Load .conf File</label>
-                    <input id="kbcc-wg-file" type="file" accept=".conf,.txt" />
-                  </div>
-                  <div class="field">
-                    <label for="kbcc-wg-ifname">Interface Name</label>
-                    <input id="kbcc-wg-ifname" type="text" value="romy-wg0" maxlength="15" placeholder="romy-wg0" />
-                  </div>
-                </div>
-                <div class="field">
-                  <label for="kbcc-wg-raw">Or Paste hide.me WireGuard .conf</label>
-                  <textarea id="kbcc-wg-raw" rows="4" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.x.y.z/32&#10;DNS = 10.x.y.1&#10;&#10;[Peer]&#10;..."></textarea>
-                </div>
-                <div class="form-actions">
-                  <span class="muted small">Always split-tunnel only — no workstation override option.</span>
-                  <button type="button" class="btn btn-primary btn-sm" id="kbcc-wg-convert-btn">Generate Split-Tunnel Config</button>
-                </div>
-                <div id="kbcc-wg-conv-result" class="kb-preview-box hidden"></div>
-              </details>
-
-              <div class="kb-subsection">
-                <div id="kbcc-cred-list"></div>
               </div>
             </div>
           </div>
@@ -445,6 +366,125 @@
                 </div>
               </div>
               <div id="kbcc-docs-body" class="table-wrap"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- CONNECTIONS & OUTBOUND ROUTING VIEW (EVERYDAY WORKSPACE) -->
+      <section class="view" id="view-connections">
+        <header class="view-header">
+          <div>
+            <h1>Connections &amp; Outbound Routing</h1>
+            <p class="muted">Manage Romy's split-tunnel WireGuard routes (up to 10+ simultaneous hide.me tunnels), encrypted proxy credentials, and shared outbound routing pool. Your workstation stays 100% off VPN.</p>
+          </div>
+          <div class="header-actions">
+            <button type="button" class="btn btn-secondary" id="conn-refresh-btn">Refresh</button>
+          </div>
+        </header>
+
+        <div class="conn-grid">
+          <!-- LEFT COLUMN: Live WireGuard Pool + Split-Tunnel Converter -->
+          <div class="kb-cc-col">
+            <!-- 1. Live Host Split-Tunnel WireGuard Interfaces -->
+            <div class="card">
+              <div class="card-header">
+                <h3>Active Split-Tunnel WireGuard Pool</h3>
+                <span class="pill pill-ok" id="conn-wg-pool-badge">0 UP</span>
+              </div>
+              <p class="muted small" id="conn-wg-summary" style="margin:0 0 10px 0;">Scanning host WireGuard interfaces…</p>
+              <div id="conn-wg-live-list"></div>
+            </div>
+
+            <!-- 2. Convert hide.me WireGuard .conf -> Romy-Only Split-Tunnel -->
+            <div class="card">
+              <div class="card-header">
+                <h3>Convert hide.me WireGuard <code>.conf</code> → Split-Tunnel</h3>
+                <span class="pill pill-purple">workstation untouched</span>
+              </div>
+              <p class="muted small" style="margin:0 0 10px 0;">
+                Converts any hide.me Static WireGuard <code>.conf</code> locally in memory (private key is <strong>never</strong> saved or logged). Automatically assigns isolated routing tables (<code>romy-wg0</code> → <code>51820</code>, <code>romy-wg1</code> → <code>51821</code>, …) and strips host <code>DNS =</code> so you can safely run multiple simultaneous hide.me routes for Romy without touching your workstation.
+              </p>
+              <div class="inline-field">
+                <div class="field">
+                  <label for="kbcc-wg-file">Load .conf File</label>
+                  <input id="kbcc-wg-file" type="file" accept=".conf,.txt" />
+                </div>
+                <div class="field">
+                  <label for="kbcc-wg-ifname">Interface Name (auto-numbered)</label>
+                  <input id="kbcc-wg-ifname" type="text" value="romy-wg0" maxlength="15" placeholder="romy-wg0, romy-wg1..." />
+                </div>
+              </div>
+              <div class="field">
+                <label for="kbcc-wg-raw">Or Paste hide.me WireGuard .conf</label>
+                <textarea id="kbcc-wg-raw" rows="4" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.x.y.z/32&#10;DNS = 10.x.y.1&#10;&#10;[Peer]&#10;..."></textarea>
+              </div>
+              <div class="form-actions">
+                <span class="muted small">Always split-tunnel only — no workstation override option.</span>
+                <button type="button" class="btn btn-primary btn-sm" id="kbcc-wg-convert-btn">Generate Split-Tunnel Config</button>
+              </div>
+              <div id="kbcc-wg-conv-result" class="kb-preview-box hidden"></div>
+            </div>
+          </div>
+
+          <!-- RIGHT COLUMN: Saved Routes & Encrypted Credential Vault -->
+          <div class="kb-cc-col">
+            <div class="card">
+              <div class="card-header">
+                <h3>Saved Outbound Routes &amp; Credential Vault</h3>
+                <span class="pill pill-info" id="conn-routes-count">0 saved</span>
+              </div>
+              <div id="kbcc-cred-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Add Route or Encrypted Proxy Credential</h3>
+                <span class="pill pill-purple">AES-256-GCM · 0600</span>
+              </div>
+              <form id="kbcc-cred-form">
+                <div class="inline-field">
+                  <div class="field">
+                    <label for="kbcc-cred-preset">Route / Provider Preset</label>
+                    <select id="kbcc-cred-preset">
+                      <option value="hideme_wg" selected>hide.me WireGuard Interface (fail-closed)</option>
+                      <option value="custom_wg">Custom WireGuard Interface</option>
+                      <option value="hideme_socks5">hide.me SOCKS5 Proxy (inside VPN)</option>
+                      <option value="hideme_http">hide.me HTTP Proxy</option>
+                      <option value="custom_socks5">Custom SOCKS5 Proxy</option>
+                      <option value="custom_http">Custom HTTP Proxy</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="kbcc-cred-name">Profile Name</label>
+                    <input id="kbcc-cred-name" type="text" value="hide.me WireGuard" placeholder="e.g. hide.me NL (romy-wg1)" required />
+                  </div>
+                </div>
+                <div class="inline-field">
+                  <div class="field">
+                    <label for="kbcc-cred-endpoint" id="kbcc-cred-endpoint-label">WireGuard Interface Name</label>
+                    <input id="kbcc-cred-endpoint" type="text" value="romy-wg0" placeholder="romy-wg0" required />
+                  </div>
+                  <div class="field" id="kbcc-cred-dns-wrap">
+                    <label for="kbcc-cred-dns">In-Tunnel DNS <span class="muted">(optional)</span></label>
+                    <input id="kbcc-cred-dns" type="text" placeholder="e.g. 10.130.0.1 (from .conf)" />
+                  </div>
+                </div>
+                <div class="inline-field hidden" id="kbcc-cred-auth-row">
+                  <div class="field">
+                    <label for="kbcc-cred-user">Account Username</label>
+                    <input id="kbcc-cred-user" type="text" autocomplete="off" placeholder="hide.me username" />
+                  </div>
+                  <div class="field">
+                    <label for="kbcc-cred-secret">Password / Token</label>
+                    <input id="kbcc-cred-secret" type="password" autocomplete="new-password" placeholder="Encrypted at rest" />
+                  </div>
+                </div>
+                <div class="form-actions">
+                  <span class="muted small" id="kbcc-cred-hint">Fail-closed split-tunnel: refuses to fall back to direct network if tunnel is down.</span>
+                  <button type="submit" class="btn btn-primary btn-sm" id="kbcc-cred-save-btn">Save Route</button>
+                </div>
+              </form>
             </div>
           </div>
         </div>

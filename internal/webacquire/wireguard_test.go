@@ -120,4 +120,16 @@ Endpoint = nl.hideservers.net:51820
 			t.Fatalf("expected %q in converted config:\n%s", mustContain, res.ConfigText)
 		}
 	}
+
+	// Verify romy-wg3 auto-assigns non-colliding table 51823 and priority 10013.
+	res3, err := ConvertToRomySplitTunnelConfig(SplitTunnelConvertRequest{
+		RawConfig:     sample,
+		InterfaceName: "romy-wg3",
+	})
+	if err != nil {
+		t.Fatalf("ConvertToRomySplitTunnelConfig(romy-wg3) failed: %v", err)
+	}
+	if res3.RoutingTable != 51823 || !strings.Contains(res3.ConfigText, "lookup 51823 priority 10013") {
+		t.Fatalf("expected non-colliding table 51823 / priority 10013, got table=%d:\n%s", res3.RoutingTable, res3.ConfigText)
+	}
 }

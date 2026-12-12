@@ -76,18 +76,62 @@ func (s *Service) resolveWebRoute(req webacquire.CrawlRequest) (*credentials.Res
 		}, nil
 	}
 	id := strings.TrimSpace(req.CredentialID)
+	if id == "wg-pool:auto" {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		st := webacquire.DetectHostWireGuard(ctx)
+		savedDNS := map[string]string{}
+		if s.Credentials != nil {
+			for _, p := range s.Credentials.List() {
+				if p.Kind == credentials.KindWireGuardIface && p.Endpoint != "" && p.TunnelDNS != "" {
+					savedDNS[p.Endpoint] = p.TunnelDNS
+				}
+			}
+		}
+		var ifaces []string
+		var dnsList []string
+		for _, item := range st.Interfaces {
+			if item.Up && !item.IsDefaultRoute && len(item.Addresses) > 0 {
+				ifaces = append(ifaces, item.Name)
+				dnsList = append(dnsList, savedDNS[item.Name])
+			}
+		}
+		if len(ifaces) == 0 {
+			return nil, errors.New("no active split-tunnel WireGuard interfaces detected — refusing to leak traffic directly")
+		}
+		return &credentials.ResolvedProfile{
+			ProfileSummary: credentials.ProfileSummary{
+				ID:        "wg-pool:auto",
+				Name:      fmt.Sprintf("Split-Tunnel Pool (%d routes)", len(ifaces)),
+				Provider:  "host-wireguard-pool",
+				Kind:      credentials.KindWireGuardIface,
+				Endpoint:  strings.Join(ifaces, ","),
+				TunnelDNS: strings.Join(dnsList, ","),
+			},
+		}, nil
+	}
 	if strings.HasPrefix(id, "wg-live:") {
 		iface := strings.TrimSpace(strings.TrimPrefix(id, "wg-live:"))
 		if iface == "" {
 			return nil, errors.New("WireGuard interface name is empty")
 		}
+		tunnelDNS := ""
+		if s.Credentials != nil {
+			for _, p := range s.Credentials.List() {
+				if p.Kind == credentials.KindWireGuardIface && p.Endpoint == iface && p.TunnelDNS != "" {
+					tunnelDNS = p.TunnelDNS
+					break
+				}
+			}
+		}
 		return &credentials.ResolvedProfile{
 			ProfileSummary: credentials.ProfileSummary{
-				ID:       id,
-				Name:     "WireGuard " + iface,
-				Provider: "host-wireguard",
-				Kind:     credentials.KindWireGuardIface,
-				Endpoint: iface,
+				ID:        id,
+				Name:      "WireGuard " + iface,
+				Provider:  "host-wireguard",
+				Kind:      credentials.KindWireGuardIface,
+				Endpoint:  iface,
+				TunnelDNS: tunnelDNS,
 			},
 		}, nil
 	}
