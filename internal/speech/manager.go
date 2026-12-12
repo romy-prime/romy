@@ -387,24 +387,29 @@ func (m *Manager) InstallCinemaPro(ctx context.Context, onProgress func(pct floa
 	}
 	pipBin := filepath.Join(m.venvDir(), "bin", "pip")
 
-	report(28, "Installing PyTorch + torchaudio (CUDA 12 accelerated for BS-RoFormer & Actor Voice Cloning)…")
-	torchArgs := []string{"install", "--upgrade", "--prefer-binary", "torch", "torchaudio"}
-	if hasNVIDIAGPU() {
-		torchArgs = append(torchArgs, "--index-url", "https://download.pytorch.org/whl/cu124")
+	report(28, "Installing ABI-matched CUDA PyTorch, torchaudio, Qwen3-TTS & BS-RoFormer extras…")
+	// Install torch, torchaudio, qwen-tts, and audio-separator together in ONE pip resolution
+	// with eager upgrades against default PyPI (Linux PyPI torch ships native CUDA 12 wheels
+	// with exact matching nvidia-nccl-cu12 / cublas / cudnn — avoiding cu124 vs PyPI ABI clashes!).
+	installArgs := []string{
+		"install", "--upgrade", "--upgrade-strategy", "eager", "--prefer-binary",
+		"torch", "torchaudio", "qwen-tts", "audio-separator",
 	}
-	torchCmd := exec.CommandContext(ctx, pipBin, torchArgs...)
-	if out, err := torchCmd.CombinedOutput(); err != nil {
-		// Fallback to default PyPI torch index if cu124 index doesn't match Python minor version.
-		fallback := exec.CommandContext(ctx, pipBin, "install", "--upgrade", "--prefer-binary", "torch", "torchaudio")
-		if out2, err2 := fallback.CombinedOutput(); err2 != nil {
-			return fmt.Errorf("install torch/torchaudio: %w (%s / %s)", err2, tailLines(string(out), 4), tailLines(string(out2), 6))
-		}
+	if hasNVIDIAGPU() {
+		installArgs = append(installArgs, "nvidia-nccl-cu12")
+	}
+	installCmd := exec.CommandContext(ctx, pipBin, installArgs...)
+	if out, err := installCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("install Pro Cinema Python stack: %w (%s)", err, tailLines(string(out), 8))
 	}
 
-	report(55, "Installing Qwen3-TTS zero-shot cross-lingual actor voice cloner + BS-RoFormer extras…")
-	clonerCmd := exec.CommandContext(ctx, pipBin, "install", "--upgrade", "--prefer-binary", "qwen-tts", "audio-separator")
-	if out, err := clonerCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("install qwen-tts & audio-separator: %w (%s)", err, tailLines(string(out), 8))
+	report(60, "Verifying CUDA PyTorch & Qwen3-TTS imports…")
+	verifyCmd := exec.CommandContext(ctx, m.venvPython(), "-c", "import torch, torchaudio, qwen_tts, audio_separator; print('PRO_IMPORTS_OK', torch.__version__, 'cuda=', torch.cuda.is_available())")
+	if ldPath := m.buildCUDALibraryPath(); ldPath != "" {
+		verifyCmd.Env = setEnvVar(append([]string(nil), os.Environ()...), "LD_LIBRARY_PATH", ldPath)
+	}
+	if out, err := verifyCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("verify Pro Cinema imports: %w (%s)", err, tailLines(string(out), 8))
 	}
 
 	report(74, "Downloading BS-RoFormer Cinema HQ vocal separator (model_bs_roformer_ep_317_sdr_12.9755.ckpt)…")
@@ -917,15 +922,30 @@ func (m *Manager) buildCUDALibraryPath() string {
 			dirs = append(dirs, d)
 		}
 	}
-	// Discover bundled pip nvidia-cublas-cu12 / nvidia-cudnn-cu12 inside speech-venv
-	// (and sibling comfyui-venv if present) + standard CUDA paths.
-	for _, pattern := range []string{
-		filepath.Join(m.venvDir(), "lib", "python*", "site-packages", "nvidia", "*", "lib"),
-		filepath.Join(m.runtimesRoot, "comfyui-venv", "lib", "python*", "site-packages", "nvidia", "*", "lib"),
-	} {
+	// Discover ONLY cublas & cudnn inside speech-venv (needed by faster-whisper/ctranslate2
+	// and onnxruntime-gpu). Never export sibling venvs' nvidia/nccl or other libs into
+	// LD_LIBRARY_PATH, which would override PyTorch's own RUNPATH and cause ABI mismatches
+	// like "undefined symbol: ncclCommResume".
+	addedLocal := 0
+	for _, sub := range []string{"cublas", "cudnn"} {
+		pattern := filepath.Join(m.venvDir(), "lib", "python*", "site-packages", "nvidia", sub, "lib")
 		if matches, err := filepath.Glob(pattern); err == nil {
 			for _, p := range matches {
+				before := len(dirs)
 				addDir(p)
+				if len(dirs) > before {
+					addedLocal++
+				}
+			}
+		}
+	}
+	if addedLocal == 0 {
+		for _, sub := range []string{"cublas", "cudnn"} {
+			pattern := filepath.Join(m.runtimesRoot, "comfyui-venv", "lib", "python*", "site-packages", "nvidia", sub, "lib")
+			if matches, err := filepath.Glob(pattern); err == nil {
+				for _, p := range matches {
+					addDir(p)
+				}
 			}
 		}
 	}
