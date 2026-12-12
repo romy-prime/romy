@@ -250,15 +250,15 @@
               <p class="muted small" style="margin:0 0 10px 0;">
                 Drop a site or handbook link below. Romy honors <code>robots.txt</code>, keeps strict 1-at-a-time concurrency with randomized delays so it never hammers hosts, and skips auth/anti-bot walls cleanly.
               </p>
-              <form id="kbcc-web-form">
+              <form id="kbcc-web-form" novalidate>
                 <div class="field">
                   <label for="kbcc-web-url">Web Link / Seed URL</label>
-                  <input id="kbcc-web-url" type="url" placeholder="https://wiki.gentoo.org/wiki/Handbook:AMD64" required />
+                  <input id="kbcc-web-url" type="url" placeholder="https://docs.python.org/3/tutorial/" required />
                 </div>
                 <div class="inline-field">
                   <div class="field">
                     <label for="kbcc-web-collection">Target Topic KB</label>
-                    <input id="kbcc-web-collection" list="kbcc-collections-datalist" type="text" placeholder="gentoo-handbook" required />
+                    <input id="kbcc-web-collection" list="kbcc-collections-datalist" type="text" placeholder="e.g. gentoo-handbook (auto if blank)" />
                     <datalist id="kbcc-collections-datalist"></datalist>
                   </div>
                   <div class="field">
@@ -277,11 +277,11 @@
                   </div>
                   <div class="field">
                     <label for="kbcc-web-min-sec">Min Delay (s)</label>
-                    <input id="kbcc-web-min-sec" type="number" min="1" max="30" step="0.2" value="1.8" />
+                    <input id="kbcc-web-min-sec" type="number" min="1" max="30" step="0.1" value="1.8" />
                   </div>
                   <div class="field">
                     <label for="kbcc-web-max-sec">Max Delay (s)</label>
-                    <input id="kbcc-web-max-sec" type="number" min="1" max="60" step="0.2" value="4.5" />
+                    <input id="kbcc-web-max-sec" type="number" min="1" max="60" step="0.1" value="4.5" />
                   </div>
                 </div>
                 <div class="field">
@@ -300,6 +300,7 @@
                 </div>
               </form>
 
+              <div id="kbcc-web-feedback" class="hidden" style="margin-top:10px;"></div>
               <div id="kbcc-web-preview-box" class="kb-preview-box hidden"></div>
 
               <div class="kb-subsection">

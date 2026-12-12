@@ -498,10 +498,16 @@ tr:last-child td { border-bottom: none; }
 }
 
 .toast-bar {
+  position: fixed;
+  top: 16px;
+  right: 20px;
+  z-index: 9999;
+  max-width: 480px;
   padding: 10px 14px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--bg-card);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
   font-size: 13px;
 }
 

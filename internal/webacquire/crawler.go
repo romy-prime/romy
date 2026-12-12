@@ -183,16 +183,20 @@ func Preview(ctx context.Context, rawReq CrawlRequest, proxyProfile *credentials
 		return res, nil
 	}
 
-	status, ct, body, err := fetchPage(ctx, client, req.SeedURL)
+	status, ct, body, antiBotHint, err := fetchPage(ctx, client, req.SeedURL)
 	if err != nil {
 		return res, fmt.Errorf("fetch seed page: %w", err)
+	}
+	if antiBotHint != "" {
+		res.Warning = fmt.Sprintf("Target presented an anti-bot gate (%s, HTTP %d); Romy respects anti-bot protections and will not bypass them. Save/export pages locally or import a folder instead.", antiBotHint, status)
+		return res, nil
 	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusTooManyRequests {
 		res.Warning = fmt.Sprintf("Target returned HTTP %d (access restricted or rate-limited); Romy will not attempt to bypass restrictions.", status)
 		return res, nil
 	}
 	if status < 200 || status >= 300 {
-		res.Warning = fmt.Sprintf("Target returned HTTP %d.", status)
+		res.Warning = fmt.Sprintf("Target returned HTTP %d (upstream error or unavailable).", status)
 		return res, nil
 	}
 	if looksLikeChallengePage(body) {
@@ -310,13 +314,21 @@ func Crawl(
 		}
 		firstFetch = false
 
-		status, ct, body, fErr := fetchPage(ctx, client, item.url)
+		status, ct, body, antiBotHint, fErr := fetchPage(ctx, client, item.url)
 		if fErr != nil {
 			if ctx.Err() != nil {
 				return prog, ctx.Err()
 			}
 			prog.Skipped++
 			addLog(AcquisitionLogEntry{URL: item.url, Decision: "skipped_error", Reason: fErr.Error()})
+			if onProgress != nil {
+				onProgress(prog)
+			}
+			continue
+		}
+		if antiBotHint != "" {
+			prog.Skipped++
+			addLog(AcquisitionLogEntry{URL: item.url, StatusCode: status, Bytes: len(body), Decision: "skipped_blocked", Reason: fmt.Sprintf("anti-bot protection (%s, HTTP %d) — respected, never bypassed", antiBotHint, status)})
 			if onProgress != nil {
 				onProgress(prog)
 			}
@@ -416,23 +428,28 @@ func Crawl(
 	return prog, nil
 }
 
-func fetchPage(ctx context.Context, client *http.Client, targetURL string) (int, string, []byte, error) {
+func fetchPage(ctx context.Context, client *http.Client, targetURL string) (int, string, []byte, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		return 0, "", nil, err
+		return 0, "", nil, "", err
 	}
 	req.Header.Set("User-Agent", DefaultUserAgent)
 	req.Header.Set("Accept", "text/html, text/plain;q=0.9, text/markdown;q=0.8")
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, "", nil, err
+		return 0, "", nil, "", err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxPageBytes))
 	if err != nil {
-		return resp.StatusCode, resp.Header.Get("Content-Type"), nil, err
+		return resp.StatusCode, resp.Header.Get("Content-Type"), nil, "", err
 	}
-	return resp.StatusCode, resp.Header.Get("Content-Type"), body, nil
+	antiBotHint := ""
+	trace := strings.ToLower(resp.Header.Get("X-Trace-Name") + " " + resp.Header.Get("Server"))
+	if strings.Contains(trace, "anubis") {
+		antiBotHint = "Anubis proof-of-work gate"
+	}
+	return resp.StatusCode, resp.Header.Get("Content-Type"), body, antiBotHint, nil
 }
 
 type robotsRules struct {
@@ -467,7 +484,7 @@ func fetchRobots(ctx context.Context, client *http.Client, seed *url.URL) robots
 	rURL := &url.URL{Scheme: seed.Scheme, Host: seed.Host, Path: "/robots.txt"}
 	rCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	status, _, body, err := fetchPage(rCtx, client, rURL.String())
+	status, _, body, _, err := fetchPage(rCtx, client, rURL.String())
 	if err != nil || status < 200 || status >= 300 {
 		return robotsRules{}
 	}
@@ -598,6 +615,7 @@ func looksLikeChallengePage(body []byte) bool {
 	for _, marker := range []string{
 		"cf-turnstile", "g-recaptcha", "h-captcha", "verify you are human",
 		"just a moment...", "checking your browser before accessing",
+		"making sure you're not a bot", "anubis_challenge", "proof-of-work",
 	} {
 		if strings.Contains(low, marker) {
 			return true

@@ -1978,6 +1978,17 @@ function bindEvents() {
     }
   });
 
+  const setWebFeedback = (message, kind = "info") => {
+    const box = byId("kbcc-web-feedback");
+    if (!message) {
+      box.className = "hidden";
+      box.textContent = "";
+      return;
+    }
+    box.className = kind === "err" ? "msg msg-error small" : kind === "warn" ? "banner-warn small" : "kb-preview-box small";
+    box.textContent = message;
+  };
+
   const buildWebAcquirePayload = () => {
     const urlEl = /** @type {HTMLInputElement} */ (byId("kbcc-web-url"));
     const colEl = /** @type {HTMLInputElement} */ (byId("kbcc-web-collection"));
@@ -1986,11 +1997,16 @@ function bindEvents() {
     const minSecEl = /** @type {HTMLInputElement} */ (byId("kbcc-web-min-sec"));
     const maxSecEl = /** @type {HTMLInputElement} */ (byId("kbcc-web-max-sec"));
     const credEl = /** @type {HTMLSelectElement} */ (byId("kbcc-web-cred"));
+    let seedURL = urlEl.value.trim();
+    if (seedURL && !/^https?:\/\//i.test(seedURL)) {
+      seedURL = "https://" + seedURL;
+      urlEl.value = seedURL;
+    }
     const minMS = Math.max(1000, Math.round((Number(minSecEl.value) || 1.8) * 1000));
     const maxMS = Math.max(minMS + 200, Math.round((Number(maxSecEl.value) || 4.5) * 1000));
     return {
-      seed_url: urlEl.value.trim(),
-      collection: colEl.value.trim() || state.kbActiveTopic || "web-research",
+      seed_url: seedURL,
+      collection: colEl.value.trim() || state.kbActiveTopic || "",
       scope: scopeEl.value,
       max_pages: Math.max(1, Math.min(200, Number.parseInt(maxPagesEl.value, 10) || 25)),
       min_delay_ms: minMS,
@@ -2002,20 +2018,25 @@ function bindEvents() {
   byId("kbcc-web-preview-btn").addEventListener("click", async () => {
     const payload = buildWebAcquirePayload();
     if (!payload.seed_url) {
+      setWebFeedback("Enter a seed URL (e.g. https://docs.python.org/3/tutorial/) to preview first.", "err");
       showToast("Enter a seed URL to preview first.", "err");
       return;
     }
     const btn = /** @type {HTMLButtonElement} */ (byId("kbcc-web-preview-btn"));
     btn.disabled = true;
     btn.textContent = "Checking robots.txt…";
+    setWebFeedback(`Checking robots.txt and fetching seed page via ${payload.credential_id || "direct"}…`, "info");
     try {
       const res = await api.previewWebAcquire(payload);
       state.webPreview = res.preview || null;
+      setWebFeedback("", "info");
       renderKBWebPreview();
     } catch (err) {
       state.webPreview = null;
       renderKBWebPreview();
-      showToast(err instanceof Error ? err.message : "Preview failed", "err");
+      const msg = err instanceof Error ? err.message : "Preview failed";
+      setWebFeedback(`Preview failed: ${msg}`, "err");
+      showToast(msg, "err");
     } finally {
       btn.disabled = false;
       btn.textContent = "Preview Scope";
@@ -2025,18 +2046,27 @@ function bindEvents() {
   byId("kbcc-web-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const payload = buildWebAcquirePayload();
-    if (!payload.seed_url) return;
+    if (!payload.seed_url) {
+      setWebFeedback("Enter a valid http:// or https:// URL first.", "err");
+      showToast("Enter a valid URL first.", "err");
+      return;
+    }
     const btn = /** @type {HTMLButtonElement} */ (byId("kbcc-web-crawl-btn"));
     btn.disabled = true;
     btn.textContent = "Starting…";
+    setWebFeedback(`Starting polite absorption for ${payload.seed_url}…`, "info");
     try {
       const res = await api.startWebCrawl(payload);
       state.webPreview = null;
       renderKBWebPreview();
-      showToast(`Started polite absorption (${res.job?.name || payload.seed_url}).`, "ok");
+      const msg = `Started polite absorption (${res.job?.name || payload.seed_url}). Live progress appears below.`;
+      setWebFeedback(msg, "info");
+      showToast(msg, "ok");
       await loadKBControlCenterData();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Could not start polite web crawl", "err");
+      const msg = err instanceof Error ? err.message : "Could not start polite web crawl";
+      setWebFeedback(`Could not start crawl: ${msg}`, "err");
+      showToast(msg, "err");
     } finally {
       btn.disabled = false;
       btn.textContent = "Start Polite Absorb";
