@@ -103,7 +103,7 @@ const state = {
   sessionsFilter: "",
   /** @type {string} */
   kbActiveTopic: "",
-  /** @type {"browse"|"web"|"add"} */
+  /** @type {"browse"|"web"|"research"|"add"} */
   kbSubTab: "browse",
   /** @type {string} */
   kbDocsFilter: "",
@@ -1503,6 +1503,7 @@ function bindEvents() {
   });
 
   bindLiveDubEvents();
+  bindResearchBrowserEvents();
 
   byId("kbcc-manage-routes-btn").addEventListener("click", () => {
     setView("connections");
@@ -1520,11 +1521,20 @@ function bindEvents() {
   document.querySelectorAll(".kb-subtab").forEach((btn) => {
     btn.addEventListener("click", () => {
       const tab = btn.getAttribute("data-kb-tab");
-      if (tab === "browse" || tab === "web" || tab === "add") {
+      if (tab === "browse" || tab === "web" || tab === "research" || tab === "add") {
         setKBSubTab(tab);
       }
     });
   });
+
+  const webColPick = /** @type {HTMLSelectElement | null} */ (document.getElementById("kbcc-web-collection-pick"));
+  if (webColPick) {
+    webColPick.addEventListener("change", () => {
+      if (webColPick.value) {
+        /** @type {HTMLInputElement} */ (byId("kbcc-web-collection")).value = webColPick.value;
+      }
+    });
+  }
 
   byId("sessions-filter").addEventListener("input", (e) => {
     state.sessionsFilter = /** @type {HTMLInputElement} */ (e.target).value;
@@ -2523,9 +2533,24 @@ function renderStudioKBTopicSelector() {
     datalist,
     ...state.kbCollections.map((/** @type {any} */ c) => el("option", { value: c.name }))
   );
+
+  const webColPick = /** @type {HTMLSelectElement | null} */ (document.getElementById("kbcc-web-collection-pick"));
+  if (webColPick) {
+    const curVal = webColPick.value;
+    replaceChildren(
+      webColPick,
+      el("option", { value: "" }, "Existing KB…"),
+      ...state.kbCollections.map((/** @type {any} */ c) =>
+        el("option", { value: c.name }, `${c.display_name || c.name} (${c.document_count || 0})`)
+      )
+    );
+    if (curVal && state.kbCollections.some((c) => c.name === curVal)) {
+      webColPick.value = curVal;
+    }
+  }
 }
 
-/** @param {"browse"|"web"|"add"} tab */
+/** @param {"browse"|"web"|"research"|"add"} tab */
 function setKBSubTab(tab) {
   state.kbSubTab = tab;
   document.querySelectorAll(".kb-subtab").forEach((btn) => {
@@ -3754,6 +3779,7 @@ const dubRuntime = {
 async function loadSpeechDubStatus() {
   const pillEl = document.getElementById("dub-engine-pill");
   const installBtn = document.getElementById("dub-install-btn");
+  const repairBtn = document.getElementById("dub-repair-btn");
   const metaEl = document.getElementById("dub-status-meta");
   if (!pillEl || !metaEl) return;
   try {
@@ -3765,6 +3791,7 @@ async function loadSpeechDubStatus() {
       pillEl.className = "pill pill-info";
       metaEl.textContent = job.message || "Installing faster-whisper + Kokoro-82M…";
       if (installBtn) installBtn.classList.add("hidden");
+      if (repairBtn) repairBtn.classList.add("hidden");
       if (dubRuntime.installPollTimer === null) {
         dubRuntime.installPollTimer = window.setInterval(() => {
           void loadSpeechDubStatus();
@@ -3781,6 +3808,7 @@ async function loadSpeechDubStatus() {
       pillEl.className = "pill pill-ok";
       metaEl.textContent = st.note || "faster-whisper + Kokoro-82M ready.";
       if (installBtn) installBtn.classList.add("hidden");
+      if (repairBtn) repairBtn.classList.remove("hidden");
     } else {
       pillEl.textContent = "not installed";
       pillEl.className = "pill pill-warn";
@@ -3789,6 +3817,7 @@ async function loadSpeechDubStatus() {
           ? `Last install failed: ${job.error}`
           : (st.note || "Click Install Live Speech Engine (~120 MB) to set up automatically.");
       if (installBtn) installBtn.classList.remove("hidden");
+      if (repairBtn) repairBtn.classList.add("hidden");
     }
   } catch (err) {
     pillEl.textContent = "error";
@@ -4085,10 +4114,19 @@ function bindLiveDubEvents() {
   document.getElementById("dub-install-btn")?.addEventListener("click", async () => {
     try {
       await api.installSpeechRuntime();
-      showToast("Installing faster-whisper + Kokoro-82M (~120 MB)…", "ok");
+      showToast("Installing faster-whisper + Kokoro-82M + CUDA 12 libs…", "ok");
       void loadSpeechDubStatus();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Speech install failed", "err");
+    }
+  });
+  document.getElementById("dub-repair-btn")?.addEventListener("click", async () => {
+    try {
+      await api.installSpeechRuntime();
+      showToast("Updating speech venv & CUDA 12 libraries (libcublas.so.12)…", "ok");
+      void loadSpeechDubStatus();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Speech update failed", "err");
     }
   });
   document.getElementById("dub-capture-tab-btn")?.addEventListener("click", () => {
@@ -4129,6 +4167,294 @@ function bindLiveDubEvents() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : "File dubbing failed", "err");
     }
+  });
+}
+
+/* ==================== KNOWLEDGE BASE RESEARCH & TRANSLATION BROWSER ==================== */
+
+const rbState = {
+  /** @type {string[]} */
+  history: [],
+  historyIdx: -1,
+  /** @type {any} */
+  currentPage: null,
+  /** @type {"translated"|"original"|"split"} */
+  viewMode: "translated",
+  busy: false,
+};
+
+function detectOSBrowserLanguageName() {
+  const raw = (navigator.language || "en").toLowerCase();
+  const prefix = raw.split(/[-_]/)[0];
+  /** @type {Record<string, string>} */
+  const map = {
+    en: "English", fr: "French", de: "German", es: "Spanish",
+    it: "Italian", pt: "Portuguese", zh: "Chinese", ja: "Japanese",
+    ko: "Korean", ru: "Russian",
+  };
+  return map[prefix] || "English";
+}
+
+function updateResearchAbsorbDot(page) {
+  const dot = document.getElementById("rb-absorb-dot");
+  const sendBtn = document.getElementById("rb-send-absorb-btn");
+  if (!dot) return;
+  const st = page?.absorb_status || "";
+  const reason = page?.absorb_reason || "Enter a URL to check absorbability";
+  dot.title = reason;
+  if (st === "green") {
+    dot.style.background = "#22c55e";
+    dot.style.boxShadow = "0 0 10px rgba(34,197,94,0.85)";
+    if (sendBtn) sendBtn.classList.remove("hidden");
+  } else if (st === "yellow") {
+    dot.style.background = "#f59e0b";
+    dot.style.boxShadow = "0 0 8px rgba(245,158,11,0.7)";
+    if (sendBtn && page?.mode === "page") sendBtn.classList.remove("hidden");
+    else if (sendBtn) sendBtn.classList.add("hidden");
+  } else if (st === "red") {
+    dot.style.background = "#ef4444";
+    dot.style.boxShadow = "0 0 8px rgba(239,68,68,0.65)";
+    if (sendBtn) sendBtn.classList.add("hidden");
+  } else {
+    dot.style.background = "#64748b";
+    dot.style.boxShadow = "none";
+    if (sendBtn) sendBtn.classList.add("hidden");
+  }
+}
+
+function sendCurrentResearchPageToAbsorb() {
+  const page = rbState.currentPage;
+  if (!page || page.mode !== "page" || !page.final_url) {
+    showToast("Open a web page first before absorbing it into a Knowledge Base.", "err");
+    return;
+  }
+  if (page.absorb_status === "red") {
+    showToast(page.absorb_reason || "This page is not absorbable (robots.txt or bot gate).", "err");
+    return;
+  }
+  const urlInput = /** @type {HTMLInputElement | null} */ (document.getElementById("kbcc-web-url"));
+  const colInput = /** @type {HTMLInputElement | null} */ (document.getElementById("kbcc-web-collection"));
+  const credSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("kbcc-web-cred"));
+  if (urlInput) urlInput.value = page.final_url;
+  if (credSel) {
+    const hasPool = Array.from(credSel.options).some((o) => o.value === "wg-pool:auto");
+    if (hasPool) credSel.value = "wg-pool:auto";
+  }
+  setKBSubTab("web");
+  if (colInput) {
+    colInput.focus();
+    colInput.select();
+  }
+  showToast("Page queued in Absorb from Web — select an existing KB or type a new KB name and click Start Polite Absorb!", "ok");
+}
+
+function renderResearchBrowserPage() {
+  const page = rbState.currentPage;
+  const titleEl = document.getElementById("rb-page-title");
+  const metaEl = document.getElementById("rb-page-meta");
+  const statusEl = document.getElementById("rb-status-line");
+  const bodyEl = document.getElementById("rb-page-body");
+  const linksEl = document.getElementById("rb-links-list");
+  const linksCountEl = document.getElementById("rb-links-count");
+  const viewControls = document.getElementById("rb-view-controls");
+  const backBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById("rb-back-btn"));
+  const fwdBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById("rb-fwd-btn"));
+  if (backBtn) backBtn.disabled = rbState.historyIdx <= 0;
+  if (fwdBtn) fwdBtn.disabled = rbState.historyIdx < 0 || rbState.historyIdx >= rbState.history.length - 1;
+  if (!page || !bodyEl || !linksEl) return;
+
+  updateResearchAbsorbDot(page);
+  if (titleEl) titleEl.textContent = page.title || "Research Browser";
+  const langNote = page.translated
+    ? ` · ${page.detected_language || "foreign"} → ${page.target_language || "English"} (${page.translator_model || "CUDA"})`
+    : page.detected_language
+      ? ` · ${page.detected_language}`
+      : "";
+  if (metaEl) metaEl.textContent = `${page.transport || "wg-pool:auto"} · ${page.duration_ms || 0}ms${langNote}`;
+  if (statusEl) statusEl.textContent = page.absorb_reason || "";
+
+  if (viewControls) {
+    if (page.mode === "page") viewControls.classList.remove("hidden");
+    else viewControls.classList.add("hidden");
+  }
+
+  // Highlight active mode button.
+  const btnT = document.getElementById("rb-mode-translated");
+  const btnO = document.getElementById("rb-mode-original");
+  const btnS = document.getElementById("rb-mode-split");
+  if (btnT) btnT.classList.toggle("btn-primary", rbState.viewMode === "translated");
+  if (btnO) btnO.classList.toggle("btn-primary", rbState.viewMode === "original");
+  if (btnS) btnS.classList.toggle("btn-primary", rbState.viewMode === "split");
+
+  if (page.mode === "search") {
+    const hits = Array.isArray(page.search_hits) ? page.search_hits : [];
+    if (hits.length === 0) {
+      replaceChildren(bodyEl, el("p", { className: "muted" }, "No search results returned."));
+    } else {
+      replaceChildren(
+        bodyEl,
+        ...hits.map((h) =>
+          el(
+            "div",
+            { className: "card", style: "padding:10px 12px;margin-bottom:8px;" },
+            el(
+              "a",
+              {
+                href: h.url || "#",
+                style: "font-weight:600;color:var(--accent);text-decoration:none;display:block;margin-bottom:4px;",
+                onClick: (ev) => {
+                  ev.preventDefault();
+                  if (h.url) void openResearchBrowserURL(h.url, true);
+                },
+              },
+              h.title || h.url
+            ),
+            el("div", { className: "muted small", style: "margin-bottom:4px;word-break:break-all;" }, h.url || h.source || ""),
+            el("div", { className: "small" }, h.snippet || "")
+          )
+        )
+      );
+    }
+    if (linksCountEl) linksCountEl.textContent = `${hits.length} results`;
+    replaceChildren(linksEl, el("span", { className: "muted small" }, "Click any search result on the left to open & translate it over WireGuard."));
+    return;
+  }
+
+  // Page mode.
+  const orig = page.original_markdown || "(no readable text extracted)";
+  const trans = page.translated_markdown || "";
+  if (rbState.viewMode === "split" && trans) {
+    replaceChildren(
+      bodyEl,
+      el(
+        "div",
+        { style: "display:grid;grid-template-columns:1fr 1fr;gap:14px;" },
+        el("div", null, el("h4", null, `${page.target_language || "English"} (Translated)`), renderMarkdown(trans)),
+        el("div", { style: "border-left:1px solid var(--border);padding-left:12px;" }, el("h4", null, `${page.detected_language || "Original"}`), renderMarkdown(orig))
+      )
+    );
+  } else if (rbState.viewMode === "translated" && trans) {
+    replaceChildren(bodyEl, renderMarkdown(trans));
+  } else {
+    replaceChildren(bodyEl, renderMarkdown(orig));
+  }
+
+  const links = Array.isArray(page.links) ? page.links : [];
+  if (linksCountEl) linksCountEl.textContent = `${links.length} links`;
+  if (links.length === 0) {
+    replaceChildren(linksEl, el("span", { className: "muted small" }, "No outbound links extracted."));
+  } else {
+    replaceChildren(
+      linksEl,
+      ...links.map((lk) =>
+        el(
+          "a",
+          {
+            href: lk.url,
+            className: "small",
+            title: lk.url,
+            style: "color:var(--accent);text-decoration:none;padding:4px 6px;border-radius:6px;background:rgba(255,255,255,0.03);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;",
+            onClick: (ev) => {
+              ev.preventDefault();
+              void openResearchBrowserURL(lk.url, true);
+            },
+          },
+          lk.text || lk.url
+        )
+      )
+    );
+  }
+}
+
+async function openResearchBrowserURL(rawInput, pushHistory = true) {
+  const input = String(rawInput || "").trim();
+  if (!input || rbState.busy) return;
+  rbState.busy = true;
+  const urlEl = /** @type {HTMLInputElement | null} */ (document.getElementById("rb-url-input"));
+  const langEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("rb-target-lang"));
+  const autoEl = /** @type {HTMLInputElement | null} */ (document.getElementById("rb-auto-translate"));
+  const goBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById("rb-go-btn"));
+  const statusEl = document.getElementById("rb-status-line");
+  if (urlEl) urlEl.value = input;
+  if (goBtn) {
+    goBtn.disabled = true;
+    goBtn.textContent = "Loading…";
+  }
+  if (statusEl) statusEl.textContent = "Fetching over split-tunnel WireGuard pool (and translating if foreign)…";
+  try {
+    const res = await api.browseResearchPage({
+      url_or_query: input,
+      target_language: langEl?.value || detectOSBrowserLanguageName(),
+      auto_translate: autoEl ? autoEl.checked : true,
+      credential_id: "wg-pool:auto",
+    });
+    rbState.currentPage = res.page;
+    rbState.viewMode = res.page?.translated ? "translated" : "original";
+    if (pushHistory) {
+      rbState.history = rbState.history.slice(0, rbState.historyIdx + 1);
+      rbState.history.push(res.page?.final_url || input);
+      rbState.historyIdx = rbState.history.length - 1;
+    }
+    if (urlEl && res.page?.final_url) urlEl.value = res.page.final_url;
+    renderResearchBrowserPage();
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "Research Browser request failed", "err");
+    if (statusEl) statusEl.textContent = err instanceof Error ? err.message : "Request failed";
+  } finally {
+    rbState.busy = false;
+    if (goBtn) {
+      goBtn.disabled = false;
+      goBtn.textContent = "Browse";
+    }
+  }
+}
+
+function bindResearchBrowserEvents() {
+  const langEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("rb-target-lang"));
+  if (langEl) {
+    const osLang = detectOSBrowserLanguageName();
+    if (Array.from(langEl.options).some((o) => o.value === osLang)) {
+      langEl.value = osLang;
+    }
+  }
+  document.getElementById("rb-nav-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const val = /** @type {HTMLInputElement | null} */ (document.getElementById("rb-url-input"))?.value || "";
+    void openResearchBrowserURL(val, true);
+  });
+  document.getElementById("rb-back-btn")?.addEventListener("click", () => {
+    if (rbState.historyIdx > 0) {
+      rbState.historyIdx--;
+      void openResearchBrowserURL(rbState.history[rbState.historyIdx], false);
+    }
+  });
+  document.getElementById("rb-fwd-btn")?.addEventListener("click", () => {
+    if (rbState.historyIdx >= 0 && rbState.historyIdx < rbState.history.length - 1) {
+      rbState.historyIdx++;
+      void openResearchBrowserURL(rbState.history[rbState.historyIdx], false);
+    }
+  });
+  document.getElementById("rb-reload-btn")?.addEventListener("click", () => {
+    const val = /** @type {HTMLInputElement | null} */ (document.getElementById("rb-url-input"))?.value || "";
+    if (val) void openResearchBrowserURL(val, false);
+  });
+  document.getElementById("rb-absorb-dot")?.addEventListener("click", () => {
+    sendCurrentResearchPageToAbsorb();
+  });
+  document.getElementById("rb-send-absorb-btn")?.addEventListener("click", () => {
+    sendCurrentResearchPageToAbsorb();
+  });
+  document.getElementById("rb-mode-translated")?.addEventListener("click", () => {
+    rbState.viewMode = "translated";
+    renderResearchBrowserPage();
+  });
+  document.getElementById("rb-mode-original")?.addEventListener("click", () => {
+    rbState.viewMode = "original";
+    renderResearchBrowserPage();
+  });
+  document.getElementById("rb-mode-split")?.addEventListener("click", () => {
+    rbState.viewMode = "split";
+    renderResearchBrowserPage();
   });
 }
 

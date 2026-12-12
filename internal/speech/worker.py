@@ -255,31 +255,35 @@ class SpeechWorker:
         self.kokoro = None
         self.tracker = SpeakerTracker()
 
-    def ensure_whisper(self, model_name: str = "small"):
+    def ensure_whisper(self, model_name: str = "small", force_cpu: bool = False):
         model_name = (model_name or "small").strip()
-        if self.whisper_model is not None and self.whisper_name == model_name:
+        if self.whisper_model is not None and self.whisper_name == model_name and (not force_cpu or self.whisper_device == "cpu"):
             return
         from faster_whisper import WhisperModel
 
         dl_root = str(self.models_dir / "whisper")
         os.makedirs(dl_root, exist_ok=True)
         # Prefer CUDA INT8 (fits ~1.2-2.0 GiB on RTX 4060, ultra fast), fall back cleanly to CPU INT8.
-        try:
-            self.whisper_model = WhisperModel(
-                model_name,
-                device="cuda",
-                compute_type="int8_float16",
-                download_root=dl_root,
-            )
-            self.whisper_device = "cuda"
-        except Exception:
-            self.whisper_model = WhisperModel(
-                model_name,
-                device="cpu",
-                compute_type="int8",
-                download_root=dl_root,
-            )
-            self.whisper_device = "cpu"
+        if not force_cpu:
+            try:
+                self.whisper_model = WhisperModel(
+                    model_name,
+                    device="cuda",
+                    compute_type="int8_float16",
+                    download_root=dl_root,
+                )
+                self.whisper_device = "cuda"
+                self.whisper_name = model_name
+                return
+            except Exception:
+                pass
+        self.whisper_model = WhisperModel(
+            model_name,
+            device="cpu",
+            compute_type="int8",
+            download_root=dl_root,
+        )
+        self.whisper_device = "cpu"
         self.whisper_name = model_name
 
     def ensure_kokoro(self):
@@ -337,15 +341,32 @@ class SpeechWorker:
             }
 
         self.ensure_whisper(model_name)
-        seg_iter, info = self.whisper_model.transcribe(
-            samples,
-            task=task,
-            language=source_lang,
-            beam_size=2,
-            vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 350},
-        )
-        raw_segs = list(seg_iter)
+        try:
+            seg_iter, info = self.whisper_model.transcribe(
+                samples,
+                task=task,
+                language=source_lang,
+                beam_size=2,
+                vad_filter=True,
+                vad_parameters={"min_silence_duration_ms": 350},
+            )
+            raw_segs = list(seg_iter)
+        except Exception as cuda_err:
+            err_low = str(cuda_err).lower()
+            if self.whisper_device == "cuda" and ("cublas" in err_low or "cudnn" in err_low or "cuda" in err_low or "libcuda" in err_low):
+                # Runtime CUDA library missing (e.g. libcublas.so.12) — seamlessly fall back to fast multi-core CPU INT8!
+                self.ensure_whisper(model_name, force_cpu=True)
+                seg_iter, info = self.whisper_model.transcribe(
+                    samples,
+                    task=task,
+                    language=source_lang,
+                    beam_size=2,
+                    vad_filter=True,
+                    vad_parameters={"min_silence_duration_ms": 350},
+                )
+                raw_segs = list(seg_iter)
+            else:
+                raise
         detected_lang = getattr(info, "language", "") or ""
         lang_prob = round(float(getattr(info, "language_probability", 0.0) or 0.0), 3)
 

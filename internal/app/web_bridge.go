@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"romy/internal/intake"
 	"romy/internal/memory"
 	"romy/internal/webacquire"
 )
@@ -49,6 +50,102 @@ func (s *Service) QueryWebBridge(ctx context.Context, req webacquire.WebBridgeRe
 		return webacquire.WebBridgeResult{}, err
 	}
 	return webacquire.RunWebBridge(ctx, req, prof)
+}
+
+// BrowseResearchPage opens a URL or search query inside Knowledge Base's
+// Research Browser strictly over the split-tunnel WireGuard pool (fail-closed),
+// evaluates robots.txt / bot-gate absorbability, and translates foreign pages
+// into the user's target OS/browser language on demand using a local CUDA model.
+func (s *Service) BrowseResearchPage(ctx context.Context, req webacquire.ResearchBrowseRequest) (webacquire.ResearchBrowseResult, error) {
+	credID := strings.TrimSpace(req.CredentialID)
+	if credID == "" {
+		credID = "wg-pool:auto"
+	}
+	prof, err := s.resolveWebRoute(webacquire.CrawlRequest{CredentialID: credID})
+	if err != nil {
+		return webacquire.ResearchBrowseResult{}, err
+	}
+	res, err := webacquire.BrowseResearchPage(ctx, req, prof)
+	if err != nil {
+		return res, err
+	}
+
+	targetLang := normalizeTargetLanguage(req.TargetLanguage)
+	res.TargetLanguage = targetLang
+
+	if res.Mode == "page" && strings.TrimSpace(res.OriginalMarkdown) != "" {
+		detected, nonEng := intake.DetectNonEnglishLanguage(res.OriginalMarkdown)
+		res.DetectedLanguage = detected
+
+		needsTranslate := req.AutoTranslate && (
+			(strings.EqualFold(targetLang, "English") && nonEng) ||
+			(!strings.EqualFold(targetLang, "English") && !strings.EqualFold(targetLang, detected)))
+
+		if needsTranslate {
+			if _, endpoint, model, ok := s.findMultilingualModel(ctx); ok {
+				chunks := intake.SplitMarkdownForTranslation(res.OriginalMarkdown, 2600, 9000)
+				var out strings.Builder
+				translatedCount := 0
+				for _, ch := range chunks {
+					if ctx.Err() != nil {
+						break
+					}
+					tr, tErr := callOllamaTranslateToLanguage(ctx, endpoint, model, detected, targetLang, ch)
+					if tErr != nil {
+						continue
+					}
+					if translatedCount > 0 {
+						out.WriteString("\n\n")
+					}
+					out.WriteString(strings.TrimSpace(tr))
+					translatedCount++
+				}
+				if translatedCount > 0 {
+					res.TranslatedMarkdown = out.String()
+					res.Translated = true
+					res.TranslatorModel = model
+				}
+			}
+		}
+	}
+	return res, nil
+}
+
+func normalizeTargetLanguage(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "English"
+	}
+	low := strings.ToLower(s)
+	// Map browser BCP-47 locale tags (e.g. "en-US", "fr-FR", "de", "ja", "zh-CN") to readable language names.
+	prefix := low
+	if idx := strings.IndexAny(prefix, "-_"); idx > 0 {
+		prefix = prefix[:idx]
+	}
+	switch prefix {
+	case "en", "english":
+		return "English"
+	case "fr", "french":
+		return "French"
+	case "de", "german":
+		return "German"
+	case "es", "spanish":
+		return "Spanish"
+	case "it", "italian":
+		return "Italian"
+	case "pt", "portuguese":
+		return "Portuguese"
+	case "zh", "chinese":
+		return "Chinese"
+	case "ja", "japanese":
+		return "Japanese"
+	case "ko", "korean":
+		return "Korean"
+	case "ru", "russian":
+		return "Russian"
+	default:
+		return s
+	}
 }
 
 func formatWebBridgeContextBlock(res webacquire.WebBridgeResult) (string, []memory.RecallHit) {

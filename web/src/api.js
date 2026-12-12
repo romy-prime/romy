@@ -465,6 +465,11 @@ export class RomyCoreClient {
     return this.request("POST", "/web/bridge/query", payload);
   }
 
+  /** @param {object} payload @returns {Promise<{ ok: boolean, page: any }>} */
+  browseResearchPage(payload) {
+    return this.request("POST", "/web/browser/open", payload);
+  }
+
   /** @param {string} id @returns {Promise<{ ok: boolean, detected_language: string, job: any }>} */
   translateKnowledgeDocument(id) {
     return this.request("POST", `/knowledge/documents/${encodeURIComponent(id)}/translate`, {});

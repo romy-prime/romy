@@ -236,9 +236,18 @@ func (m *Manager) Install(ctx context.Context, onProgress func(pct float64, msg 
 	}
 
 	pipBin := filepath.Join(m.venvDir(), "bin", "pip")
-	report(22, "Installing faster-whisper, kokoro-onnx, soundfile, and numpy…")
-	pipCmd := exec.CommandContext(ctx, pipBin, "install", "--upgrade", "--prefer-binary",
-		"faster-whisper", "kokoro-onnx", "soundfile", "numpy")
+	pkgs := []string{"faster-whisper", "kokoro-onnx", "soundfile", "numpy"}
+	if hasNVIDIAGPU() {
+		pkgs = append(pkgs, "nvidia-cublas-cu12", "nvidia-cudnn-cu12")
+	}
+	report(22, "Installing faster-whisper, kokoro-onnx, soundfile, numpy"+func() string {
+		if hasNVIDIAGPU() {
+			return " + CUDA 12 runtime libs…"
+		}
+		return "…"
+	}())
+	pipArgs := append([]string{"install", "--upgrade", "--prefer-binary"}, pkgs...)
+	pipCmd := exec.CommandContext(ctx, pipBin, pipArgs...)
 	if out, err := pipCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("pip install speech packages: %w (%s)", err, tailLines(string(out), 8))
 	}
@@ -425,7 +434,12 @@ func (m *Manager) ensureWorkerLocked(ctx context.Context) error {
 	}
 
 	cmd := exec.Command(m.venvPython(), "-u", m.workerScriptPath(), m.modelsDir)
-	cmd.Env = append(os.Environ(), "PYTHONUNBUFFERED=1")
+	env := append([]string(nil), os.Environ()...)
+	env = append(env, "PYTHONUNBUFFERED=1")
+	if ldPath := m.buildCUDALibraryPath(); ldPath != "" {
+		env = setEnvVar(env, "LD_LIBRARY_PATH", ldPath)
+	}
+	cmd.Env = env
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -536,6 +550,62 @@ func downloadFileAtomic(ctx context.Context, rawURL, dest string) error {
 		return closeErr
 	}
 	return os.Rename(tmp, dest)
+}
+
+func hasNVIDIAGPU() bool {
+	if _, err := os.Stat("/dev/nvidia0"); err == nil {
+		return true
+	}
+	if _, err := exec.LookPath("nvidia-smi"); err == nil {
+		return true
+	}
+	return false
+}
+
+func (m *Manager) buildCUDALibraryPath() string {
+	var dirs []string
+	seen := map[string]bool{}
+	addDir := func(d string) {
+		if d == "" || seen[d] {
+			return
+		}
+		if st, err := os.Stat(d); err == nil && st.IsDir() {
+			seen[d] = true
+			dirs = append(dirs, d)
+		}
+	}
+	// Discover bundled pip nvidia-cublas-cu12 / nvidia-cudnn-cu12 inside speech-venv
+	// (and sibling comfyui-venv if present) + standard CUDA paths.
+	for _, pattern := range []string{
+		filepath.Join(m.venvDir(), "lib", "python*", "site-packages", "nvidia", "*", "lib"),
+		filepath.Join(m.runtimesRoot, "comfyui-venv", "lib", "python*", "site-packages", "nvidia", "*", "lib"),
+	} {
+		if matches, err := filepath.Glob(pattern); err == nil {
+			for _, p := range matches {
+				addDir(p)
+			}
+		}
+	}
+	for _, sysDir := range []string{"/opt/cuda/lib64", "/usr/local/cuda/lib64", "/usr/lib/ollama/cuda_v12", "/usr/lib64/ollama/cuda_v12"} {
+		addDir(sysDir)
+	}
+	if existing := strings.TrimSpace(os.Getenv("LD_LIBRARY_PATH")); existing != "" {
+		for _, part := range strings.Split(existing, ":") {
+			addDir(strings.TrimSpace(part))
+		}
+	}
+	return strings.Join(dirs, ":")
+}
+
+func setEnvVar(env []string, key, val string) []string {
+	prefix := key + "="
+	for i, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			env[i] = prefix + val
+			return env
+		}
+	}
+	return append(env, prefix+val)
 }
 
 func nonEmptyStr(s, fallback string) string {

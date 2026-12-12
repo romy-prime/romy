@@ -244,6 +244,9 @@
             🌐 Absorb from Web
             <span class="ws-tab-count" id="kb-subtab-jobs-count">0</span>
           </button>
+          <button type="button" class="kb-subtab" data-kb-tab="research" role="tab" aria-selected="false">
+            🔍 Research Browser
+          </button>
           <button type="button" class="kb-subtab" data-kb-tab="add" role="tab" aria-selected="false">
             ✎ Drop Files / Add Note
             <span class="ws-tab-count hidden" id="kb-subtab-vision-count">0</span>
@@ -315,8 +318,13 @@
                   </div>
                   <div class="inline-field">
                     <div class="field">
-                      <label for="kbcc-web-collection">Target Topic KB</label>
-                      <input id="kbcc-web-collection" list="kbcc-collections-datalist" type="text" placeholder="e.g. python (auto if blank)" />
+                      <label for="kbcc-web-collection">Target Topic KB (select existing or type new)</label>
+                      <div style="display:flex;gap:6px;">
+                        <select id="kbcc-web-collection-pick" style="max-width:44%;" title="Pick an existing Topic Knowledge Base">
+                          <option value="">Existing KB…</option>
+                        </select>
+                        <input id="kbcc-web-collection" list="kbcc-collections-datalist" type="text" placeholder="or type new KB name" style="flex:1;" />
+                      </div>
                       <datalist id="kbcc-collections-datalist"></datalist>
                     </div>
                     <div class="field">
@@ -370,6 +378,77 @@
                   <span class="muted small" id="kbcc-web-jobs-count">0 jobs</span>
                 </div>
                 <div id="kbcc-web-jobs-list"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- KB SUB-PAGE 2B: WIRE-GUARD RESEARCH & TRANSLATION BROWSER -->
+        <div class="kb-tab-panel" id="kb-panel-research">
+          <div class="card" style="margin-bottom: 12px;">
+            <form id="rb-nav-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm" id="rb-back-btn" title="Back" disabled>◀</button>
+              <button type="button" class="btn btn-sm" id="rb-fwd-btn" title="Forward" disabled>▶</button>
+              <button type="button" class="btn btn-sm" id="rb-reload-btn" title="Reload">↻</button>
+              <button
+                type="button"
+                id="rb-absorb-dot"
+                title="Page absorbability indicator (green = absorbable; click to send to Absorb from Web)"
+                style="width:18px;height:18px;border-radius:50%;border:2px solid rgba(255,255,255,0.28);background:#64748b;cursor:pointer;flex-shrink:0;padding:0;transition:transform 0.15s,box-shadow 0.2s;"
+              ></button>
+              <input
+                id="rb-url-input"
+                type="text"
+                placeholder="Enter any URL or search query (routed strictly over your WireGuard pool)…"
+                style="flex:1;min-width:240px;"
+                required
+              />
+              <select id="rb-target-lang" title="Translate foreign pages into this language (defaults to your OS/browser language)" style="max-width:165px;">
+                <option value="English" selected>Translate → English</option>
+                <option value="French">Translate → French</option>
+                <option value="German">Translate → German</option>
+                <option value="Spanish">Translate → Spanish</option>
+                <option value="Italian">Translate → Italian</option>
+                <option value="Portuguese">Translate → Portuguese</option>
+                <option value="Chinese">Translate → Chinese</option>
+                <option value="Japanese">Translate → Japanese</option>
+                <option value="Korean">Translate → Korean</option>
+                <option value="Russian">Translate → Russian</option>
+              </select>
+              <label class="muted small" style="display:flex;align-items:center;gap:4px;white-space:nowrap;">
+                <input type="checkbox" id="rb-auto-translate" checked />
+                Auto-Translate
+              </label>
+              <button type="submit" class="btn btn-primary btn-sm" id="rb-go-btn">Browse</button>
+            </form>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px;">
+              <span class="muted small" id="rb-status-line">Enter a URL (e.g. a Chinese, Japanese, or German page) or search term to browse privately through your WireGuard pool.</span>
+              <div id="rb-view-controls" class="hidden" style="display:flex;gap:6px;align-items:center;">
+                <button type="button" class="btn btn-sm btn-primary" id="rb-mode-translated">🌐 Translated</button>
+                <button type="button" class="btn btn-sm" id="rb-mode-original">📄 Original</button>
+                <button type="button" class="btn btn-sm" id="rb-mode-split">◫ Side-by-Side</button>
+                <button type="button" class="btn btn-sm btn-primary hidden" id="rb-send-absorb-btn">+ Absorb into KB</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="kb-browse-grid" style="grid-template-columns: minmax(0, 1fr) 290px;">
+            <div class="card" style="min-height: 420px;">
+              <div class="card-header">
+                <h3 id="rb-page-title">Research Browser</h3>
+                <span class="muted small" id="rb-page-meta">Fail-closed via wg-pool:auto</span>
+              </div>
+              <div id="rb-page-body" class="md-body" style="max-height: 600px; overflow-y: auto;">
+                <p class="muted small">Ready. Every page and search query stays inside your split-tunnel WireGuard pool. A <strong>green dot</strong> means the page is cleanly absorbable (robots.txt OK &amp; no CAPTCHA gate) — click the dot to send it straight to <strong>Absorb from Web</strong> and pick or type your Knowledge Base name.</p>
+              </div>
+            </div>
+            <div class="card" style="min-height: 420px;">
+              <div class="card-header">
+                <h3>Page Links</h3>
+                <span class="muted small" id="rb-links-count">0 links</span>
+              </div>
+              <div id="rb-links-list" style="display:flex;flex-direction:column;gap:6px;max-height:600px;overflow-y:auto;">
+                <span class="muted small">Links extracted from the active page will appear here for click-through browsing.</span>
               </div>
             </div>
           </div>
@@ -648,6 +727,7 @@
           <div class="header-actions">
             <span class="pill pill-muted" id="dub-engine-pill">checking…</span>
             <button type="button" class="btn btn-primary btn-sm hidden" id="dub-install-btn">Install Live Speech Engine (~120 MB)</button>
+            <button type="button" class="btn btn-sm hidden" id="dub-repair-btn" title="Re-run pip install to add/update CUDA 12 libraries (libcublas.so.12)">↻ Update CUDA Libs</button>
             <button type="button" class="btn btn-sm" id="dub-refresh-btn">Refresh</button>
           </div>
         </header>

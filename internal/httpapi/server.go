@@ -112,6 +112,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/knowledge/web/jobs/{id}/cancel", s.cancelWebCrawlJob)
 	s.mux.HandleFunc("GET /api/v1/web/bridge/status", s.webBridgeStatus)
 	s.mux.HandleFunc("POST /api/v1/web/bridge/query", s.queryWebBridge)
+	s.mux.HandleFunc("POST /api/v1/web/browser/open", s.browseResearchPage)
 	s.mux.HandleFunc("GET /api/v1/speech/status", s.speechStatus)
 	s.mux.HandleFunc("POST /api/v1/speech/install", s.installSpeechRuntime)
 	s.mux.HandleFunc("POST /api/v1/speech/dub", s.dubSpeechAudio)

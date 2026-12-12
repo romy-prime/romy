@@ -216,3 +216,22 @@ func (s *Server) queryWebBridge(w http.ResponseWriter, r *http.Request) {
 		"result": result,
 	})
 }
+
+func (s *Server) browseResearchPage(w http.ResponseWriter, r *http.Request) {
+	var req webacquire.ResearchBrowseRequest
+	if err := decodeBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+	result, err := s.app.BrowseResearchPage(ctx, req)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"page": result,
+	})
+}

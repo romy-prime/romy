@@ -895,13 +895,20 @@ func (s *Service) startTranslationEnrichmentJob(docID, collection, title, source
 }
 
 func callOllamaTranslate(ctx context.Context, endpoint, model, sourceLang, chunk string) (string, error) {
+	return callOllamaTranslateToLanguage(ctx, endpoint, model, sourceLang, "English", chunk)
+}
+
+func callOllamaTranslateToLanguage(ctx context.Context, endpoint, model, sourceLang, targetLang, chunk string) (string, error) {
+	if strings.TrimSpace(targetLang) == "" {
+		targetLang = "English"
+	}
 	reqPayload := map[string]any{
 		"model":  model,
 		"stream": false,
 		"messages": []map[string]any{
 			{
 				"role":    "system",
-				"content": fmt.Sprintf("You are a precise technical translator. Translate the following %s technical/reference document excerpt into clear, accurate English. Preserve Markdown headings, bullet lists, tables, pin numbers, part numbers, commands, URLs, and units verbatim. Output ONLY the English translation with no commentary.", sourceLang),
+				"content": fmt.Sprintf("You are a precise technical and web translator. Translate the following %s document/web page excerpt into clear, natural %s. Preserve Markdown headings, bullet lists, tables, pin numbers, part numbers, commands, URLs, and units verbatim. Output ONLY the %s translation with no commentary.", sourceLang, targetLang, targetLang),
 			},
 			{
 				"role":    "user",

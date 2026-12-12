@@ -72,6 +72,13 @@ func TestParseDDGHTMLAndRedirectUnwrap(t *testing.T) {
 	if hits[0].URL != "https://www.met.ie/forecasts" || hits[0].Title != "Met Éireann Weather" {
 		t.Fatalf("unexpected DDG hit: %+v", hits[0])
 	}
+
+	if u, ok := LooksLikeBrowseURL("wiki.gentoo.org/wiki/Handbook:AMD64"); !ok || u != "https://wiki.gentoo.org/wiki/Handbook:AMD64" {
+		t.Fatalf("LooksLikeBrowseURL bare domain got (%q, %v)", u, ok)
+	}
+	if _, ok := LooksLikeBrowseURL("chinese ESP32 SPI display pinout"); ok {
+		t.Fatal("LooksLikeBrowseURL should treat multi-word query as search, not URL")
+	}
 }
 
 func TestLiveWebBridgeOverWGPool(t *testing.T) {
