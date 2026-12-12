@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch Romy Split-Tunnel WireGuard Staging Directory
+After=local-fs.target network-online.target
+
+[Path]
+DirectoryNotEmpty=/var/lib/romycore/wireguard-staging
+Unit=romy-wg-sync.service
+
+[Install]
+WantedBy=multi-user.target

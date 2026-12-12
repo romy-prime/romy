@@ -1,0 +1,10 @@
+[Unit]
+Description=Apply Staged Romy Split-Tunnel WireGuard Routes
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/romy-provision wg-sync
+StandardOutput=journal
+StandardError=journal

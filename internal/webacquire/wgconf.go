@@ -235,6 +235,147 @@ func ConvertToRomySplitTunnelConfig(req SplitTunnelConvertRequest) (SplitTunnelC
 	}, nil
 }
 
+// SplitTunnelBatchFile is one uploaded/dropped provider WireGuard .conf file.
+type SplitTunnelBatchFile struct {
+	Filename  string `json:"filename,omitempty"`
+	RawConfig string `json:"raw_config"`
+}
+
+// SplitTunnelBatchRequest converts and stages multiple provider WireGuard .conf
+// files at once (e.g., 1–10 hide.me server configs) into sequential Romy-only
+// split-tunnel interfaces (romy-wg0, romy-wg1, ...).
+type SplitTunnelBatchRequest struct {
+	Files           []SplitTunnelBatchFile `json:"files"`
+	ReplaceExisting bool                   `json:"replace_existing"`
+	StartIndex      int                    `json:"start_index,omitempty"`
+}
+
+// SplitTunnelBatchEntry reports one converted/staged WireGuard route (without
+// returning the private key over read/list views).
+type SplitTunnelBatchEntry struct {
+	SourceFilename string   `json:"source_filename,omitempty"`
+	ProfileName    string   `json:"profile_name"`
+	InterfaceName  string   `json:"interface_name"`
+	RoutingTable   int      `json:"routing_table"`
+	Addresses      []string `json:"addresses"`
+	PrimaryDNS     string   `json:"primary_dns"`
+	Endpoint       string   `json:"endpoint"`
+}
+
+// SplitTunnelBatchResult summarizes a multi-file split-tunnel staging batch.
+type SplitTunnelBatchResult struct {
+	Entries         []SplitTunnelBatchEntry `json:"entries"`
+	StagedDir       string                  `json:"staged_dir"`
+	ReplaceExisting bool                    `json:"replace_existing"`
+	AutoSyncActive  bool                    `json:"auto_sync_active"`
+	ActivateCommand string                  `json:"activate_command"`
+	EnableAutoCmds  []string                `json:"enable_auto_commands"`
+}
+
+// ValidateSplitTunnelConfig enforces that a staged WireGuard .conf strictly
+// obeys Romy's split-tunnel-always invariants before privileged installation:
+//   - Must contain [Interface] and [Peer] with PrivateKey, Address, PublicKey, Endpoint
+//   - Must NOT contain DNS = (host /etc/resolv.conf must never be touched)
+//   - Must specify an isolated non-main Table = (51820..52819)
+//   - Must contain a source-IP PostUp rule pointing to that isolated table
+func ValidateSplitTunnelConfig(raw string) error {
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	section := ""
+	var hasPriv, hasAddr, hasPub, hasEP, hasTable, hasRule bool
+	for _, line := range strings.Split(norm, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			section = strings.ToLower(strings.TrimSpace(trimmed[1 : len(trimmed)-1]))
+			continue
+		}
+		eq := strings.IndexByte(trimmed, '=')
+		if eq <= 0 {
+			continue
+		}
+		lk := strings.ToLower(strings.TrimSpace(trimmed[:eq]))
+		v := strings.TrimSpace(trimmed[eq+1:])
+		switch section {
+		case "interface":
+			switch lk {
+			case "dns":
+				return errors.New("rejected: WireGuard config must not set DNS= (would alter host /etc/resolv.conf)")
+			case "privatekey":
+				if v != "" {
+					hasPriv = true
+				}
+			case "address":
+				if v != "" {
+					hasAddr = true
+				}
+			case "table":
+				var n int
+				if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n >= 51820 && n < 52820 {
+					hasTable = true
+				} else {
+					return fmt.Errorf("rejected: Table=%q must be an isolated split-tunnel table in 51820..52819", v)
+				}
+			case "postup":
+				lv := strings.ToLower(v)
+				if strings.Contains(lv, "rule add from ") && strings.Contains(lv, "lookup 518") {
+					hasRule = true
+				}
+			}
+		case "peer":
+			switch lk {
+			case "publickey":
+				if v != "" {
+					hasPub = true
+				}
+			case "endpoint":
+				if v != "" {
+					hasEP = true
+				}
+			}
+		}
+	}
+	if !hasPriv || !hasAddr || !hasPub || !hasEP {
+		return errors.New("rejected: WireGuard config missing required PrivateKey, Address, PublicKey, or Endpoint")
+	}
+	if !hasTable || !hasRule {
+		return errors.New("rejected: WireGuard config missing required split-tunnel Table=5182x and source-IP PostUp rule")
+	}
+	return nil
+}
+
+// FriendlyRouteName derives a clean display name from a dropped filename or endpoint.
+func FriendlyRouteName(filename, endpoint, ifaceName string) string {
+	label := strings.TrimSpace(filename)
+	if label != "" {
+		if slash := strings.LastIndexAny(label, `/\`); slash >= 0 {
+			label = label[slash+1:]
+		}
+		label = strings.TrimSuffix(label, ".conf")
+		label = strings.TrimSuffix(label, ".txt")
+		label = strings.TrimSpace(label)
+	}
+	if label == "" && endpoint != "" {
+		host := endpoint
+		if colon := strings.LastIndexByte(host, ':'); colon > 0 {
+			host = host[:colon]
+		}
+		if dot := strings.IndexByte(host, '.'); dot > 0 {
+			label = host[:dot]
+		} else {
+			label = host
+		}
+	}
+	if label == "" {
+		return fmt.Sprintf("hide.me WireGuard (%s)", ifaceName)
+	}
+	if strings.Contains(strings.ToLower(label), "hide") {
+		return fmt.Sprintf("%s (%s)", label, ifaceName)
+	}
+	return fmt.Sprintf("hide.me %s (%s)", label, ifaceName)
+}
+
 func trailingNumber(name string) int {
 	i := len(name)
 	for i > 0 && name[i-1] >= '0' && name[i-1] <= '9' {

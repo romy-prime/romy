@@ -382,6 +382,16 @@ export class RomyCoreClient {
     return this.request("POST", "/network/wireguard/split-tunnel-convert", payload);
   }
 
+  /** @param {object} payload @returns {Promise<{ ok: boolean, result: any }>} */
+  stageWireGuardSplitTunnelBatch(payload) {
+    return this.request("POST", "/network/wireguard/split-tunnel-batch", payload);
+  }
+
+  /** @param {object} payload @returns {Promise<{ ok: boolean, message: string, auto_sync_active: boolean, activate_command: string }>} */
+  teardownWireGuard(payload) {
+    return this.request("POST", "/network/wireguard/teardown", payload);
+  }
+
   /** @param {object} payload @returns {Promise<{ ok: boolean, preview: any }>} */
   previewWebAcquire(payload) {
     return this.request("POST", "/knowledge/web/preview", payload);

@@ -212,4 +212,30 @@ func TestCredentialsAndWebAcquireHTTPAPI(t *testing.T) {
 	if convRes.Code != http.StatusOK || !strings.Contains(convRes.Body.String(), "Table = 51820") || !strings.Contains(convRes.Body.String(), `"primary_dns":"10.130.0.1"`) {
 		t.Fatalf("POST split-tunnel-convert failed: %d %s", convRes.Code, convRes.Body.String())
 	}
+
+	// 9. Multi-file split-tunnel batch staging & teardown.
+	batchRes := doJSON(http.MethodPost, "/api/v1/network/wireguard/split-tunnel-batch", map[string]any{
+		"replace_existing": true,
+		"files": []map[string]any{
+			{
+				"filename":   "nl-amsterdam.conf",
+				"raw_config": "[Interface]\nPrivateKey = KEY1=\nAddress = 10.130.0.5/32\nDNS = 10.130.0.1\n\n[Peer]\nPublicKey = PUB1=\nAllowedIPs = 0.0.0.0/0\nEndpoint = nl.hideservers.net:51820\n",
+			},
+			{
+				"filename":   "de-frankfurt.conf",
+				"raw_config": "[Interface]\nPrivateKey = KEY2=\nAddress = 10.130.1.5/32\nDNS = 10.130.1.1\n\n[Peer]\nPublicKey = PUB2=\nAllowedIPs = 0.0.0.0/0\nEndpoint = de.hideservers.net:51820\n",
+			},
+		},
+	})
+	if batchRes.Code != http.StatusCreated || !strings.Contains(batchRes.Body.String(), `"romy-wg0"`) || !strings.Contains(batchRes.Body.String(), `"romy-wg1"`) {
+		t.Fatalf("POST split-tunnel-batch failed: %d %s", batchRes.Code, batchRes.Body.String())
+	}
+	if strings.Contains(batchRes.Body.String(), "KEY1=") || strings.Contains(batchRes.Body.String(), "KEY2=") {
+		t.Fatalf("split-tunnel-batch leaked private keys in API response!")
+	}
+
+	tdRes := doJSON(http.MethodPost, "/api/v1/network/wireguard/teardown", map[string]any{"all": true})
+	if tdRes.Code != http.StatusOK {
+		t.Fatalf("POST teardown failed: %d %s", tdRes.Code, tdRes.Body.String())
+	}
 }

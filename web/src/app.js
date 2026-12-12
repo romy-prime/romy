@@ -109,6 +109,8 @@ const state = {
   credentials: [],
   /** @type {any} */
   wireguard: null,
+  /** @type {{ filename: string, raw_config: string }[]} */
+  wgQueuedFiles: [],
   /** @type {any[]} */
   webCrawlJobs: [],
   /** @type {any} */
@@ -1755,112 +1757,224 @@ function bindEvents() {
     /** @type {HTMLInputElement} */ (e.target).dataset.userEdited = "1";
   });
 
-  byId("kbcc-wg-file").addEventListener("change", async (e) => {
-    const input = /** @type {HTMLInputElement} */ (e.target);
-    const file = input.files?.[0];
-    if (!file) return;
+  const renderWGQueuedFiles = () => {
+    const wrap = byId("wg-queued-files");
+    const batchBtn = /** @type {HTMLButtonElement} */ (byId("kbcc-wg-batch-btn"));
+    const clearBtn = byId("wg-clear-queue-btn");
+    if (state.wgQueuedFiles.length === 0) {
+      wrap.classList.add("hidden");
+      clearBtn.classList.add("hidden");
+      batchBtn.disabled = true;
+      batchBtn.textContent = "Convert, Save & Stage All";
+      replaceChildren(wrap);
+      return;
+    }
+    wrap.classList.remove("hidden");
+    clearBtn.classList.remove("hidden");
+    batchBtn.disabled = false;
+    batchBtn.textContent = `Convert, Save & Stage ${state.wgQueuedFiles.length} Config${state.wgQueuedFiles.length === 1 ? "" : "s"}`;
+    replaceChildren(
+      wrap,
+      ...state.wgQueuedFiles.map((f, idx) =>
+        el(
+          "span",
+          { className: "pill pill-info", style: "gap:6px;" },
+          f.filename,
+          el(
+            "button",
+            {
+              type: "button",
+              className: "session-icon-btn",
+              style: "padding:0 3px;color:inherit;",
+              title: "Remove from batch",
+              onClick: () => {
+                state.wgQueuedFiles.splice(idx, 1);
+                renderWGQueuedFiles();
+              },
+            },
+            "×"
+          )
+        )
+      )
+    );
+  };
+
+  /** @param {FileList | File[]} fileList */
+  const enqueueWGFiles = async (fileList) => {
+    const arr = Array.from(fileList || []).filter((f) => /\.(conf|txt)$/i.test(f.name) || f.type === "text/plain" || f.type === "");
+    if (arr.length === 0) {
+      showToast("Drop .conf WireGuard files.", "err");
+      return;
+    }
+    for (const f of arr) {
+      if (state.wgQueuedFiles.length >= 16) {
+        showToast("Maximum 16 WireGuard configs per batch.", "info");
+        break;
+      }
+      try {
+        const text = await f.text();
+        if (!state.wgQueuedFiles.some((q) => q.filename === f.name)) {
+          state.wgQueuedFiles.push({ filename: f.name, raw_config: text });
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : `Could not read ${f.name}`, "err");
+      }
+    }
+    renderWGQueuedFiles();
+  };
+
+  const dropzone = byId("wg-dropzone");
+  const filesInput = /** @type {HTMLInputElement} */ (byId("kbcc-wg-files"));
+  dropzone.addEventListener("click", () => filesInput.click());
+  dropzone.addEventListener("keydown", (e) => {
+    const ke = /** @type {KeyboardEvent} */ (e);
+    if (ke.key === "Enter" || ke.key === " ") {
+      ke.preventDefault();
+      filesInput.click();
+    }
+  });
+  dropzone.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dropzone.classList.add("dragover");
+  });
+  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
+  dropzone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropzone.classList.remove("dragover");
+    const de = /** @type {DragEvent} */ (e);
+    if (de.dataTransfer?.files) {
+      void enqueueWGFiles(de.dataTransfer.files);
+    }
+  });
+  filesInput.addEventListener("change", () => {
+    if (filesInput.files) {
+      void enqueueWGFiles(filesInput.files);
+      filesInput.value = "";
+    }
+  });
+
+  byId("wg-clear-queue-btn").addEventListener("click", () => {
+    state.wgQueuedFiles = [];
+    renderWGQueuedFiles();
+  });
+
+  const pollConnectionsShortly = () => {
+    let tries = 0;
+    const tick = async () => {
+      tries++;
+      await loadConnectionsData();
+      if (tries < 5 && (state.wireguard?.pending_staged || 0) > 0) {
+        window.setTimeout(tick, 1200);
+      }
+    };
+    window.setTimeout(tick, 1000);
+  };
+
+  const renderBatchStageResult = (r) => {
+    const outBox = byId("kbcc-wg-conv-result");
+    outBox.classList.remove("hidden");
+    const rows = (r.entries || []).map((/** @type {any} */ e) =>
+      el(
+        "li",
+        null,
+        `${e.interface_name} (table ${e.routing_table}) ← ${e.profile_name} · ${e.endpoint}${e.primary_dns ? ` · DNS ${e.primary_dns}` : ""}`
+      )
+    );
+    replaceChildren(
+      outBox,
+      el(
+        "div",
+        { className: "status-row" },
+        el("strong", null, `Staged ${r.entries?.length || 0} Split-Tunnel Route(s) & Saved Profiles`),
+        pill(r.auto_sync_active ? "auto-activating…" : "ready to activate", r.auto_sync_active ? "ok" : "info")
+      ),
+      el("ul", { className: "kb-preview-links" }, ...rows),
+      r.auto_sync_active
+        ? el("div", { className: "muted small" }, "romy-wg-sync.path is active — systemd is installing /etc/wireguard/romy-wg*.conf and bringing up all tunnels automatically.")
+        : el(
+            "div",
+            null,
+            el("div", { className: "small", style: "font-weight:600;margin-top:4px;" }, "Activate all staged tunnels with 1 command:"),
+            el("pre", { className: "kb-hit-excerpt", style: "margin:3px 0;" }, r.activate_command || "sudo romy-provision wg-sync"),
+            el("div", { className: "muted small", style: "margin-top:4px;" }, "Or enable permanent zero-command auto-activation once:"),
+            el("pre", { className: "kb-hit-excerpt", style: "margin:3px 0 0 0;" }, (r.enable_auto_commands || []).join("\n"))
+          )
+    );
+  };
+
+  byId("kbcc-wg-batch-btn").addEventListener("click", async () => {
+    if (state.wgQueuedFiles.length === 0) return;
+    const replaceExisting = /** @type {HTMLInputElement} */ (byId("wg-replace-existing")).checked;
+    const btn = /** @type {HTMLButtonElement} */ (byId("kbcc-wg-batch-btn"));
+    btn.disabled = true;
+    btn.textContent = "Converting & Staging…";
     try {
-      const text = await file.text();
-      /** @type {HTMLTextAreaElement} */ (byId("kbcc-wg-raw")).value = text;
+      const resp = await api.stageWireGuardSplitTunnelBatch({
+        files: state.wgQueuedFiles,
+        replace_existing: replaceExisting,
+      });
+      state.wgQueuedFiles = [];
+      renderWGQueuedFiles();
+      renderBatchStageResult(resp.result);
+      showToast(
+        resp.result.auto_sync_active
+          ? `Staged ${resp.result.entries.length} route(s) — auto-activating now!`
+          : `Staged ${resp.result.entries.length} route(s) & saved profiles. Run: sudo romy-provision wg-sync`,
+        "ok"
+      );
+      await loadConnectionsData();
+      if (resp.result.auto_sync_active) {
+        pollConnectionsShortly();
+      }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Could not read .conf file", "err");
+      showToast(err instanceof Error ? err.message : "Batch staging failed", "err");
+      renderWGQueuedFiles();
     }
   });
 
   byId("kbcc-wg-convert-btn").addEventListener("click", async () => {
     const rawEl = /** @type {HTMLTextAreaElement} */ (byId("kbcc-wg-raw"));
     const ifEl = /** @type {HTMLInputElement} */ (byId("kbcc-wg-ifname"));
-    const outBox = byId("kbcc-wg-conv-result");
     const raw = rawEl.value.trim();
     if (!raw) {
-      showToast("Load or paste your hide.me WireGuard .conf first.", "err");
+      showToast("Paste a hide.me WireGuard .conf first.", "err");
+      return;
+    }
+    const desiredName = ifEl.value.trim();
+    const startMatch = desiredName.match(/^romy-wg(\d+)$/);
+    const startIdx = startMatch ? Number.parseInt(startMatch[1], 10) : 0;
+    try {
+      const resp = await api.stageWireGuardSplitTunnelBatch({
+        files: [{ filename: `${desiredName || "romy-wg"}.conf`, raw_config: raw }],
+        replace_existing: false,
+        start_index: startIdx,
+      });
+      rawEl.value = "";
+      delete ifEl.dataset.userEdited;
+      renderBatchStageResult(resp.result);
+      showToast("Staged split-tunnel config & saved route.", "ok");
+      await loadConnectionsData();
+      if (resp.result.auto_sync_active) {
+        pollConnectionsShortly();
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Staging pasted config failed", "err");
+    }
+  });
+
+  byId("conn-wg-reset-all-btn").addEventListener("click", async () => {
+    if (!window.confirm("Tear down and remove ALL Romy-managed romy-wg* split-tunnel interfaces and saved routes? (Your workstation and any non-Romy interfaces are untouched.)")) {
       return;
     }
     try {
-      const resp = await api.convertWireGuardSplitTunnel({
-        raw_config: raw,
-        interface_name: ifEl.value.trim() || nextAvailableWGName(),
-      });
-      const r = resp.result;
-      // Clear raw textarea immediately after conversion so the private key isn't left sitting in the DOM input.
-      rawEl.value = "";
-      outBox.classList.remove("hidden");
-
-      const downloadBtn = el(
-        "button",
-        {
-          type: "button",
-          className: "btn btn-primary btn-sm",
-          onClick: () => {
-            const blob = new Blob([r.config_text], { type: "text/plain;charset=utf-8" });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = `${r.interface_name}.conf`;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            URL.revokeObjectURL(url);
-          },
-        },
-        `Download ${r.interface_name}.conf`
-      );
-
-      const saveRouteBtn = el(
-        "button",
-        {
-          type: "button",
-          className: "btn btn-secondary btn-sm",
-          onClick: async () => {
-            try {
-              const saved = await api.putCredential({
-                name: `hide.me WireGuard (${r.interface_name})`,
-                provider: "hide.me",
-                kind: "wireguard_iface",
-                endpoint: r.interface_name,
-                tunnel_dns: r.primary_dns || "",
-                notes: `Split-tunnel table ${r.routing_table} · ${r.endpoint}`,
-              });
-              showToast(`Saved split-tunnel route "${saved.credential?.name}" (DNS: ${r.primary_dns || "1.1.1.1"}).`, "ok");
-              delete ifEl.dataset.userEdited;
-              await loadConnectionsData();
-              if (saved.credential?.id) {
-                /** @type {HTMLSelectElement} */ (byId("kbcc-web-cred")).value = saved.credential.id;
-              }
-            } catch (err) {
-              showToast(err instanceof Error ? err.message : "Could not save route", "err");
-            }
-          },
-        },
-        "Save Romy Route + Tunnel DNS"
-      );
-
-      replaceChildren(
-        outBox,
-        el(
-          "div",
-          { className: "status-row" },
-          el("strong", null, `Split-Tunnel Ready: ${r.interface_name}.conf`),
-          el(
-            "div",
-            { className: "connector-pills" },
-            pill(`table ${r.routing_table}`, "ok"),
-            r.primary_dns ? pill(`in-tunnel DNS: ${r.primary_dns}`, "info") : null
-          )
-        ),
-        el(
-          "div",
-          { className: "muted small" },
-          `Host /etc/resolv.conf & default route untouched. Peer: ${r.endpoint} · Tunnel IP: ${(r.addresses || []).join(", ")}`
-        ),
-        el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;margin:4px 0;" }, downloadBtn, saveRouteBtn),
-        el("div", { className: "small", style: "font-weight:600;margin-top:4px;" }, "Gentoo install & start commands:"),
-        el("pre", { className: "kb-hit-excerpt", style: "margin:2px 0 0 0;" }, (r.install_commands || []).join("\n"))
-      );
-      showToast(`Generated strict split-tunnel ${r.interface_name}.conf!`, "ok");
+      const res = await api.teardownWireGuard({ all: true });
+      showToast(res.message || "Staged full romy-wg* teardown.", "ok");
+      await loadConnectionsData();
+      if (res.auto_sync_active) {
+        pollConnectionsShortly();
+      }
     } catch (err) {
-      outBox.classList.add("hidden");
-      showToast(err instanceof Error ? err.message : "Split-tunnel conversion failed", "err");
+      showToast(err instanceof Error ? err.message : "Reset failed", "err");
     }
   });
 
@@ -2384,27 +2498,46 @@ function renderKBCCCredentials() {
   }
 
   // Render Live Active Split-Tunnel WireGuard Pool card inside Connections view
+  const autoBadge = byId("conn-wg-autosync-badge");
+  const autoOn = Boolean(state.wireguard?.auto_sync_active);
+  const pending = state.wireguard?.pending_staged || 0;
+  autoBadge.textContent = autoOn
+    ? "auto-sync: ON"
+    : pending > 0
+    ? `${pending} staged · run wg-sync`
+    : "auto-sync: manual";
+  autoBadge.className = autoOn ? "pill pill-ok" : pending > 0 ? "pill pill-warn" : "pill pill-unknown";
+
+  const syncNoteEl = byId("conn-wg-sync-note");
+  if (state.wireguard?.last_sync_note) {
+    syncNoteEl.textContent = `Last sync: ${state.wireguard.last_sync_note}`;
+    syncNoteEl.classList.remove("hidden");
+  } else {
+    syncNoteEl.classList.add("hidden");
+  }
+
   const poolBadge = byId("conn-wg-pool-badge");
   poolBadge.textContent = `${activeSplitWG.length} split-tunnel UP`;
   poolBadge.className = activeSplitWG.length > 0 ? "pill pill-ok" : "pill pill-warn";
   byId("conn-wg-summary").textContent =
     activeSplitWG.length >= 2
-      ? `Multi-route pool ready (${activeSplitWG.length} simultaneous split-tunnel routes). Romy can rotate outbound requests cleanly across them while keeping your workstation 100% off VPN.`
+      ? `Multi-route pool ready (${activeSplitWG.length} simultaneous split-tunnel routes). Romy rotates outbound requests cleanly across them while keeping your workstation 100% off VPN.`
       : activeSplitWG.length === 1
-      ? `1 split-tunnel WireGuard route active (${activeSplitWG[0].name}). Convert additional hide.me configs below (romy-wg1, romy-wg2…) to enable automatic multi-route pooling.`
+      ? `1 split-tunnel WireGuard route active (${activeSplitWG[0].name}). Drop additional hide.me configs below to enable automatic multi-route pooling.`
       : state.wireguard?.hint || "No active split-tunnel WireGuard interfaces detected yet.";
 
   const liveWrap = byId("conn-wg-live-list");
   if (wgIfaces.length === 0) {
     replaceChildren(
       liveWrap,
-      el("div", { className: "muted small" }, "No host WireGuard interfaces detected yet. Convert a hide.me .conf below and run sudo wg-quick up romy-wg0.")
+      el("div", { className: "muted small" }, "No host WireGuard interfaces detected yet. Drop your hide.me .conf files below.")
     );
   } else {
     replaceChildren(
       liveWrap,
-      ...wgIfaces.map((/** @type {any} */ iface) =>
-        el(
+      ...wgIfaces.map((/** @type {any} */ iface) => {
+        const isManaged = /^romy-wg\d{1,2}$/.test(iface.name || "");
+        return el(
           "div",
           { className: "profile-item" },
           el(
@@ -2426,7 +2559,27 @@ function renderKBCCCredentials() {
                     ? "warn"
                     : "ok"
                   : "warn"
-              )
+              ),
+              isManaged
+                ? el(
+                    "button",
+                    {
+                      type: "button",
+                      className: "btn btn-danger btn-sm",
+                      onClick: async () => {
+                        if (!window.confirm(`Tear down and remove ${iface.name}?`)) return;
+                        try {
+                          const res = await api.teardownWireGuard({ interface: iface.name });
+                          showToast(res.message || `Staged teardown for ${iface.name}.`, "ok");
+                          await loadConnectionsData();
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : "Teardown failed", "err");
+                        }
+                      },
+                    },
+                    "Teardown"
+                  )
+                : null
             )
           ),
           el(
@@ -2434,8 +2587,8 @@ function renderKBCCCredentials() {
             { className: "muted small", style: "margin-top:4px;" },
             `${(iface.addresses || []).join(", ") || "no IP"} · MTU ${iface.mtu || "—"}`
           )
-        )
-      )
+        );
+      })
     );
   }
 

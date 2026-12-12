@@ -29,12 +29,15 @@ type WireGuardInterface struct {
 // HostWireGuardStatus summarizes live host WireGuard interfaces and installed
 // Gentoo/Linux WireGuard utilities so Romy-Face can offer fail-closed routing.
 type HostWireGuardStatus struct {
-	Interfaces   []WireGuardInterface `json:"interfaces"`
-	ActiveCount  int                  `json:"active_count"`
-	HasWG        bool                 `json:"has_wg"`
-	HasWGQuick   bool                 `json:"has_wg_quick"`
-	HasHideMeCLI bool                 `json:"has_hideme_cli"`
-	Hint         string               `json:"hint"`
+	Interfaces     []WireGuardInterface `json:"interfaces"`
+	ActiveCount    int                  `json:"active_count"`
+	HasWG          bool                 `json:"has_wg"`
+	HasWGQuick     bool                 `json:"has_wg_quick"`
+	HasHideMeCLI   bool                 `json:"has_hideme_cli"`
+	AutoSyncActive bool                 `json:"auto_sync_active"`
+	PendingStaged  int                  `json:"pending_staged"`
+	LastSyncNote   string               `json:"last_sync_note,omitempty"`
+	Hint           string               `json:"hint"`
 }
 
 // DetectHostWireGuard inspects local Linux network interfaces (read-only,
@@ -51,6 +54,14 @@ func DetectHostWireGuard(ctx context.Context) HostWireGuardStatus {
 	}
 	if _, err := exec.LookPath("hide.me"); err == nil {
 		st.HasHideMeCLI = true
+	}
+	if scPath, err := exec.LookPath("systemctl"); err == nil {
+		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		out, err := exec.CommandContext(cctx, scPath, "is-active", "romy-wg-sync.path").Output()
+		cancel()
+		if err == nil && strings.TrimSpace(string(out)) == "active" {
+			st.AutoSyncActive = true
+		}
 	}
 
 	wgNames := detectKernelWireGuardNames(ctx)

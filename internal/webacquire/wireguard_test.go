@@ -132,4 +132,11 @@ Endpoint = nl.hideservers.net:51820
 	if res3.RoutingTable != 51823 || !strings.Contains(res3.ConfigText, "lookup 51823 priority 10013") {
 		t.Fatalf("expected non-colliding table 51823 / priority 10013, got table=%d:\n%s", res3.RoutingTable, res3.ConfigText)
 	}
+	if err := ValidateSplitTunnelConfig(res3.ConfigText); err != nil {
+		t.Fatalf("expected converted config to pass ValidateSplitTunnelConfig: %v", err)
+	}
+	// Raw unmodified config (with DNS= and without Table=5182x) MUST be rejected!
+	if err := ValidateSplitTunnelConfig(sample); err == nil {
+		t.Fatalf("expected raw non-split-tunnel config to be rejected by ValidateSplitTunnelConfig")
+	}
 }

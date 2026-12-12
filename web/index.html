@@ -384,46 +384,68 @@
         </header>
 
         <div class="conn-grid">
-          <!-- LEFT COLUMN: Live WireGuard Pool + Split-Tunnel Converter -->
+          <!-- LEFT COLUMN: Live WireGuard Pool + Multi-File Drag & Drop Batch Importer -->
           <div class="kb-cc-col">
             <!-- 1. Live Host Split-Tunnel WireGuard Interfaces -->
             <div class="card">
               <div class="card-header">
                 <h3>Active Split-Tunnel WireGuard Pool</h3>
-                <span class="pill pill-ok" id="conn-wg-pool-badge">0 UP</span>
+                <div class="connector-pills">
+                  <span class="pill pill-unknown" id="conn-wg-autosync-badge">auto-sync: off</span>
+                  <span class="pill pill-ok" id="conn-wg-pool-badge">0 UP</span>
+                  <button type="button" class="btn btn-danger btn-sm" id="conn-wg-reset-all-btn" title="Tear down and clean up all romy-wg* routes">Reset All romy-wg*</button>
+                </div>
               </div>
               <p class="muted small" id="conn-wg-summary" style="margin:0 0 10px 0;">Scanning host WireGuard interfaces…</p>
+              <div id="conn-wg-sync-note" class="muted small hidden" style="margin-bottom:8px;"></div>
               <div id="conn-wg-live-list"></div>
             </div>
 
-            <!-- 2. Convert hide.me WireGuard .conf -> Romy-Only Split-Tunnel -->
+            <!-- 2. Multi-File Drag & Drop hide.me WireGuard Batch Importer -->
             <div class="card">
               <div class="card-header">
-                <h3>Convert hide.me WireGuard <code>.conf</code> → Split-Tunnel</h3>
-                <span class="pill pill-purple">workstation untouched</span>
+                <h3>Drop hide.me WireGuard <code>.conf</code> Files (Batch)</h3>
+                <span class="pill pill-purple">split-tunnel always</span>
               </div>
               <p class="muted small" style="margin:0 0 10px 0;">
-                Converts any hide.me Static WireGuard <code>.conf</code> locally in memory (private key is <strong>never</strong> saved or logged). Automatically assigns isolated routing tables (<code>romy-wg0</code> → <code>51820</code>, <code>romy-wg1</code> → <code>51821</code>, …) and strips host <code>DNS =</code> so you can safely run multiple simultaneous hide.me routes for Romy without touching your workstation.
+                Drag &amp; drop (or select) all your downloaded hide.me Static WireGuard <code>.conf</code> files at once (up to 16). Romy converts every file to strict isolated split-tunnel tables (<code>51820+</code>), strips host <code>DNS =</code>, saves routes + tunnel DNS, and stages them for automatic activation via <code>romy-wg-sync.path</code> (or <code>sudo romy-provision wg-sync</code>).
               </p>
-              <div class="inline-field">
-                <div class="field">
-                  <label for="kbcc-wg-file">Load .conf File</label>
-                  <input id="kbcc-wg-file" type="file" accept=".conf,.txt" />
-                </div>
-                <div class="field">
-                  <label for="kbcc-wg-ifname">Interface Name (auto-numbered)</label>
-                  <input id="kbcc-wg-ifname" type="text" value="romy-wg0" maxlength="15" placeholder="romy-wg0, romy-wg1..." />
-                </div>
+
+              <div id="wg-dropzone" class="wg-dropzone" tabindex="0" role="button" aria-label="Drop WireGuard .conf files here or click to select">
+                <strong>Drop 1–16 hide.me <code>.conf</code> files here</strong>
+                <span class="muted small">or click to browse and multi-select your downloaded configs</span>
+                <input id="kbcc-wg-files" type="file" accept=".conf,.txt" multiple class="hidden" />
               </div>
-              <div class="field">
-                <label for="kbcc-wg-raw">Or Paste hide.me WireGuard .conf</label>
-                <textarea id="kbcc-wg-raw" rows="4" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.x.y.z/32&#10;DNS = 10.x.y.1&#10;&#10;[Peer]&#10;..."></textarea>
-              </div>
+
+              <div id="wg-queued-files" class="wg-queued-list hidden"></div>
+
+              <label class="checkbox-label" style="margin:10px 0;">
+                <input type="checkbox" id="wg-replace-existing" checked />
+                <span>Start fresh from <code>romy-wg0</code> (replace any previous <code>romy-wg*</code> layout)</span>
+              </label>
+
               <div class="form-actions">
-                <span class="muted small">Always split-tunnel only — no workstation override option.</span>
-                <button type="button" class="btn btn-primary btn-sm" id="kbcc-wg-convert-btn">Generate Split-Tunnel Config</button>
+                <button type="button" class="btn btn-secondary btn-sm hidden" id="wg-clear-queue-btn">Clear Selection</button>
+                <button type="button" class="btn btn-primary btn-sm" id="kbcc-wg-batch-btn" disabled>Convert, Save &amp; Stage All</button>
               </div>
+
               <div id="kbcc-wg-conv-result" class="kb-preview-box hidden"></div>
+
+              <details class="kb-subsection">
+                <summary style="cursor:pointer;color:var(--text-muted);font-size:12px;">Or paste a single WireGuard <code>.conf</code> manually</summary>
+                <div class="field" style="margin-top:8px;">
+                  <label for="kbcc-wg-ifname">Interface Name</label>
+                  <input id="kbcc-wg-ifname" type="text" value="romy-wg0" maxlength="15" placeholder="romy-wg0" />
+                </div>
+                <div class="field">
+                  <label for="kbcc-wg-raw">WireGuard .conf text</label>
+                  <textarea id="kbcc-wg-raw" rows="4" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.x.y.z/32&#10;DNS = 10.x.y.1&#10;&#10;[Peer]&#10;..."></textarea>
+                </div>
+                <div class="form-actions">
+                  <span class="muted small">Stages &amp; saves route automatically.</span>
+                  <button type="button" class="btn btn-secondary btn-sm" id="kbcc-wg-convert-btn">Stage Pasted Config</button>
+                </div>
+              </details>
             </div>
           </div>
 

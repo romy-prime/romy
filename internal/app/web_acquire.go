@@ -2,8 +2,12 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -12,6 +16,8 @@ import (
 	"romy/internal/memory"
 	"romy/internal/webacquire"
 )
+
+var managedWGIfaceRe = regexp.MustCompile(`^romy-wg[0-9]{1,2}$`)
 
 // WebCrawlJobView combines Romy's durable Job metadata with live acquisition
 // progress and the transparent URL audit log.
@@ -52,8 +58,34 @@ func (s *Service) TestCredential(ctx context.Context, id string) (string, error)
 	return webacquire.TestProxyProfile(ctx, &prof)
 }
 
+func (s *Service) wireguardStagingDir() string {
+	if s == nil || strings.TrimSpace(s.stateDir) == "" {
+		return ""
+	}
+	return filepath.Join(s.stateDir, "wireguard-staging")
+}
+
 func (s *Service) HostWireGuardStatus(ctx context.Context) webacquire.HostWireGuardStatus {
-	return webacquire.DetectHostWireGuard(ctx)
+	st := webacquire.DetectHostWireGuard(ctx)
+	if dir := s.wireguardStagingDir(); dir != "" {
+		if entries, err := os.ReadDir(dir); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() {
+					st.PendingStaged++
+				}
+			}
+		}
+		statusPath := filepath.Join(s.stateDir, "wireguard-sync-status.json")
+		if raw, err := os.ReadFile(statusPath); err == nil {
+			var receipt struct {
+				Message string `json:"message"`
+			}
+			if json.Unmarshal(raw, &receipt) == nil && receipt.Message != "" {
+				st.LastSyncNote = receipt.Message
+			}
+		}
+	}
+	return st
 }
 
 // ConvertWireGuardSplitTunnel transforms a standard hide.me / WireGuard .conf
@@ -61,6 +93,200 @@ func (s *Service) HostWireGuardStatus(ctx context.Context) webacquire.HostWireGu
 // (never persisting or logging the private key).
 func (s *Service) ConvertWireGuardSplitTunnel(req webacquire.SplitTunnelConvertRequest) (webacquire.SplitTunnelConvertResult, error) {
 	return webacquire.ConvertToRomySplitTunnelConfig(req)
+}
+
+// StageWireGuardSplitTunnelBatch converts 1..16 dropped provider WireGuard .conf
+// files into strict Romy-only split-tunnel configs, saves each route + extracted
+// tunnel DNS into Romy's route store, and stages the .conf files into
+// <stateDir>/wireguard-staging/ (0700/0600) for automatic activation by
+// romy-wg-sync.path (or manual `sudo romy-provision wg-sync`).
+func (s *Service) StageWireGuardSplitTunnelBatch(ctx context.Context, req webacquire.SplitTunnelBatchRequest) (webacquire.SplitTunnelBatchResult, error) {
+	if len(req.Files) == 0 {
+		return webacquire.SplitTunnelBatchResult{}, errors.New("at least one WireGuard .conf file is required")
+	}
+	if len(req.Files) > 16 {
+		return webacquire.SplitTunnelBatchResult{}, errors.New("maximum 16 WireGuard configs per batch")
+	}
+	stagingDir := s.wireguardStagingDir()
+	if stagingDir == "" {
+		return webacquire.SplitTunnelBatchResult{}, errors.New("Romy Core state directory is not configured for staging")
+	}
+	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
+		return webacquire.SplitTunnelBatchResult{}, fmt.Errorf("create WireGuard staging dir: %w", err)
+	}
+
+	taken := map[string]bool{}
+	if !req.ReplaceExisting {
+		st := webacquire.DetectHostWireGuard(ctx)
+		for _, iface := range st.Interfaces {
+			taken[iface.Name] = true
+		}
+		if s.Credentials != nil {
+			for _, p := range s.Credentials.List() {
+				if p.Kind == credentials.KindWireGuardIface && p.Endpoint != "" {
+					taken[p.Endpoint] = true
+				}
+			}
+		}
+	}
+
+	nextIdx := req.StartIndex
+	if nextIdx < 0 || req.ReplaceExisting {
+		nextIdx = 0
+	}
+	allocIface := func() (string, error) {
+		for nextIdx < 32 {
+			cand := fmt.Sprintf("romy-wg%d", nextIdx)
+			nextIdx++
+			if !taken[cand] {
+				taken[cand] = true
+				return cand, nil
+			}
+		}
+		return "", errors.New("no free romy-wgN interface slot available (enable Replace Existing to reset from romy-wg0)")
+	}
+
+	type prepared struct {
+		entry webacquire.SplitTunnelBatchEntry
+		text  string
+	}
+	items := make([]prepared, 0, len(req.Files))
+	for i, f := range req.Files {
+		ifaceName, err := allocIface()
+		if err != nil {
+			return webacquire.SplitTunnelBatchResult{}, err
+		}
+		conv, err := webacquire.ConvertToRomySplitTunnelConfig(webacquire.SplitTunnelConvertRequest{
+			RawConfig:     f.RawConfig,
+			InterfaceName: ifaceName,
+		})
+		if err != nil {
+			label := strings.TrimSpace(f.Filename)
+			if label == "" {
+				label = fmt.Sprintf("file #%d", i+1)
+			}
+			return webacquire.SplitTunnelBatchResult{}, fmt.Errorf("%s: %w", label, err)
+		}
+		if err := webacquire.ValidateSplitTunnelConfig(conv.ConfigText); err != nil {
+			return webacquire.SplitTunnelBatchResult{}, err
+		}
+		profName := webacquire.FriendlyRouteName(f.Filename, conv.Endpoint, conv.InterfaceName)
+		items = append(items, prepared{
+			entry: webacquire.SplitTunnelBatchEntry{
+				SourceFilename: strings.TrimSpace(f.Filename),
+				ProfileName:    profName,
+				InterfaceName:  conv.InterfaceName,
+				RoutingTable:   conv.RoutingTable,
+				Addresses:      conv.Addresses,
+				PrimaryDNS:     conv.PrimaryDNS,
+				Endpoint:       conv.Endpoint,
+			},
+			text: conv.ConfigText,
+		})
+	}
+
+	// If replacing existing layout, clear previously saved managed romy-wg* routes first.
+	if req.ReplaceExisting && s.Credentials != nil {
+		for _, p := range s.Credentials.List() {
+			if p.Kind == credentials.KindWireGuardIface && managedWGIfaceRe.MatchString(p.Endpoint) {
+				_ = s.Credentials.Delete(p.ID)
+			}
+		}
+		// Clear any stale staging entries so the new batch is atomic.
+		if oldEntries, err := os.ReadDir(stagingDir); err == nil {
+			for _, e := range oldEntries {
+				if !e.IsDir() {
+					_ = os.Remove(filepath.Join(stagingDir, e.Name()))
+				}
+			}
+		}
+		if err := os.WriteFile(filepath.Join(stagingDir, "replace.flag"), []byte("1\n"), 0o600); err != nil {
+			return webacquire.SplitTunnelBatchResult{}, fmt.Errorf("write replace marker: %w", err)
+		}
+	}
+
+	outEntries := make([]webacquire.SplitTunnelBatchEntry, 0, len(items))
+	for _, item := range items {
+		target := filepath.Join(stagingDir, item.entry.InterfaceName+".conf")
+		if err := os.WriteFile(target, []byte(item.text), 0o600); err != nil {
+			return webacquire.SplitTunnelBatchResult{}, fmt.Errorf("stage %s: %w", item.entry.InterfaceName, err)
+		}
+		if s.Credentials != nil {
+			_, _ = s.Credentials.Put(credentials.ProfileInput{
+				ID:        item.entry.InterfaceName,
+				Name:      item.entry.ProfileName,
+				Provider:  "hide.me",
+				Kind:      credentials.KindWireGuardIface,
+				Endpoint:  item.entry.InterfaceName,
+				TunnelDNS: item.entry.PrimaryDNS,
+				Notes:     fmt.Sprintf("Split-tunnel table %d · %s", item.entry.RoutingTable, item.entry.Endpoint),
+			})
+		}
+		outEntries = append(outEntries, item.entry)
+	}
+
+	st := s.HostWireGuardStatus(ctx)
+	return webacquire.SplitTunnelBatchResult{
+		Entries:         outEntries,
+		StagedDir:       stagingDir,
+		ReplaceExisting: req.ReplaceExisting,
+		AutoSyncActive:  st.AutoSyncActive,
+		ActivateCommand: "sudo romy-provision wg-sync",
+		EnableAutoCmds: []string{
+			"sudo systemctl daemon-reload && sudo systemctl enable --now romy-wg-sync.path",
+		},
+	}, nil
+}
+
+// StageWireGuardTeardown stages clean teardown of one managed romy-wgN interface
+// (or all romy-wg* interfaces when all == true) and removes matching saved routes.
+func (s *Service) StageWireGuardTeardown(ctx context.Context, iface string, all bool) (map[string]any, error) {
+	stagingDir := s.wireguardStagingDir()
+	if stagingDir == "" {
+		return nil, errors.New("Romy Core state directory is not configured for staging")
+	}
+	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create WireGuard staging dir: %w", err)
+	}
+	if all {
+		if s.Credentials != nil {
+			for _, p := range s.Credentials.List() {
+				if p.Kind == credentials.KindWireGuardIface && managedWGIfaceRe.MatchString(p.Endpoint) {
+					_ = s.Credentials.Delete(p.ID)
+				}
+			}
+		}
+		if err := os.WriteFile(filepath.Join(stagingDir, "remove-all.req"), []byte("1\n"), 0o600); err != nil {
+			return nil, fmt.Errorf("stage remove-all request: %w", err)
+		}
+	} else {
+		iface = strings.TrimSpace(iface)
+		if !managedWGIfaceRe.MatchString(iface) {
+			return nil, fmt.Errorf("can only tear down Romy-managed romy-wgN interfaces, got %q", iface)
+		}
+		if s.Credentials != nil {
+			for _, p := range s.Credentials.List() {
+				if p.Kind == credentials.KindWireGuardIface && p.Endpoint == iface {
+					_ = s.Credentials.Delete(p.ID)
+				}
+			}
+		}
+		if err := os.WriteFile(filepath.Join(stagingDir, "remove-"+iface+".req"), []byte("1\n"), 0o600); err != nil {
+			return nil, fmt.Errorf("stage teardown for %s: %w", iface, err)
+		}
+	}
+	st := s.HostWireGuardStatus(ctx)
+	return map[string]any{
+		"ok":               true,
+		"auto_sync_active": st.AutoSyncActive,
+		"activate_command": "sudo romy-provision wg-sync",
+		"message": func() string {
+			if st.AutoSyncActive {
+				return "Teardown staged — romy-wg-sync.path will bring down and clean up automatically in a moment."
+			}
+			return "Teardown staged — run `sudo romy-provision wg-sync` (or enable romy-wg-sync.path for automatic teardown)."
+		}(),
+	}, nil
 }
 
 func (s *Service) resolveWebRoute(req webacquire.CrawlRequest) (*credentials.ResolvedProfile, error) {

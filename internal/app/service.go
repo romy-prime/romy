@@ -111,6 +111,9 @@ func NewServiceWithAdapters(configPath, jobsPath string, providerAdapters []prov
 	if err != nil {
 		return nil, fmt.Errorf("initialize SQLite session store: %w", err)
 	}
+	if stateDir != "" {
+		_ = os.MkdirAll(filepath.Join(stateDir, "wireguard-staging"), 0o700)
+	}
 	credStore, err := credentials.Open(stateDir)
 	if err != nil {
 		_ = sessionStore.Close()

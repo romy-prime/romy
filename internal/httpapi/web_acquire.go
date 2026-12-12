@@ -43,6 +43,44 @@ func (s *Server) convertWireGuardSplitTunnel(w http.ResponseWriter, r *http.Requ
 	})
 }
 
+func (s *Server) stageWireGuardSplitTunnelBatch(w http.ResponseWriter, r *http.Request) {
+	var req webacquire.SplitTunnelBatchRequest
+	if err := decodeBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	res, err := s.app.StageWireGuardSplitTunnelBatch(ctx, req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"ok":     true,
+		"result": res,
+	})
+}
+
+func (s *Server) teardownWireGuard(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Interface string `json:"interface"`
+		All       bool   `json:"all"`
+	}
+	if err := decodeBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	out, err := s.app.StageWireGuardTeardown(ctx, req.Interface, req.All)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 func (s *Server) putCredential(w http.ResponseWriter, r *http.Request) {
 	var in credentials.ProfileInput
 	if err := decodeBody(w, r, &in); err != nil {
