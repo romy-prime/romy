@@ -145,3 +145,31 @@ func TestReassignManagedComfyPortUpdatesBackendAndRuntimeArgs(t *testing.T) {
 		t.Fatalf("expected --port 8189 in runtime args, got %v", snap.Runtime.Providers[0].Args)
 	}
 }
+
+func TestRepairKnownTechTyposAndProofreadGuard(t *testing.T) {
+	gotPinout := repairKnownTechTypos("hey romy can you give me teh opinout for teh MSP3526 3.5 inch module")
+	wantPinout := "hey romy can you give me the pinout for the MSP3526 3.5 inch module"
+	if gotPinout != wantPinout {
+		t.Fatalf("repairKnownTechTypos pinout = %q, want %q", gotPinout, wantPinout)
+	}
+
+	gotGentoo := repairKnownTechTypos("can you tell me teh correct way to add a use flag cahnge to getnoo-kernel")
+	wantGentoo := "can you tell me the correct way to add a use flag change to gentoo-kernel"
+	if gotGentoo != wantGentoo {
+		t.Fatalf("repairKnownTechTypos gentoo = %q, want %q", gotGentoo, wantGentoo)
+	}
+
+	// Never corrupt real English words like "opinion" or "postage" or "merge".
+	untouched := "Give me your opinion on postage and git merge"
+	if got := repairKnownTechTypos(untouched); got != untouched {
+		t.Fatalf("repairKnownTechTypos altered valid words: got %q, want %q", got, untouched)
+	}
+
+	// Typo-filled questions must NEVER trigger explicit proofread mode.
+	if looksLikeExplicitProofreadRequest("hey romy can you give me teh opinout for teh MSP3526 3.5 inch module") {
+		t.Fatal("typo-filled pinout question must not match explicit proofread request")
+	}
+	if !looksLikeExplicitProofreadRequest("Please proofread this email for grammar") {
+		t.Fatal("explicit proofread request must match")
+	}
+}

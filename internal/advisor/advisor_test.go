@@ -168,3 +168,49 @@ func TestSynthesizeAndEvaluateDynamicOllamaModel(t *testing.T) {
 		t.Fatal("incomplete .part checkpoint must not be marked as installed")
 	}
 }
+
+func TestCoachPrefersVRAMFit8BOnCUDAOverCoachModelAndSlowVulkanMixtral(t *testing.T) {
+	sizes := map[string]uint64{
+		"qwen2.5:3b":             1929912432,
+		"llama3.1:8b":            4920753328,
+		"dolphin-llama3:latest":  4661235994,
+		"gemma4:latest":          6583656505,
+		"qwen2.5:14b":            8988124069,
+		"qwen2.5:32b":            19851349669,
+		"dolphin-mixtral:latest": 26443614406,
+	}
+	installed := []string{
+		"qwen2.5:3b", "llama3.1:8b", "dolphin-llama3:latest",
+		"gemma4:latest", "qwen2.5:14b", "qwen2.5:32b", "dolphin-mixtral:latest",
+	}
+	pipes := []LivePipe{
+		{
+			BackendID: "ollama-local", DisplayLabel: "Ollama (local) [CUDA]", Provider: "ollama", ComputeTag: "CUDA",
+			State: "running", Managed: true, Enabled: true, VRAMBytes: 8 * giB,
+			// Coach model qwen2.5:3b is warm on CUDA — this must NOT mark CUDA busy!
+			ActiveModelCount: 1, ActiveModels: []string{"qwen2.5:3b"},
+			InstalledModels: installed, ModelSizes: sizes, SupportedPipelines: []string{"chat.general", "code.assist", "text.proofread"},
+		},
+		{
+			BackendID: "ollama-vulkan", DisplayLabel: "Ollama (:11435) [Vulkan]", Provider: "ollama", ComputeTag: "Vulkan",
+			State: "running", Managed: true, Enabled: true,
+			ActiveModelCount: 1, ActiveModels: []string{"dolphin-mixtral:latest"},
+			InstalledModels: installed, ModelSizes: sizes, SupportedPipelines: []string{"chat.general", "code.assist", "text.proofread"},
+		},
+		{
+			BackendID: "ollama-cpu", DisplayLabel: "Ollama (:11436) [CPU]", Provider: "ollama", ComputeTag: "CPU",
+			State: "running", Managed: true, Enabled: true,
+			ActiveModelCount: 0,
+			InstalledModels:  installed, ModelSizes: sizes, SupportedPipelines: []string{"chat.general", "code.assist", "text.proofread"},
+		},
+	}
+
+	advice := RecommendForTask("chat.general", pipes, "ollama-local", "qwen2.5:3b")
+	if !advice.HasRecommendation {
+		t.Fatalf("expected recommendation, got %+v", advice)
+	}
+	if advice.RecommendedBackendID != "ollama-local" || advice.RecommendedModel != "llama3.1:8b" {
+		t.Fatalf("expected CUDA llama3.1:8b (4.9 GiB VRAM-fit), got %s / %s (%s)",
+			advice.RecommendedBackendID, advice.RecommendedModel, advice.RecommendedReason)
+	}
+}

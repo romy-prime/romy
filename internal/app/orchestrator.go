@@ -32,20 +32,32 @@ func (s *Service) resolveOrchestratedPipeline(
 	prompt := extractLatestUserText(req)
 	effectivePrompt = prompt
 
-	// 1. Run Coach's fast single-pass input cleaner & intent router whenever a
+	// 1. Apply deterministic tech/typo pre-cleaning so obvious slips like
+	// "opinout" -> "pinout" or "getnoo-kernel" -> "gentoo-kernel" can never be
+	// misread by Coach or the answering LLM as "opinion" or "noo-kernel".
+	preCleaned := prompt
+	cleanedApplied := false
+	if prompt != "" && !strings.Contains(prompt, "```") && !looksLikeExplicitProofreadRequest(prompt) {
+		if fixed := repairKnownTechTypos(prompt); fixed != "" && fixed != prompt {
+			preCleaned = fixed
+			effectivePrompt = fixed
+			cleanedApplied = true
+		}
+	}
+
+	// 2. Run Coach's fast single-pass input cleaner & intent router whenever a
 	// managed Coach model is available (preserves original verbatim on code
 	// blocks and explicit proofreading requests).
-	intentPipeline, intentLabel := classifyUserIntent(prompt)
-	cleanedApplied := false
+	intentPipeline, intentLabel := classifyUserIntent(preCleaned)
 
-	if prompt != "" && !strings.Contains(prompt, "```") {
-		if llmIntent, llmLabel, cleanedText, cleanedImgPrompt, ok := s.coachNormalizeAndRoute(ctx, prompt, refreshedEvals); ok {
+	if preCleaned != "" && !strings.Contains(preCleaned, "```") {
+		if llmIntent, llmLabel, cleanedText, cleanedImgPrompt, ok := s.coachNormalizeAndRoute(ctx, preCleaned, refreshedEvals); ok {
 			intentPipeline = llmIntent
 			intentLabel = llmLabel
 			if intentPipeline == "media.image.generate" && cleanedImgPrompt != "" {
 				effectivePrompt = cleanedImgPrompt
 				cleanedApplied = true
-			} else if intentPipeline != "text.proofread" && cleanedText != "" && !strings.EqualFold(cleanedText, prompt) {
+			} else if intentPipeline != "text.proofread" && cleanedText != "" && !strings.EqualFold(cleanedText, preCleaned) {
 				effectivePrompt = cleanedText
 				cleanedApplied = true
 			}
@@ -133,8 +145,10 @@ func (s *Service) resolveOrchestratedPipeline(
 	}
 
 	// Consult Coach live workload advisor so busy pipes are avoided automatically.
-	if strings.TrimSpace(req.BackendID) == "" && strings.TrimSpace(req.Model) == "" && effectivePrompt != "" {
-		advice := s.AdvisorRecommend(ctx, effectivePrompt)
+	// Pass the resolved pipeline ID directly so AdvisorRecommend scores models for
+	// the exact pipeline Coach chose rather than re-inferring from raw text.
+	if strings.TrimSpace(req.BackendID) == "" && strings.TrimSpace(req.Model) == "" {
+		advice := s.AdvisorRecommend(ctx, chosenEval.Pipeline.ID)
 		if advice.HasRecommendation && advice.RecommendedBackendID != "" {
 			for _, cand := range chosenEval.Candidates {
 				if !cand.Suitable {
@@ -192,12 +206,12 @@ func (s *Service) coachNormalizeAndRoute(
 				Content: `You are Romy's input cleaner and intent router. Return ONE valid JSON object only, with no markdown or commentary:
 {"intent":"chat"|"code"|"proofread"|"image","cleaned_prompt":"","image_prompt":""}
 Rules:
-1. "cleaned_prompt": fix obvious typos and spelling mistakes in the user's message (e.g. "inmage"->"image", "teh"->"the") while strictly preserving exact meaning, tone, file paths, commands, URLs, and technical terms. Do not answer the question.
+1. "cleaned_prompt": fix obvious typos and spelling mistakes in the user's message (e.g. "inmage"->"image", "teh"->"the", "opinout"->"pinout", "getnoo-kernel"->"gentoo-kernel") while strictly preserving exact meaning, tone, file paths, package names, part numbers, commands, URLs, and technical terms. Never replace a technical term with an unrelated word (e.g. do NOT turn "opinout" into "opinion"). Do not answer the question.
 2. "intent":
    - "image": whenever the user asks to generate, draw, paint, render, create, make, or visualize a picture/image/photo/scene/artwork (even with typos). Put a clean, vivid visual prompt in "image_prompt".
    - "code": asking to write, fix, debug, explain, or refactor code or scripts.
-   - "proofread": explicitly asking to proofread, spell-check, or copy-edit supplied text.
-   - "chat": everything else.
+   - "proofread": ONLY when the user EXPLICITLY asks to proofread, spell-check, grammar-check, or copy-edit supplied text. NEVER choose "proofread" just because the user's question contains typos!
+   - "chat": everything else (including questions with typos).
 Output valid JSON only.`,
 			},
 			{
@@ -238,6 +252,11 @@ Output valid JSON only.`,
 	case "code":
 		return "code.assist", "coding" + overflowSuffix, cleaned, "", true
 	case "proofread":
+		// Guard against small Coach models mistaking a typo-filled question for a
+		// proofreading request (which would suppress memory/KB recall!).
+		if !looksLikeExplicitProofreadRequest(prompt) {
+			return "chat.general", "conversation" + overflowSuffix, cleaned, "", true
+		}
 		return "text.proofread", "proofreading" + overflowSuffix, prompt, "", true
 	case "chat":
 		return "chat.general", "conversation" + overflowSuffix, cleaned, "", true
@@ -557,7 +576,7 @@ func classifyUserIntent(prompt string) (pipelineID string, label string) {
 		return "media.image.generate", "image request"
 	}
 
-	if containsAnyWord(low, "proofread", "grammar", "spell check", "spellcheck", "copy edit", "fix typos", "polish this text") {
+	if looksLikeExplicitProofreadRequest(low) {
 		return "text.proofread", "proofreading"
 	}
 
@@ -566,6 +585,140 @@ func classifyUserIntent(prompt string) (pipelineID string, label string) {
 	}
 
 	return "chat.general", "conversation"
+}
+
+func looksLikeExplicitProofreadRequest(prompt string) bool {
+	low := strings.ToLower(strings.TrimSpace(prompt))
+	return containsAnyWord(
+		low,
+		"proofread", "proof read", "grammar", "spell check", "spellcheck",
+		"copy edit", "copy-edit", "fix typos", "fix my typos", "polish this text",
+		"edit this text", "check my grammar",
+	)
+}
+
+var exactCommonTypos = map[string]string{
+	"teh":      "the",
+	"taht":     "that",
+	"jsut":     "just",
+	"cahnge":   "change",
+	"chagne":   "change",
+	"witht":    "with",
+	"dadapter": "adapter",
+	"opinout":  "pinout",
+	"getnoo":   "gentoo",
+}
+
+var fuzzyTechTerms = []string{
+	"pinout", "gentoo", "portage", "schematic", "datasheet",
+	"wireguard", "wireless", "bluetooth", "firmware", "ethernet",
+}
+
+var neverRewriteWords = map[string]bool{
+	"pinot": true, "postage": true, "opinion": true, "opinions": true,
+	"merge": true, "merged": true, "point": true, "points": true,
+}
+
+// repairKnownTechTypos fixes unambiguous technical/typing slips (including
+// single adjacent transpositions like "getnoo" -> "gentoo" and 1-char inserts
+// like "opinout" -> "pinout") inside hyphenated or standalone words without
+// altering valid English words or code identifiers.
+func repairKnownTechTypos(prompt string) string {
+	var out strings.Builder
+	out.Grow(len(prompt))
+	i := 0
+	for i < len(prompt) {
+		if !isASCIIWordByte(prompt[i]) {
+			out.WriteByte(prompt[i])
+			i++
+			continue
+		}
+		start := i
+		for i < len(prompt) && isASCIIWordByte(prompt[i]) {
+			i++
+		}
+		word := prompt[start:i]
+		out.WriteString(repairSingleWord(word))
+	}
+	return out.String()
+}
+
+func isASCIIWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func repairSingleWord(word string) string {
+	low := strings.ToLower(word)
+	if len(low) < 3 || neverRewriteWords[low] {
+		return word
+	}
+	if fixed, ok := exactCommonTypos[low]; ok {
+		return matchLeadCase(word, fixed)
+	}
+	if len(low) >= 5 {
+		for _, term := range fuzzyTechTerms {
+			if low == term {
+				return word
+			}
+			if damerauDistAtMostOne(low, term) {
+				return matchLeadCase(word, term)
+			}
+		}
+	}
+	return word
+}
+
+func matchLeadCase(orig, replacement string) string {
+	if orig == "" || replacement == "" {
+		return replacement
+	}
+	if orig[0] >= 'A' && orig[0] <= 'Z' {
+		if strings.ToUpper(orig) == orig && len(orig) > 1 {
+			return strings.ToUpper(replacement)
+		}
+		return strings.ToUpper(replacement[:1]) + replacement[1:]
+	}
+	return replacement
+}
+
+// damerauDistAtMostOne returns true when ASCII strings a and b differ by at
+// most 1 insertion, deletion, substitution, or adjacent-character swap.
+func damerauDistAtMostOne(a, b string) bool {
+	la, lb := len(a), len(b)
+	diff := la - lb
+	if diff < -1 || diff > 1 {
+		return false
+	}
+	i, j, edits := 0, 0, 0
+	for i < la && j < lb {
+		if a[i] == b[j] {
+			i++
+			j++
+			continue
+		}
+		edits++
+		if edits > 1 {
+			return false
+		}
+		// Adjacent transposition (e.g. "getnoo" <-> "gentoo", "pniout" <-> "pinout")
+		if la == lb && i+1 < la && a[i] == b[j+1] && a[i+1] == b[j] {
+			i += 2
+			j += 2
+			continue
+		}
+		if la > lb {
+			i++
+		} else if lb > la {
+			j++
+		} else {
+			i++
+			j++
+		}
+	}
+	if i < la || j < lb {
+		edits++
+	}
+	return edits <= 1
 }
 
 func looksLikeImageRequest(low string) bool {

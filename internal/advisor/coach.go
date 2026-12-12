@@ -9,19 +9,21 @@ import (
 // LivePipe captures the live state and current workload of one Romy-managed
 // backend so Coach can choose the best pipe + model right now.
 type LivePipe struct {
-	BackendID          string   `json:"backend_id"`
-	Name               string   `json:"name"`
-	DisplayLabel       string   `json:"display_label"`
-	Provider           string   `json:"provider"`
-	ComputeTag         string   `json:"compute_tag"`
-	State              string   `json:"state"` // running, stopped, error, external
-	Managed            bool     `json:"managed"`
-	Enabled            bool     `json:"enabled"`
-	ActiveModelCount   int      `json:"active_model_count"`
-	ActiveModels       []string `json:"active_models,omitempty"`
-	ActiveVRAMBytes    int64    `json:"active_vram_bytes"`
-	InstalledModels    []string `json:"installed_models,omitempty"`
-	SupportedPipelines []string `json:"supported_pipelines,omitempty"`
+	BackendID          string            `json:"backend_id"`
+	Name               string            `json:"name"`
+	DisplayLabel       string            `json:"display_label"`
+	Provider           string            `json:"provider"`
+	ComputeTag         string            `json:"compute_tag"`
+	State              string            `json:"state"` // running, stopped, error, external
+	Managed            bool              `json:"managed"`
+	Enabled            bool              `json:"enabled"`
+	VRAMBytes          uint64            `json:"vram_bytes,omitempty"`
+	ActiveModelCount   int               `json:"active_model_count"`
+	ActiveModels       []string          `json:"active_models,omitempty"`
+	ActiveVRAMBytes    int64             `json:"active_vram_bytes"`
+	InstalledModels    []string          `json:"installed_models,omitempty"`
+	ModelSizes         map[string]uint64 `json:"model_sizes,omitempty"`
+	SupportedPipelines []string          `json:"supported_pipelines,omitempty"`
 }
 
 // ModelPipelinePairing maps one installed model on one Romy-managed pipe to a
@@ -190,17 +192,50 @@ func RecommendForTask(task string, pipes []LivePipe, coachBackendID, coachModel 
 				reasons = append(reasons, "stopped (needs start)")
 			}
 			isWarm := containsFold(p.ActiveModels, modelID)
+			otherBusyCount := countOtherActiveModels(p, modelID, coachBackendID, coachModel)
 			if isWarm {
 				// Already loaded in memory on this pipe — instant response!
 				score += 14
 				reasons = append(reasons, "already warm in memory")
-			} else if p.ActiveModelCount > 0 {
-				// Pipe is busy with a different model — prefer an idle pipe if available!
+			} else if otherBusyCount > 0 {
+				// Pipe is busy with a different non-Coach model — prefer an idle pipe if available!
 				score -= 20
-				reasons = append(reasons, fmt.Sprintf("busy (%d other model loaded)", p.ActiveModelCount))
+				reasons = append(reasons, fmt.Sprintf("busy (%d other model loaded)", otherBusyCount))
 			} else {
 				score += 12
-				reasons = append(reasons, "idle pipe")
+				if p.ActiveModelCount > 0 {
+					reasons = append(reasons, "ready (Coach cached)")
+				} else {
+					reasons = append(reasons, "idle pipe")
+				}
+			}
+
+			// Hardware VRAM-fit & interactive latency scoring so Coach automatically
+			// selects fast VRAM-resident 7B-8B models on 8 GiB GPUs instead of spilling
+			// 20-26 GiB models (e.g. mixtral / 32b) onto slow Vulkan/CPU RAM.
+			modelBytes := lookupModelSizeBytes(p, modelID)
+			if isDiscreteGPUPipe(tierLow) && p.VRAMBytes > 0 && modelBytes > 0 {
+				if modelBytes <= uint64(float64(p.VRAMBytes)*0.88) {
+					score += 18
+					reasons = append(reasons, "fits in VRAM")
+					if modelBytes <= 5500*miB {
+						score += 4
+					}
+				} else if modelBytes > p.VRAMBytes*2 {
+					score -= 42
+					reasons = append(reasons, "exceeds VRAM (heavy CPU spill)")
+				} else if modelBytes > p.VRAMBytes {
+					score -= 18
+					reasons = append(reasons, "exceeds VRAM (partial offload)")
+				}
+			} else if !isDiscreteGPUPipe(tierLow) && modelBytes > 0 {
+				if modelBytes >= 15*giB {
+					score -= 35
+					reasons = append(reasons, "very large model (slow on iGPU/CPU)")
+				} else if modelBytes >= 9*giB {
+					score -= 12
+					reasons = append(reasons, "large model for iGPU/CPU")
+				}
 			}
 
 			// Model specialization & capability fit
@@ -210,13 +245,13 @@ func RecommendForTask(task string, pipes []LivePipe, coachBackendID, coachModel 
 			} else if pipelineID == "code.assist" && isCodeModel(modelID) {
 				score += 35
 				reasons = append(reasons, "code-specialized model")
-			} else if pipelineID == "chat.general" && isCodeModel(modelID) {
+			} else if (pipelineID == "chat.general" || pipelineID == "text.proofread") && isCodeModel(modelID) {
 				score -= 18
-			} else if pipelineID == "chat.general" {
+			} else if pipelineID == "chat.general" || pipelineID == "text.proofread" {
 				score += 15
 				reasons = append(reasons, "general chat fit")
 				if coachModel != "" && strings.EqualFold(modelID, coachModel) {
-					score -= 10
+					score -= 12
 					reasons = append(reasons, "assigned Coach model (prefer larger chat LLM)")
 				}
 				score += chatCapabilitySizeBonus(modelID)
@@ -279,18 +314,88 @@ func containsFold(items []string, needle string) bool {
 	return false
 }
 
-func chatCapabilitySizeBonus(modelID string) int {
+func countOtherActiveModels(p LivePipe, candidateModel, coachBackendID, coachModel string) int {
+	if len(p.ActiveModels) == 0 {
+		return p.ActiveModelCount
+	}
+	count := 0
+	for _, am := range p.ActiveModels {
+		trimmed := strings.TrimSpace(am)
+		if trimmed == "" || strings.EqualFold(trimmed, strings.TrimSpace(candidateModel)) {
+			continue
+		}
+		// Holding the lightweight Coach model cached on its assigned pipe does not
+		// block interactive chat routing onto that fast GPU pipe.
+		if p.BackendID == coachBackendID && coachModel != "" && strings.EqualFold(trimmed, strings.TrimSpace(coachModel)) {
+			continue
+		}
+		count++
+	}
+	return count
+}
+
+func isDiscreteGPUPipe(tierLow string) bool {
+	return strings.Contains(tierLow, "cuda") || (strings.Contains(tierLow, "gpu") && !strings.Contains(tierLow, "igpu"))
+}
+
+func lookupModelSizeBytes(p LivePipe, modelID string) uint64 {
+	if len(p.ModelSizes) > 0 {
+		if sz, ok := p.ModelSizes[modelID]; ok && sz > 0 {
+			return sz
+		}
+		low := strings.ToLower(strings.TrimSpace(modelID))
+		for k, sz := range p.ModelSizes {
+			if sz > 0 && strings.EqualFold(strings.TrimSpace(k), low) {
+				return sz
+			}
+		}
+	}
 	l := strings.ToLower(modelID)
 	switch {
+	case strings.Contains(l, "mixtral") || strings.Contains(l, ":46b") || strings.Contains(l, ":47b"):
+		return 26 * giB
+	case strings.Contains(l, ":70b") || strings.Contains(l, ":72b"):
+		return 42 * giB
+	case strings.Contains(l, ":32b") || strings.Contains(l, ":33b") || strings.Contains(l, ":34b"):
+		return 20 * giB
+	case strings.Contains(l, ":24b") || strings.Contains(l, ":27b"):
+		return 16 * giB
+	case strings.Contains(l, ":14b") || strings.Contains(l, "gemma3n"):
+		return 9 * giB
+	case strings.Contains(l, ":12b"):
+		return 8 * giB
+	case strings.Contains(l, "gemma4"):
+		return 6500 * miB
+	case strings.Contains(l, ":7b") || strings.Contains(l, ":8b") || strings.Contains(l, ":9b") || strings.Contains(l, "llama3"):
+		return 4900 * miB
+	case strings.Contains(l, ":3b"):
+		return 2 * giB
 	case strings.Contains(l, ":0.5b") || strings.Contains(l, ":1b") || strings.Contains(l, ":1.5b"):
-		return -10
-	case strings.Contains(l, ":24b") || strings.Contains(l, ":27b") || strings.Contains(l, ":32b") || strings.Contains(l, "mixtral"):
-		return 22
-	case strings.Contains(l, ":7b") || strings.Contains(l, ":8b") || strings.Contains(l, ":9b") || strings.Contains(l, ":12b") || strings.Contains(l, ":14b") || strings.Contains(l, "gemma3n"):
-		return 16
+		return 1 * giB
 	default:
 		return 0
 	}
+}
+
+func chatCapabilitySizeBonus(modelID string) int {
+	l := strings.ToLower(modelID)
+	bonus := 0
+	switch {
+	case strings.Contains(l, ":0.5b") || strings.Contains(l, ":1b") || strings.Contains(l, ":1.5b"):
+		bonus = -12
+	case strings.Contains(l, ":24b") || strings.Contains(l, ":27b") || strings.Contains(l, ":32b") || strings.Contains(l, "mixtral"):
+		bonus = 20
+	case strings.Contains(l, ":12b") || strings.Contains(l, ":14b") || strings.Contains(l, "gemma3n"):
+		bonus = 16
+	case strings.Contains(l, ":7b") || strings.Contains(l, ":8b") || strings.Contains(l, ":9b") || strings.Contains(l, "gemma4") || strings.Contains(l, "llama3"):
+		bonus = 18
+	}
+	// Slight grounding preference for standard instruct models (e.g. llama3.1:8b with
+	// 128K context) over uncensored fine-tunes (e.g. dolphin-llama3 8K context).
+	if strings.Contains(l, "llama3.1") || strings.Contains(l, "qwen2.5:7b") || strings.Contains(l, "qwen2.5:14b") {
+		bonus += 3
+	}
+	return bonus
 }
 
 func isVisionOnlyModel(modelID string) bool {

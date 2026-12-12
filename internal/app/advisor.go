@@ -443,6 +443,16 @@ func (s *Service) collectLivePipesWithMeta(ctx context.Context) ([]advisor.LiveP
 	installedSet := map[string]bool{}
 	installedMeta := map[string]installedModelInfo{}
 
+	var discreteVRAMBytes uint64
+	hwCtx, hwCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	hwProf := advisor.BuildHardwareProfile(s.Hardware(hwCtx))
+	hwCancel()
+	for _, dp := range hwProf.DetectedPipes {
+		if dp.VRAMTotalBytes > discreteVRAMBytes && (dp.ComputeClass == "cuda" || dp.ComputeClass == "gpu") {
+			discreteVRAMBytes = dp.VRAMTotalBytes
+		}
+	}
+
 	for _, b := range cfg.Backends {
 		managed := hasManagedRuntime(cfg, b.ID)
 		tags := s.ComputeBackendDisplayTags(b)
@@ -461,6 +471,12 @@ func (s *Service) collectLivePipesWithMeta(ctx context.Context) ([]advisor.LiveP
 			}
 		}
 
+		var pipeVRAM uint64
+		ctLow := strings.ToLower(tags.ComputeTag)
+		if strings.Contains(ctLow, "cuda") || (strings.Contains(ctLow, "gpu") && !strings.Contains(ctLow, "igpu")) {
+			pipeVRAM = discreteVRAMBytes
+		}
+
 		lp := advisor.LivePipe{
 			BackendID:          b.ID,
 			Name:               b.Name,
@@ -470,6 +486,8 @@ func (s *Service) collectLivePipesWithMeta(ctx context.Context) ([]advisor.LiveP
 			State:              state,
 			Managed:            managed,
 			Enabled:            b.Enabled,
+			VRAMBytes:          pipeVRAM,
+			ModelSizes:         map[string]uint64{},
 			SupportedPipelines: supportedPipelines,
 		}
 
@@ -497,6 +515,9 @@ func (s *Service) collectLivePipesWithMeta(ctx context.Context) ([]advisor.LiveP
 					}
 					if mid != "" {
 						lp.InstalledModels = append(lp.InstalledModels, mid)
+						if m.Size > 0 {
+							lp.ModelSizes[mid] = uint64(m.Size)
+						}
 						lowMid := strings.ToLower(mid)
 						installedSet[lowMid] = true
 						canon := canonicalModelRef(mid)

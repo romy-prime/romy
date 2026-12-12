@@ -446,7 +446,7 @@ func (a *LocalKnowledgeAdapter) migrate() error {
 	return a.ensureChunkerVersionLocked()
 }
 
-const currentChunkerVersion = "3"
+const currentChunkerVersion = "4"
 
 // ensureChunkerVersionLocked automatically re-chunks existing documents once
 // when upgrading from older mid-line chunking to line- and heading-aware chunking.
@@ -1478,18 +1478,42 @@ func compactTablePadding(raw string) string {
 }
 
 func looksLikeSectionHeading(line string) bool {
-	if line == "" || len(line) > 48 {
+	if line == "" || len(line) > 56 {
 		return false
 	}
 	if strings.HasPrefix(line, "#") {
 		return true
 	}
+	// Numbered section headings such as "2. Interface Description" or "6.2. FAQ"
+	// (never match table rows containing '|' or full sentences ending with '.').
+	if looksLikeNumberedHeading(line) {
+		return true
+	}
 	// Short standalone heading without PCI addresses or colons (e.g. "PCIE", "USB", "Storage", "GPU").
-	if strings.ContainsAny(line, ":;,.()[]{}/\\=") {
+	if strings.ContainsAny(line, ":;,.()[]{}/\\=|") {
 		return false
 	}
 	words := strings.Fields(line)
 	return len(words) >= 1 && len(words) <= 4
+}
+
+func looksLikeNumberedHeading(line string) bool {
+	if strings.ContainsAny(line, "|=:;") || strings.HasSuffix(line, ".") {
+		return false
+	}
+	i := 0
+	for i < len(line) && ((line[i] >= '0' && line[i] <= '9') || line[i] == '.') {
+		i++
+	}
+	if i == 0 || i >= len(line) || line[i] != ' ' || !strings.Contains(line[:i], ".") {
+		return false
+	}
+	rest := strings.TrimSpace(line[i:])
+	if rest == "" || rest[0] < 'A' || rest[0] > 'Z' {
+		return false
+	}
+	words := strings.Fields(rest)
+	return len(words) >= 1 && len(words) <= 6
 }
 
 type queryConcept struct {
@@ -1525,6 +1549,12 @@ var domainSynonyms = map[string][]string{
 	"datasheet":   {"datasheet", "specification", "spec", "pinout", "manual", "instructions"},
 	"display":     {"display", "lcd", "tft", "screen", "spi", "st7796"},
 	"touch":       {"touch", "ft6336", "ctp", "touchscreen", "i2c", "sda", "scl"},
+	"use":         {"use", "package.use", "portage", "make.conf"},
+	"flag":        {"flag", "flags", "package.use", "use", "portage"},
+	"flags":       {"flags", "flag", "package.use", "use", "portage"},
+	"gentoo":      {"gentoo", "portage", "package.use", "emerge", "make.conf"},
+	"portage":     {"portage", "package.use", "gentoo", "emerge", "make.conf"},
+	"kernel":      {"kernel", "gentoo-kernel", "sys-kernel", "package.use"},
 }
 
 var genericQueryTokens = map[string]bool{
@@ -1532,6 +1562,7 @@ var genericQueryTokens = map[string]bool{
 	"list": true, "find": true, "which": true, "what": true, "machine": true,
 	"system": true, "computer": true, "specs": true, "hardware": true, "teh": true,
 	"hey": true, "romy": true, "give": true, "inch": true, "module": true, "please": true,
+	"correct": true, "way": true, "add": true, "change": true, "cahnge": true, "set": true,
 }
 
 func knowledgeDocumentQualityBias(title, sourceType string) float64 {
@@ -1598,6 +1629,12 @@ func editDistanceAtMostOne(a, b string) bool {
 		if edits > 1 {
 			return false
 		}
+		// Adjacent-character transposition (Damerau-Levenshtein <= 1, e.g. "getnoo" <-> "gentoo").
+		if la == lb && i+1 < la && a[i] == b[j+1] && a[i+1] == b[j] {
+			i += 2
+			j += 2
+			continue
+		}
 		if la > lb {
 			i++
 		} else if lb > la {
@@ -1621,11 +1658,16 @@ func expandQueryConcepts(raw string) []queryConcept {
 	if len(tokens) == 0 {
 		return nil
 	}
-	concepts := make([]queryConcept, 0, len(tokens))
-	for _, tok := range tokens {
-		if tok == "tell" || tok == "teh" || tok == "hey" || tok == "romy" || tok == "give" || tok == "please" {
-			continue
+	concepts := make([]queryConcept, 0, len(tokens)*2)
+	seenPrimary := map[string]bool{}
+	addConcept := func(tok string, weightOverride float64) {
+		if tok == "" || len(tok) < 3 || seenPrimary[tok] {
+			return
 		}
+		if tok == "tell" || tok == "teh" || tok == "hey" || tok == "romy" || tok == "give" || tok == "please" {
+			return
+		}
+		seenPrimary[tok] = true
 		terms := []string{tok}
 		if syns, ok := matchFuzzySynonym(tok); ok {
 			terms = append([]string(nil), syns...)
@@ -1634,7 +1676,20 @@ func expandQueryConcepts(raw string) []queryConcept {
 		if genericQueryTokens[tok] {
 			weight = 0.25
 		}
+		if weightOverride > 0 && weightOverride < weight {
+			weight = weightOverride
+		}
 		concepts = append(concepts, queryConcept{Primary: tok, Terms: terms, Weight: weight})
+	}
+	for _, tok := range tokens {
+		addConcept(tok, 0)
+		if strings.Contains(tok, "-") {
+			for _, sub := range strings.Split(tok, "-") {
+				if sub != "" && !stopWords[sub] {
+					addConcept(sub, 0.85)
+				}
+			}
+		}
 	}
 	if len(concepts) == 0 {
 		for _, tok := range tokens {

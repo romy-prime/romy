@@ -499,3 +499,67 @@ func TestMSP3526PinoutQueryBeatsBoilerplateAndHandlesTypo(t *testing.T) {
 		t.Fatalf("expected #1 hit to be the MSP3526 Demo Instructions pinout, got title=%q excerpt=%q", hits[0].Title, hits[0].Excerpt)
 	}
 }
+
+func TestNumberedSectionHeadingKeeps14PinTableInOneChunkAndGentooPackageUseRecall(t *testing.T) {
+	root := t.TempDir()
+	eng, err := OpenEngine(Options{
+		WarmDir:      filepath.Join(root, "warm"),
+		KnowledgeDir: filepath.Join(root, "kb"),
+		Policy:       config.DefaultMemoryTierSettings(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	manual := strings.Repeat("Introductory directory packaging notes line.\n", 22) + `
+2. Interface Description
+Number   Module Pin     Pin Function Description
+1        VCC            LCD power positive
+2        GND            LCD Power ground
+3        LCD_CS         LCD selection control signal
+4        LCD_RST        LCD reset control signal
+5        LCD_RS         LCD command/data selection
+6        SDI(MOSI)      SPI write data signal
+7        SCK            SPI clock signal
+8        LED            LCD backlight control
+9        SDO(MISO)      SPI read data signal
+10       CTP_SCL        Capacitive touch I2C clock
+11       CTP_RST        Capacitive touch reset
+12       CTP_SDA        Capacitive touch I2C data
+13       CTP_INT        Capacitive touch interrupt
+14       SD_CS          SD card chip select
+`
+	if _, _, err := eng.Know().Ingest(KnowledgeIngestInput{
+		Collection: "general",
+		Title:      "3.5inch_SPI_Module_MSP3525_MSP3526_User_Manual_EN",
+		SourceType: "vivid:pdf",
+		Content:    manual,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hits, err := eng.Know().Search(context.Background(), "MSP3526 pinout", "general", 3)
+	if err != nil || len(hits) == 0 {
+		t.Fatalf("MSP3526 search failed: err=%v hits=%+v", err, hits)
+	}
+	if !strings.Contains(hits[0].Excerpt, "1 | VCC") || !strings.Contains(hits[0].Excerpt, "14 | SD_CS") {
+		t.Fatalf("expected all 14 pins in a single chunk excerpt, got:\n%s", hits[0].Excerpt)
+	}
+
+	// Gentoo per-package USE flag retrieval with typo "getnoo-kernel".
+	if _, _, err := eng.Know().Ingest(KnowledgeIngestInput{
+		Collection: "gentoo",
+		Title:      "gentoo-amd64-handbook-working-with-gentoo",
+		Content:    "### Declaring USE flags for individual packages\nTo declare a USE flag for one package rather than globally in make.conf, add an entry under /etc/portage/package.use/ (for example echo \"sys-kernel/gentoo-kernel dist-kernel\" >> /etc/portage/package.use/kernel).\n",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gHits, err := eng.Know().Search(context.Background(), "can you tell me teh correct way to add a use flag cahnge to getnoo-kernel", "", 3)
+	if err != nil || len(gHits) == 0 {
+		t.Fatalf("Gentoo search failed: err=%v hits=%+v", err, gHits)
+	}
+	if !strings.Contains(gHits[0].Excerpt, "/etc/portage/package.use") {
+		t.Fatalf("expected #1 Gentoo hit to mention /etc/portage/package.use, got:\n%s", gHits[0].Excerpt)
+	}
+}

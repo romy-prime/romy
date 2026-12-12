@@ -861,7 +861,7 @@ async function handleStudioSubmit(event) {
   const container = byId("studio-messages");
   const lastMsg = container.lastElementChild;
   const liveMetaNode = lastMsg ? lastMsg.querySelector(".msg-meta span") : null;
-  const liveBodyNode = lastMsg ? lastMsg.querySelector(".md-body") || lastMsg.lastElementChild : null;
+  let liveBodyNode = lastMsg ? lastMsg.querySelector(".md-body") || lastMsg.lastElementChild : null;
 
   const started = performance.now();
   /** @type {any} */
@@ -869,6 +869,34 @@ async function handleStudioSubmit(event) {
   /** @type {any} */
   let finalEvent = null;
   let accumulated = "";
+  let lastMdRenderAt = 0;
+  /** @type {number | null} */
+  let mdRenderTimer = null;
+
+  const renderLiveMarkdown = () => {
+    if (!liveBodyNode || !liveBodyNode.parentNode) return;
+    const nextNode = renderMarkdown(accumulated);
+    liveBodyNode.replaceWith(nextNode);
+    liveBodyNode = nextNode;
+    lastMdRenderAt = performance.now();
+    container.scrollTop = container.scrollHeight;
+  };
+
+  const scheduleLiveMarkdown = () => {
+    const now = performance.now();
+    if (now - lastMdRenderAt >= 140) {
+      if (mdRenderTimer !== null) {
+        window.clearTimeout(mdRenderTimer);
+        mdRenderTimer = null;
+      }
+      renderLiveMarkdown();
+    } else if (mdRenderTimer === null) {
+      mdRenderTimer = window.setTimeout(() => {
+        mdRenderTimer = null;
+        renderLiveMarkdown();
+      }, 140);
+    }
+  };
 
   try {
     await api.executePipelineStream(
@@ -888,20 +916,23 @@ async function handleStudioSubmit(event) {
           if (typeof ev.delta === "string" && ev.delta.length > 0) {
             accumulated += ev.delta;
             assistantEntry.content = accumulated;
-            if (liveBodyNode) liveBodyNode.textContent = accumulated;
-            container.scrollTop = container.scrollHeight;
+            scheduleLiveMarkdown();
           }
         },
         onDone: (ev) => {
           finalEvent = ev;
+          if (mdRenderTimer !== null) {
+            window.clearTimeout(mdRenderTimer);
+            mdRenderTimer = null;
+          }
           const finalText =
             (ev?.message && typeof ev.message.content === "string" ? ev.message.content : "") ||
             (typeof ev?.text === "string" ? ev.text : "");
           if (finalText.length > accumulated.length) {
             accumulated = finalText;
             assistantEntry.content = accumulated;
-            if (liveBodyNode) liveBodyNode.textContent = accumulated;
           }
+          renderLiveMarkdown();
           if (Array.isArray(ev?.images) && ev.images.length > 0) {
             assistantEntry.images = ev.images;
           }
@@ -962,6 +993,10 @@ async function handleStudioSubmit(event) {
       runMeta.textContent = "Request could not be completed";
     }
   } finally {
+    if (mdRenderTimer !== null) {
+      window.clearTimeout(mdRenderTimer);
+      mdRenderTimer = null;
+    }
     state.studioAbort = null;
     state.studioBusy = false;
     stopBtn.classList.add("hidden");
