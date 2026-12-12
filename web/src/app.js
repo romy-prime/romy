@@ -1498,6 +1498,9 @@ function bindEvents() {
       if (
         target === "studio" ||
         target === "kb" ||
+        target === "dub" ||
+        target === "restore" ||
+        target === "connections" ||
         target === "connectors" ||
         target === "models" ||
         target === "memory" ||
@@ -1512,7 +1515,13 @@ function bindEvents() {
   document.querySelectorAll(".ws-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = btn.getAttribute("data-view");
-      if (target === "studio" || target === "kb" || target === "dub" || target === "connections") {
+      if (
+        target === "studio" ||
+        target === "kb" ||
+        target === "dub" ||
+        target === "restore" ||
+        target === "connections"
+      ) {
         setView(target);
       }
     });
