@@ -59,7 +59,7 @@ func (s *Service) SpeechStatus() (speech.Status, *jobs.Job) {
 	var activeJob *jobs.Job
 	if s.Jobs != nil {
 		for _, j := range s.Jobs.List("", 15) {
-			if j.Type == "speech.install" {
+			if j.Type == "speech.install" || j.Type == "speech.install_pro" {
 				cp := j
 				activeJob = &cp
 				break
@@ -132,6 +132,78 @@ func (s *Service) InstallSpeechRuntime() (jobs.Job, error) {
 				j.Status = "succeeded"
 				j.Progress = 100
 				j.Message = "Live Speech Engine (faster-whisper + Kokoro-82M) ready!"
+			}
+			j.FinishedAt = time.Now().UTC()
+		})
+	}()
+
+	return job, nil
+}
+
+// InstallCinemaProPack kicks off a background job to install PyTorch CUDA,
+// BS-RoFormer (12.98 SDR vocal/dialogue separator), and Qwen3-TTS-12Hz-0.6B-Base
+// (zero-shot cross-lingual actor voice cloner) into Romy's managed speech runtime.
+func (s *Service) InstallCinemaProPack() (jobs.Job, error) {
+	if s == nil || s.Jobs == nil {
+		return jobs.Job{}, errors.New("job manager is not initialized")
+	}
+	mgr := s.speechManager()
+	if mgr == nil {
+		return jobs.Job{}, errors.New("speech manager is unavailable")
+	}
+	for _, j := range s.Jobs.List("", 15) {
+		if j.Type == "speech.install_pro" && (j.Status == "queued" || j.Status == "running") {
+			return j, nil
+		}
+	}
+
+	job, err := s.Jobs.Create(jobs.Job{
+		Type:    "speech.install_pro",
+		Name:    "Install Pro Cinema Pack (BS-RoFormer + Qwen3-TTS Actor Voice Cloner)",
+		Status:  "queued",
+		Message: "Preparing CUDA PyTorch, BS-RoFormer separator & Qwen3-TTS cloner…",
+	})
+	if err != nil {
+		return jobs.Job{}, err
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Minute)
+		s.pullsMu.Lock()
+		s.pullCancels[job.ID] = cancel
+		s.pullsMu.Unlock()
+		defer func() {
+			cancel()
+			s.pullsMu.Lock()
+			delete(s.pullCancels, job.ID)
+			s.pullsMu.Unlock()
+		}()
+
+		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+			j.Status = "running"
+			j.StartedAt = time.Now().UTC()
+		})
+
+		installErr := mgr.InstallCinemaPro(ctx, func(pct float64, msg string) {
+			_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+				j.Progress = pct
+				j.Message = msg
+			})
+		})
+		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+			if installErr != nil {
+				if errors.Is(installErr, context.Canceled) {
+					j.Status = "cancelled"
+					j.Message = "Pro Cinema Pack install cancelled"
+				} else {
+					j.Status = "failed"
+					j.Error = installErr.Error()
+					j.Message = "Pro Cinema Pack install failed"
+				}
+			} else {
+				j.Status = "succeeded"
+				j.Progress = 100
+				j.Message = "Pro Cinema Pack (BS-RoFormer + Qwen3-TTS Actor Voice Cloner) ready!"
 			}
 			j.FinishedAt = time.Now().UTC()
 		})

@@ -561,6 +561,11 @@ export class RomyCoreClient {
     return this.request("GET", "/speech/cinema/capabilities");
   }
 
+  /** @returns {Promise<{ ok: boolean, job: any }>} */
+  installCinemaProPack() {
+    return this.request("POST", "/speech/install-pro", {});
+  }
+
   /** @param {object} payload @returns {Promise<{ ok: boolean, session: any }>} */
   startCinema(payload) {
     return this.request("POST", "/speech/cinema/start", payload);

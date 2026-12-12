@@ -4760,6 +4760,7 @@ function setDubSubTab(tab) {
   document.getElementById("dub-panel-studio")?.classList.toggle("active", tab === "studio");
   if (tab === "cinema") {
     void loadCinemaCapabilities();
+    void pollCinemaProInstall();
   }
 }
 
@@ -4955,6 +4956,9 @@ function currentCinemaSharedOptions() {
     voice: /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-voice"))?.value || "auto",
     speed: Number(/** @type {HTMLSelectElement | null} */ (document.getElementById("dub-speed"))?.value || 1.05),
     scrub_vocals: /** @type {HTMLInputElement | null} */ (document.getElementById("dub-scrub-vocals"))?.checked !== false,
+    separator_mode: /** @type {HTMLSelectElement | null} */ (document.getElementById("cinema-separator-mode"))?.value || "cinema_roformer",
+    voice_clone_mode: /** @type {HTMLSelectElement | null} */ (document.getElementById("cinema-voice-clone-mode"))?.value || "acoustic_twin",
+    cinema_dsp: /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-dsp-toggle"))?.checked !== false,
     polish_dialogue: /** @type {HTMLInputElement | null} */ (document.getElementById("dub-polish-dialogue"))?.checked !== false,
     iso_sync: /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-iso-sync"))?.checked !== false,
     voice_gain: Number(/** @type {HTMLInputElement | null} */ (document.getElementById("dub-voice-gain"))?.value || 0.78),
@@ -4983,8 +4987,49 @@ function formatCinemaClock(sec) {
   return `${m}:${String(r).padStart(2, "0")}`;
 }
 
+let cinemaProInstallPoll = null;
+
+async function pollCinemaProInstall() {
+  const bar = document.getElementById("cinema-pro-install-bar");
+  const msgEl = document.getElementById("cinema-pro-install-msg");
+  const pctEl = document.getElementById("cinema-pro-install-pct");
+  const fillEl = document.getElementById("cinema-pro-install-fill");
+  try {
+    const st = await api.speechStatus();
+    const job = st?.install_job;
+    if (job && job.type === "speech.install_pro" && (job.status === "queued" || job.status === "running")) {
+      bar?.classList.remove("hidden");
+      const p = Math.round(Number(job.progress || 0));
+      if (msgEl) msgEl.textContent = job.message || "Installing Pro Cinema Pack…";
+      if (pctEl) pctEl.textContent = `${p}%`;
+      if (fillEl) fillEl.style.width = `${Math.max(4, p)}%`;
+      return;
+    }
+    if (cinemaProInstallPoll !== null) {
+      window.clearInterval(cinemaProInstallPoll);
+      cinemaProInstallPoll = null;
+    }
+    if (job && job.type === "speech.install_pro") {
+      if (job.status === "succeeded") {
+        bar?.classList.add("hidden");
+        showToast("Pro Cinema Pack (BS-RoFormer + Qwen3-TTS Actor Voice Cloner) is ready!", "ok");
+      } else if (job.status === "failed") {
+        bar?.classList.remove("hidden");
+        if (msgEl) msgEl.textContent = `Install failed: ${job.error || job.message || "unknown error"}`;
+        if (pctEl) pctEl.textContent = "ERR";
+      }
+    }
+    await loadCinemaCapabilities();
+  } catch {
+    // transient poll error
+  }
+}
+
 async function loadCinemaCapabilities() {
   const pillEl = document.getElementById("cinema-caps-pill");
+  const proPill = document.getElementById("cinema-pro-pill");
+  const proBtn = document.getElementById("cinema-install-pro-btn");
+  const cloneSelect = /** @type {HTMLSelectElement | null} */ (document.getElementById("cinema-voice-clone-mode"));
   if (!pillEl) return;
   try {
     const res = await api.cinemaCapabilities();
@@ -4992,9 +5037,31 @@ async function loadCinemaCapabilities() {
     const tools = [];
     if (caps.has_ffmpeg) tools.push("ffmpeg");
     if (caps.has_ytdlp) tools.push("yt-dlp");
+    if (caps.has_rubberband) tools.push("rubberband");
     if (caps.has_mpv) tools.push("mpv");
     pillEl.textContent = tools.length > 0 ? `ready · ${tools.join(" + ")}` : "ffmpeg missing";
     pillEl.className = caps.has_ffmpeg ? "pill pill-ok" : "pill pill-err";
+
+    const proReady = Boolean(caps.has_roformer && caps.has_voice_cloner);
+    if (proPill) {
+      proPill.classList.remove("hidden");
+      if (proReady) {
+        proPill.textContent = "✨ BS-RoFormer + Qwen3-TTS Cloner Ready";
+        proPill.className = "pill pill-ok";
+      } else if (caps.has_torch_cuda) {
+        proPill.textContent = "Acoustic Twin Ready · Pro Pack partial";
+        proPill.className = "pill pill-info";
+      } else {
+        proPill.textContent = "Acoustic Twin Active (MDX-Net)";
+        proPill.className = "pill pill-purple";
+      }
+    }
+    if (proBtn) {
+      proBtn.classList.toggle("hidden", proReady);
+    }
+    if (proReady && cloneSelect && !cloneSelect.dataset.userPicked) {
+      cloneSelect.value = "neural_clone";
+    }
   } catch {
     pillEl.textContent = "unavailable";
     pillEl.className = "pill pill-muted";
@@ -5256,10 +5323,16 @@ function renderCinemaSessionSnapshot(sess) {
     veilProc?.classList.add("hidden");
     veilReady?.classList.remove("hidden");
     const langTag = sess.detected_language ? `${String(sess.detected_language).toUpperCase()} → EN` : "ENGLISH DUB";
-    if (readyMeta) readyMeta.textContent = `${langTag} · ${Number(sess.buffered_sec || 0).toFixed(1)}s PRE-BUFFERED · READY`;
+    const engineTag = sess.voice_engine === "qwen3-tts-clone"
+      ? " · 🧬 CLONED ACTORS"
+      : sess.voice_engine === "kokoro-acoustic-twin"
+        ? " · 🎙 ACOUSTIC TWIN"
+        : "";
+    if (readyMeta) readyMeta.textContent = `${langTag}${engineTag} · ${Number(sess.buffered_sec || 0).toFixed(1)}s PRE-BUFFERED · READY`;
     if (readyTitle) readyTitle.textContent = sess.title || "Dubbed Video Ready";
     if (readySub) {
-      readySub.textContent = `Pure overlay-free video · Original voices scrubbed · English actors mixed into original music & SFX${sess.polished_by ? ` (${sess.polished_by})` : ""}`;
+      const sepTag = sess.separator_used ? ` · ${sess.separator_used.includes("roformer") ? "BS-RoFormer HQ" : "MDX-Net"}` : "";
+      readySub.textContent = `Pure overlay-free video · Original voices scrubbed${sepTag} · English actors mixed into original music & SFX${sess.polished_by ? ` (${sess.polished_by})` : ""}`;
     }
   } else if (cinemaUI.waitingForNext) {
     const nextSeg = segs.find((s) => s.index === cinemaUI.playingIndex + 1);
@@ -5311,7 +5384,10 @@ function renderCinemaSessionSnapshot(sess) {
                 "div",
                 { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:3px;" },
                 pill(formatCinemaClock((seg.start_sec || 0) + (line.start || 0)), "muted"),
-                pill(`${line.speaker_id || "Speaker"} · ${line.voice || "voice"}`, line.speaker_changed ? "ok" : "info")
+                pill(
+                  `${line.voice_engine === "qwen3-tts-clone" ? "🧬 " : line.voice_engine === "kokoro-acoustic-twin" ? "🎙 " : ""}${line.speaker_id || "Speaker"} · ${line.voice || "voice"}`,
+                  line.voice_engine === "qwen3-tts-clone" ? "purple" : line.speaker_changed ? "ok" : "info"
+                )
               ),
               el("div", { className: "small" }, line.text || ""),
               line.source_text && line.source_text !== line.text
@@ -5574,6 +5650,9 @@ function bindBufferedCinemaEvents() {
       fd.append("voice", opts.voice);
       fd.append("speed", String(opts.speed));
       fd.append("scrub_vocals", opts.scrub_vocals ? "true" : "false");
+      fd.append("separator_mode", opts.separator_mode);
+      fd.append("voice_clone_mode", opts.voice_clone_mode);
+      fd.append("cinema_dsp", opts.cinema_dsp ? "true" : "false");
       fd.append("polish_dialogue", opts.polish_dialogue ? "true" : "false");
       fd.append("iso_sync", opts.iso_sync ? "true" : "false");
       fd.append("voice_gain", String(opts.voice_gain));
@@ -5610,6 +5689,28 @@ function bindBufferedCinemaEvents() {
       if (active) void active.play().catch(() => {});
     }
   };
+  document.getElementById("cinema-voice-clone-mode")?.addEventListener("change", (ev) => {
+    const sel = /** @type {HTMLSelectElement} */ (ev.currentTarget);
+    sel.dataset.userPicked = "1";
+  });
+
+  document.getElementById("cinema-install-pro-btn")?.addEventListener("click", async () => {
+    const btn = /** @type {HTMLButtonElement | null} */ (document.getElementById("cinema-install-pro-btn"));
+    if (btn) btn.disabled = true;
+    try {
+      await api.installCinemaProPack();
+      showToast("Started installing Pro Cinema Pack (BS-RoFormer + Qwen3-TTS Actor Cloner)…", "info");
+      await pollCinemaProInstall();
+      if (cinemaProInstallPoll === null) {
+        cinemaProInstallPoll = window.setInterval(() => void pollCinemaProInstall(), 2500);
+      }
+    } catch (err) {
+      showToast(`Install failed: ${err?.message || err}`, "err");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
   document.getElementById("cinema-play-btn")?.addEventListener("click", triggerCinemaPlay);
   document.getElementById("cinema-big-play-btn")?.addEventListener("click", triggerCinemaPlay);
 

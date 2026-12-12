@@ -115,6 +115,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/web/browser/open", s.browseResearchPage)
 	s.mux.HandleFunc("GET /api/v1/speech/status", s.speechStatus)
 	s.mux.HandleFunc("POST /api/v1/speech/install", s.installSpeechRuntime)
+	s.mux.HandleFunc("POST /api/v1/speech/install-pro", s.installCinemaProPack)
 	s.mux.HandleFunc("POST /api/v1/speech/dub", s.dubSpeechAudio)
 	s.mux.HandleFunc("POST /api/v1/speech/synthesize", s.synthesizeSpeech)
 	s.mux.HandleFunc("POST /api/v1/speech/speakers/reset", s.resetSpeechSpeakers)

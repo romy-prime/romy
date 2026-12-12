@@ -38,18 +38,22 @@ var DefaultVoices = []string{
 
 // Status reports live readiness of Romy's managed Live Audio Translator & Dubber.
 type Status struct {
-	Installed      bool     `json:"installed"`
-	WorkerRunning  bool     `json:"worker_running"`
+	Installed        bool     `json:"installed"`
+	WorkerRunning    bool     `json:"worker_running"`
 	HasFFmpeg        bool     `json:"has_ffmpeg"`
 	HasEspeak        bool     `json:"has_espeak"`
+	HasRubberband    bool     `json:"has_rubberband"`
 	HasKokoroFiles   bool     `json:"has_kokoro_files"`
 	HasVocalScrubber bool     `json:"has_vocal_scrubber"`
+	HasTorchCUDA     bool     `json:"has_torch_cuda"`
+	HasRoFormer      bool     `json:"has_roformer"`
+	HasVoiceCloner   bool     `json:"has_voice_cloner"`
 	PythonBinary     string   `json:"python_binary,omitempty"`
-	VenvDir        string   `json:"venv_dir,omitempty"`
-	ModelsDir      string   `json:"models_dir,omitempty"`
-	Voices         []string `json:"voices"`
-	WhisperModels  []string `json:"whisper_models"`
-	Note           string   `json:"note"`
+	VenvDir          string   `json:"venv_dir,omitempty"`
+	ModelsDir        string   `json:"models_dir,omitempty"`
+	Voices           []string `json:"voices"`
+	WhisperModels    []string `json:"whisper_models"`
+	Note             string   `json:"note"`
 }
 
 // DubRequest configures one live audio chunk or file translation & dubbing pass.
@@ -63,11 +67,14 @@ type DubRequest struct {
 	Speed          float64 `json:"speed,omitempty"`           // default 1.08
 	Synthesize     bool    `json:"synthesize"`
 	ScrubVocals    bool    `json:"scrub_vocals,omitempty"`    // strip original voices (keep music/SFX) & overlay English voices
+	SeparatorMode  string  `json:"separator_mode,omitempty"`  // "fast", "cinema_roformer", "cinema_dereverb"
+	VoiceCloneMode string  `json:"voice_clone_mode,omitempty"` // "standard", "acoustic_twin", "neural_clone"
+	CinemaDSP      *bool   `json:"cinema_dsp,omitempty"`      // multiband speech-pocket ducking + room-match EQ (default true)
 	VoiceGain      float64 `json:"voice_gain,omitempty"`      // default 0.78
 	BGGain         float64 `json:"bg_gain,omitempty"`         // default 1.25 (boosts music/SFX/phone rings clearly)
 	DuckGain       float64 `json:"duck_gain,omitempty"`       // default 0.82 (gentle background ducking under dialogue)
 	PolishDialogue bool    `json:"polish_dialogue,omitempty"` // translate via fast local CUDA LLM into natural spoken movie English
-	IsoSync        bool    `json:"iso_sync,omitempty"`        // isochronous mouth-duration matching (LLM target words + atempo fit)
+	IsoSync        bool    `json:"iso_sync,omitempty"`        // isochronous mouth-duration matching (LLM target words + atempo/rubberband fit)
 	PreserveLength bool    `json:"preserve_length,omitempty"` // lock output WAV sample length to input chunk (zero A/V drift in Cinema mode)
 	OllamaURL      string  `json:"ollama_url,omitempty"`
 	PolishModel    string  `json:"polish_model,omitempty"`
@@ -107,6 +114,7 @@ type DubSegment struct {
 	SourceText     string  `json:"source_text,omitempty"`
 	SpeakerID      string  `json:"speaker_id"`
 	Voice          string  `json:"voice"`
+	VoiceEngine    string  `json:"voice_engine,omitempty"`
 	SpeakerChanged bool    `json:"speaker_changed"`
 	PitchHz        float64 `json:"pitch_hz,omitempty"`
 	TTSError       string  `json:"tts_error,omitempty"`
@@ -118,6 +126,8 @@ type DubResponse struct {
 	Silent              bool         `json:"silent,omitempty"`
 	Scrubbed            bool         `json:"scrubbed,omitempty"`
 	ScrubWarning        string       `json:"scrub_warning,omitempty"`
+	SeparatorUsed       string       `json:"separator_used,omitempty"`
+	VoiceEngine         string       `json:"voice_engine,omitempty"`
 	DetectedLanguage    string       `json:"detected_language,omitempty"`
 	LanguageProbability float64      `json:"language_probability,omitempty"`
 	EnglishText         string       `json:"english_text,omitempty"`
@@ -204,6 +214,7 @@ func (m *Manager) Status() Status {
 	running := m.workerRunning.Load()
 
 	_, ffmpegErr := exec.LookPath("ffmpeg")
+	_, rubberErr := exec.LookPath("rubberband")
 	_, espeakErr := exec.LookPath("espeak-ng")
 	if espeakErr != nil {
 		_, espeakErr = exec.LookPath("espeak")
@@ -214,9 +225,21 @@ func (m *Manager) Status() Status {
 	hasKokoro := m.hasKokoroModelFiles()
 	installed := markerErr == nil && venvPyErr == nil && hasKokoro
 	hasScrubber := false
+	hasTorchCUDA := false
+	hasVoiceCloner := false
+	hasRoFormer := false
 	if installed {
 		if matches, _ := filepath.Glob(filepath.Join(m.venvDir(), "lib", "python*", "site-packages", "audio_separator")); len(matches) > 0 {
 			hasScrubber = true
+		}
+		if matches, _ := filepath.Glob(filepath.Join(m.venvDir(), "lib", "python*", "site-packages", "torch")); len(matches) > 0 {
+			hasTorchCUDA = true
+		}
+		if matches, _ := filepath.Glob(filepath.Join(m.venvDir(), "lib", "python*", "site-packages", "qwen_tts")); len(matches) > 0 {
+			hasVoiceCloner = true
+		}
+		if st, err := os.Stat(filepath.Join(m.modelsDir, "uvr", "model_bs_roformer_ep_317_sdr_12.9755.ckpt")); err == nil && st.Size() > 50_000_000 {
+			hasRoFormer = true
 		}
 	}
 
@@ -228,18 +251,22 @@ func (m *Manager) Status() Status {
 	}
 
 	return Status{
-		Installed:      installed,
-		WorkerRunning:  running,
+		Installed:        installed,
+		WorkerRunning:    running,
 		HasFFmpeg:        ffmpegErr == nil,
 		HasEspeak:        espeakErr == nil,
+		HasRubberband:    rubberErr == nil,
 		HasKokoroFiles:   hasKokoro,
 		HasVocalScrubber: hasScrubber,
+		HasTorchCUDA:     hasTorchCUDA,
+		HasRoFormer:      hasRoFormer,
+		HasVoiceCloner:   hasVoiceCloner,
 		PythonBinary:     pyHost,
-		VenvDir:        m.venvDir(),
-		ModelsDir:      m.modelsDir,
-		Voices:         append([]string(nil), DefaultVoices...),
-		WhisperModels:  []string{"small", "medium", "large-v3-turbo"},
-		Note:           note,
+		VenvDir:          m.venvDir(),
+		ModelsDir:        m.modelsDir,
+		Voices:           append([]string(nil), DefaultVoices...),
+		WhisperModels:    []string{"small", "medium", "large-v3-turbo"},
+		Note:             note,
 	}
 }
 
@@ -341,6 +368,82 @@ func (m *Manager) Install(ctx context.Context, onProgress func(pct float64, msg 
 	return nil
 }
 
+// InstallCinemaPro upgrades Romy's managed speech venv with CUDA PyTorch,
+// Qwen3-TTS-12Hz-0.6B-Base (zero-shot cross-lingual actor voice cloning),
+// and pre-caches BS-RoFormer (12.98 SDR vocal/dialogue separation).
+func (m *Manager) InstallCinemaPro(ctx context.Context, onProgress func(pct float64, msg string)) error {
+	report := func(pct float64, msg string) {
+		if onProgress != nil {
+			onProgress(pct, msg)
+		}
+	}
+	if _, err := os.Stat(m.venvPython()); err != nil {
+		// Ensure base speech runtime exists first.
+		if err := m.Install(ctx, func(pct float64, msg string) {
+			report(pct*0.25, msg)
+		}); err != nil {
+			return err
+		}
+	}
+	pipBin := filepath.Join(m.venvDir(), "bin", "pip")
+
+	report(28, "Installing PyTorch + torchaudio (CUDA 12 accelerated for BS-RoFormer & Actor Voice Cloning)…")
+	torchArgs := []string{"install", "--upgrade", "--prefer-binary", "torch", "torchaudio"}
+	if hasNVIDIAGPU() {
+		torchArgs = append(torchArgs, "--index-url", "https://download.pytorch.org/whl/cu124")
+	}
+	torchCmd := exec.CommandContext(ctx, pipBin, torchArgs...)
+	if out, err := torchCmd.CombinedOutput(); err != nil {
+		// Fallback to default PyPI torch index if cu124 index doesn't match Python minor version.
+		fallback := exec.CommandContext(ctx, pipBin, "install", "--upgrade", "--prefer-binary", "torch", "torchaudio")
+		if out2, err2 := fallback.CombinedOutput(); err2 != nil {
+			return fmt.Errorf("install torch/torchaudio: %w (%s / %s)", err2, tailLines(string(out), 4), tailLines(string(out2), 6))
+		}
+	}
+
+	report(55, "Installing Qwen3-TTS zero-shot cross-lingual actor voice cloner + BS-RoFormer extras…")
+	clonerCmd := exec.CommandContext(ctx, pipBin, "install", "--upgrade", "--prefer-binary", "qwen-tts", "audio-separator")
+	if out, err := clonerCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("install qwen-tts & audio-separator: %w (%s)", err, tailLines(string(out), 8))
+	}
+
+	report(74, "Downloading BS-RoFormer Cinema HQ vocal separator (model_bs_roformer_ep_317_sdr_12.9755.ckpt)…")
+	uvrDir := filepath.Join(m.modelsDir, "uvr")
+	_ = os.MkdirAll(uvrDir, 0o750)
+	roScript := fmt.Sprintf(`from audio_separator.separator import Separator
+sep = Separator(log_level=40, model_file_dir=%q, output_dir=%q)
+sep.load_model(model_filename="model_bs_roformer_ep_317_sdr_12.9755.ckpt")
+print("ROFORMER_OK")`, uvrDir, filepath.Join(m.modelsDir, "uvr-tmp"))
+	roCmd := exec.CommandContext(ctx, m.venvPython(), "-c", roScript)
+	if ldPath := m.buildCUDALibraryPath(); ldPath != "" {
+		roCmd.Env = setEnvVar(append([]string(nil), os.Environ()...), "LD_LIBRARY_PATH", ldPath)
+	}
+	if out, err := roCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("pre-cache BS-RoFormer model: %w (%s)", err, tailLines(string(out), 6))
+	}
+
+	report(88, "Downloading Qwen3-TTS-12Hz-0.6B-Base cross-lingual actor voice cloner (~1.3 GB)…")
+	hfCache := filepath.Join(m.modelsDir, "hf-cache")
+	_ = os.MkdirAll(hfCache, 0o750)
+	qwenScript := fmt.Sprintf(`import os
+os.environ["HF_HOME"] = %q
+from huggingface_hub import snapshot_download
+snapshot_download("Qwen/Qwen3-TTS-12Hz-0.6B-Base")
+print("QWEN_TTS_OK")`, hfCache)
+	qwenCmd := exec.CommandContext(ctx, m.venvPython(), "-c", qwenScript)
+	if out, err := qwenCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("pre-cache Qwen3-TTS model: %w (%s)", err, tailLines(string(out), 6))
+	}
+
+	// Recycle warm worker so newly installed PyTorch/Qwen3-TTS packages load cleanly on next dub.
+	m.mu.Lock()
+	m.stopLocked()
+	m.mu.Unlock()
+
+	report(100, "Pro Cinema Audio Pack (BS-RoFormer + Qwen3-TTS Actor Voice Cloner) installed and ready!")
+	return nil
+}
+
 // Dub translates an audio chunk or file into English with speaker-change detection
 // and dynamic multi-voice Kokoro-82M English synthesis.
 func (m *Manager) Dub(ctx context.Context, req DubRequest) (DubResponse, error) {
@@ -351,25 +454,32 @@ func (m *Manager) Dub(ctx context.Context, req DubRequest) (DubResponse, error) 
 	if ext == "" {
 		ext = ".wav"
 	}
+	cinemaDSP := true
+	if req.CinemaDSP != nil {
+		cinemaDSP = *req.CinemaDSP
+	}
 	payload := map[string]any{
-		"action":          "dub",
-		"audio_base64":    base64.StdEncoding.EncodeToString(req.AudioBytes),
-		"ext":             ext,
-		"whisper_model":   nonEmptyStr(req.WhisperModel, "small"),
-		"task":            nonEmptyStr(req.Task, "translate"),
-		"source_language": strings.TrimSpace(req.SourceLanguage),
-		"voice":           nonEmptyStr(req.Voice, "auto"),
-		"speed":           req.Speed,
-		"synthesize":      req.Synthesize,
-		"scrub_vocals":    req.ScrubVocals,
-		"voice_gain":      req.VoiceGain,
-		"bg_gain":         req.BGGain,
-		"duck_gain":       req.DuckGain,
-		"polish_dialogue": req.PolishDialogue,
-		"iso_sync":        req.IsoSync,
-		"preserve_length": req.PreserveLength,
-		"ollama_url":      strings.TrimSpace(req.OllamaURL),
-		"polish_model":    strings.TrimSpace(req.PolishModel),
+		"action":           "dub",
+		"audio_base64":     base64.StdEncoding.EncodeToString(req.AudioBytes),
+		"ext":              ext,
+		"whisper_model":    nonEmptyStr(req.WhisperModel, "small"),
+		"task":             nonEmptyStr(req.Task, "translate"),
+		"source_language":  strings.TrimSpace(req.SourceLanguage),
+		"voice":            nonEmptyStr(req.Voice, "auto"),
+		"speed":            req.Speed,
+		"synthesize":       req.Synthesize,
+		"scrub_vocals":     req.ScrubVocals,
+		"separator_mode":   nonEmptyStr(req.SeparatorMode, "fast"),
+		"voice_clone_mode": nonEmptyStr(req.VoiceCloneMode, "acoustic_twin"),
+		"cinema_dsp":       cinemaDSP,
+		"voice_gain":       req.VoiceGain,
+		"bg_gain":          req.BGGain,
+		"duck_gain":        req.DuckGain,
+		"polish_dialogue":  req.PolishDialogue,
+		"iso_sync":         req.IsoSync,
+		"preserve_length":  req.PreserveLength,
+		"ollama_url":       strings.TrimSpace(req.OllamaURL),
+		"polish_model":     strings.TrimSpace(req.PolishModel),
 	}
 	raw, err := m.callWorker(ctx, payload)
 	if err != nil {

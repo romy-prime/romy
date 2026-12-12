@@ -32,6 +32,9 @@ type CinemaConfig struct {
 	Voice           string  `json:"voice,omitempty"`             // "auto" or named/custom Kokoro voice
 	Speed           float64 `json:"speed,omitempty"`             // default 1.05
 	ScrubVocals     *bool   `json:"scrub_vocals,omitempty"`      // default true
+	SeparatorMode   string  `json:"separator_mode,omitempty"`    // "cinema_roformer" (default), "cinema_dereverb", "fast"
+	VoiceCloneMode  string  `json:"voice_clone_mode,omitempty"`  // "acoustic_twin" (default), "neural_clone", "standard"
+	CinemaDSP       *bool   `json:"cinema_dsp,omitempty"`        // default true (multiband speech-pocket ducking + room-match EQ)
 	PolishDialogue  *bool   `json:"polish_dialogue,omitempty"`   // default true
 	IsoSync         *bool   `json:"iso_sync,omitempty"`          // default true (mouth-timed adaptation + atempo)
 	VoiceGain       float64 `json:"voice_gain,omitempty"`        // default 0.78
@@ -52,6 +55,8 @@ type CinemaSegment struct {
 	URL              string       `json:"url"`
 	DetectedLanguage string       `json:"detected_language,omitempty"`
 	PolishedBy       string       `json:"polished_by,omitempty"`
+	SeparatorUsed    string       `json:"separator_used,omitempty"`
+	VoiceEngine      string       `json:"voice_engine,omitempty"`
 	DubMs            int          `json:"dub_ms"`
 	Lines            []DubSegment `json:"lines,omitempty"`
 	filePath         string
@@ -75,6 +80,8 @@ type CinemaSnapshot struct {
 	SourceEOF        bool            `json:"source_eof"`
 	DetectedLanguage string          `json:"detected_language,omitempty"`
 	PolishedBy       string          `json:"polished_by,omitempty"`
+	SeparatorUsed    string          `json:"separator_used,omitempty"`
+	VoiceEngine      string          `json:"voice_engine,omitempty"`
 	LastError        string          `json:"last_error,omitempty"`
 	Note             string          `json:"note,omitempty"`
 	HasYTDLP         bool            `json:"has_ytdlp"`
@@ -103,6 +110,8 @@ type cinemaSession struct {
 	sourceEOF        bool
 	detectedLang     string
 	polishedBy       string
+	separatorUsed    string
+	voiceEngine      string
 	lastError        string
 	note             string
 	posterPath       string
@@ -117,13 +126,17 @@ type cinemaSession struct {
 	doneCh    chan struct{}
 }
 
-// CinemaCapabilities reports installed host tools for buffered video dubbing.
+// CinemaCapabilities reports installed host tools and Pro Cinema AI engines.
 type CinemaCapabilities struct {
-	HasFFmpeg  bool   `json:"has_ffmpeg"`
-	HasFFprobe bool   `json:"has_ffprobe"`
-	HasYTDLP   bool   `json:"has_ytdlp"`
-	HasMPV     bool   `json:"has_mpv"`
-	CacheRoot  string `json:"cache_root"`
+	HasFFmpeg      bool   `json:"has_ffmpeg"`
+	HasFFprobe     bool   `json:"has_ffprobe"`
+	HasYTDLP       bool   `json:"has_ytdlp"`
+	HasMPV         bool   `json:"has_mpv"`
+	HasRubberband  bool   `json:"has_rubberband"`
+	HasTorchCUDA   bool   `json:"has_torch_cuda"`
+	HasRoFormer    bool   `json:"has_roformer"`
+	HasVoiceCloner bool   `json:"has_voice_cloner"`
+	CacheRoot      string `json:"cache_root"`
 }
 
 func (m *Manager) cinemaCacheRoot() string {
@@ -133,18 +146,23 @@ func (m *Manager) cinemaCacheRoot() string {
 	return filepath.Join(os.TempDir(), "romy-cinema")
 }
 
-// CinemaCapabilities probes ffmpeg, ffprobe, yt-dlp, and mpv availability.
+// CinemaCapabilities probes host media tools + Pro Cinema AI separation/cloning readiness.
 func (m *Manager) CinemaCapabilities() CinemaCapabilities {
 	_, ff := exec.LookPath("ffmpeg")
 	_, fp := exec.LookPath("ffprobe")
 	_, yt := exec.LookPath("yt-dlp")
 	_, mv := exec.LookPath("mpv")
+	st := m.Status()
 	return CinemaCapabilities{
-		HasFFmpeg:  ff == nil,
-		HasFFprobe: fp == nil,
-		HasYTDLP:   yt == nil,
-		HasMPV:     mv == nil,
-		CacheRoot:  m.cinemaCacheRoot(),
+		HasFFmpeg:      ff == nil,
+		HasFFprobe:     fp == nil,
+		HasYTDLP:       yt == nil,
+		HasMPV:         mv == nil,
+		HasRubberband:  st.HasRubberband,
+		HasTorchCUDA:   st.HasTorchCUDA,
+		HasRoFormer:    st.HasRoFormer,
+		HasVoiceCloner: st.HasVoiceCloner,
+		CacheRoot:      m.cinemaCacheRoot(),
 	}
 }
 
@@ -162,6 +180,8 @@ func normalizeCinemaConfig(cfg CinemaConfig) CinemaConfig {
 	cfg.WhisperModel = nonEmptyStr(cfg.WhisperModel, "small")
 	cfg.Task = nonEmptyStr(cfg.Task, "translate")
 	cfg.Voice = nonEmptyStr(cfg.Voice, "auto")
+	cfg.SeparatorMode = nonEmptyStr(strings.ToLower(cfg.SeparatorMode), "cinema_roformer")
+	cfg.VoiceCloneMode = nonEmptyStr(strings.ToLower(cfg.VoiceCloneMode), "acoustic_twin")
 	if cfg.Speed <= 0 {
 		cfg.Speed = 1.05
 	}
@@ -201,6 +221,9 @@ func normalizeCinemaConfig(cfg CinemaConfig) CinemaConfig {
 	}
 	if cfg.IsoSync == nil {
 		cfg.IsoSync = &t
+	}
+	if cfg.CinemaDSP == nil {
+		cfg.CinemaDSP = &t
 	}
 	return cfg
 }
@@ -656,6 +679,8 @@ func (m *Manager) snapshotCinema(sess *cinemaSession) CinemaSnapshot {
 		SourceEOF:        sess.sourceEOF,
 		DetectedLanguage: sess.detectedLang,
 		PolishedBy:       sess.polishedBy,
+		SeparatorUsed:    sess.separatorUsed,
+		VoiceEngine:      sess.voiceEngine,
 		LastError:        sess.lastError,
 		Note:             sess.note,
 		HasYTDLP:         caps.HasYTDLP,
@@ -1055,6 +1080,7 @@ func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx 
 	dubAudioReady := false
 	if hasAudio {
 		if wavBytes, err := os.ReadFile(origWav); err == nil && len(wavBytes) > 1024 {
+			cinemaDSPVal := boolDefault(sess.cfg.CinemaDSP, true)
 			dReq := DubRequest{
 				AudioBytes:     wavBytes,
 				Filename:       fmt.Sprintf("cinema_%05d.wav", idx),
@@ -1065,6 +1091,9 @@ func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx 
 				Speed:          sess.cfg.Speed,
 				Synthesize:     true,
 				ScrubVocals:    boolDefault(sess.cfg.ScrubVocals, true),
+				SeparatorMode:  sess.cfg.SeparatorMode,
+				VoiceCloneMode: sess.cfg.VoiceCloneMode,
+				CinemaDSP:      &cinemaDSPVal,
 				VoiceGain:      sess.cfg.VoiceGain,
 				BGGain:         sess.cfg.BGGain,
 				DuckGain:       sess.cfg.DuckGain,
@@ -1153,6 +1182,8 @@ func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx 
 		URL:              fmt.Sprintf("/api/v1/speech/cinema/%s/segments/%d.mp4", sess.id, idx),
 		DetectedLanguage: dubResp.DetectedLanguage,
 		PolishedBy:       dubResp.PolishedBy,
+		SeparatorUsed:    dubResp.SeparatorUsed,
+		VoiceEngine:      dubResp.VoiceEngine,
 		DubMs:            int(dubResp.DurationMS),
 		Lines:            dubResp.Segments,
 		filePath:         outMP4,
@@ -1165,6 +1196,12 @@ func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx 
 	}
 	if dubResp.PolishedBy != "" {
 		sess.polishedBy = dubResp.PolishedBy
+	}
+	if dubResp.SeparatorUsed != "" {
+		sess.separatorUsed = dubResp.SeparatorUsed
+	}
+	if dubResp.VoiceEngine != "" {
+		sess.voiceEngine = dubResp.VoiceEngine
 	}
 	if sess.state == "buffering" && sess.bufferedSec >= sess.cfg.BufferTargetSec {
 		sess.state = "ready"

@@ -38,6 +38,18 @@ func (s *Server) installSpeechRuntime(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) installCinemaProPack(w http.ResponseWriter, r *http.Request) {
+	job, err := s.app.InstallCinemaProPack()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":  true,
+		"job": job,
+	})
+}
+
 func (s *Server) dubSpeechAudio(w http.ResponseWriter, r *http.Request) {
 	const maxAudioBytes = 64 << 20 // 64 MiB clip/chunk
 	r.Body = http.MaxBytesReader(w, r.Body, maxAudioBytes)
@@ -405,9 +417,13 @@ func (s *Server) startCinemaUpload(w http.ResponseWriter, r *http.Request) {
 	scrub := !strings.EqualFold(strings.TrimSpace(r.FormValue("scrub_vocals")), "false")
 	polish := !strings.EqualFold(strings.TrimSpace(r.FormValue("polish_dialogue")), "false")
 	iso := !strings.EqualFold(strings.TrimSpace(r.FormValue("iso_sync")), "false")
+	cinemaDSP := !strings.EqualFold(strings.TrimSpace(r.FormValue("cinema_dsp")), "false")
 	cfg.ScrubVocals = &scrub
 	cfg.PolishDialogue = &polish
 	cfg.IsoSync = &iso
+	cfg.CinemaDSP = &cinemaDSP
+	cfg.SeparatorMode = strings.TrimSpace(r.FormValue("separator_mode"))
+	cfg.VoiceCloneMode = strings.TrimSpace(r.FormValue("voice_clone_mode"))
 
 	snap, sErr := s.app.StartCinemaUpload(r.Context(), f, fh.Filename, cfg)
 	if sErr != nil {
