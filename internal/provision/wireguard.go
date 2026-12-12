@@ -149,7 +149,7 @@ func SyncWireGuard(ctx context.Context, opts SyncWireGuardOptions) WireGuardSync
 	sort.Strings(removeList)
 	for _, iface := range removeList {
 		if !opts.SkipWGQuick {
-			_ = runWGQuick(ctx, "down", iface)
+			teardownManagedInterface(ctx, iface)
 		}
 		targetPath := filepath.Join(targetDir, iface+".conf")
 		if err := os.Remove(targetPath); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -190,6 +190,12 @@ func SyncWireGuard(ctx context.Context, opts SyncWireGuardOptions) WireGuardSync
 			continue
 		}
 
+		// Tear down any existing interface BEFORE overwriting targetPath so the
+		// old config's PreDown rules run cleanly and no leftover link blocks `up`.
+		if !opts.SkipWGQuick {
+			teardownManagedInterface(ctx, iface)
+		}
+
 		targetPath := filepath.Join(targetDir, iface+".conf")
 		tmpPath := targetPath + ".tmp"
 		if err := os.WriteFile(tmpPath, raw, 0o600); err != nil {
@@ -205,7 +211,6 @@ func SyncWireGuard(ctx context.Context, opts SyncWireGuardOptions) WireGuardSync
 		}
 
 		if !opts.SkipWGQuick {
-			_ = runWGQuick(ctx, "down", iface)
 			if err := runWGQuick(ctx, "up", iface); err != nil {
 				rep.Errors = append(rep.Errors, fmt.Sprintf("wg-quick up %s: %v", iface, err))
 				rep.OK = false
@@ -231,6 +236,35 @@ func SyncWireGuard(ctx context.Context, opts SyncWireGuardOptions) WireGuardSync
 
 	writeSyncReceipt(statusFile, rep)
 	return rep
+}
+
+func teardownManagedInterface(ctx context.Context, iface string) {
+	_ = runWGQuick(ctx, "down", iface)
+	ipPath, err := exec.LookPath("ip")
+	if err != nil {
+		return
+	}
+	// Safety net: if a stale interface link still exists (e.g. from a prior
+	// interrupted teardown), remove the link and any residual rules for its
+	// dedicated split-tunnel routing table (51820 + N).
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	_ = exec.CommandContext(cctx, ipPath, "link", "del", "dev", iface).Run()
+	cancel()
+
+	var n int
+	if _, scanErr := fmt.Sscanf(iface, "romy-wg%d", &n); scanErr == nil && n >= 0 && n < 900 {
+		tableStr := fmt.Sprintf("%d", 51820+n)
+		for _, fam := range []string{"-4", "-6"} {
+			for i := 0; i < 4; i++ {
+				rctx, rcancel := context.WithTimeout(ctx, 2*time.Second)
+				err := exec.CommandContext(rctx, ipPath, fam, "rule", "del", "lookup", tableStr).Run()
+				rcancel()
+				if err != nil {
+					break
+				}
+			}
+		}
+	}
 }
 
 func runWGQuick(ctx context.Context, action, iface string) error {

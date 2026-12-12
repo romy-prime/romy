@@ -196,11 +196,11 @@ func ConvertToRomySplitTunnelConfig(req SplitTunnelConvertRequest) (SplitTunnelC
 	out.WriteString("PostUp = sysctl -qw net.ipv4.conf.%i.rp_filter=2\n")
 	for _, cidr := range ipv4Rules {
 		out.WriteString(fmt.Sprintf("PostUp = ip -4 rule add from %s lookup %d priority %d\n", cidr, table, priority))
-		out.WriteString(fmt.Sprintf("PreDown = ip -4 rule del from %s lookup %d priority %d\n", cidr, table, priority))
+		out.WriteString(fmt.Sprintf("PreDown = ip -4 rule del from %s lookup %d priority %d || true\n", cidr, table, priority))
 	}
 	for _, cidr := range ipv6Rules {
 		out.WriteString(fmt.Sprintf("PostUp = ip -6 rule add from %s lookup %d priority %d\n", cidr, table, priority))
-		out.WriteString(fmt.Sprintf("PreDown = ip -6 rule del from %s lookup %d priority %d\n", cidr, table, priority))
+		out.WriteString(fmt.Sprintf("PreDown = ip -6 rule del from %s lookup %d priority %d || true\n", cidr, table, priority))
 	}
 
 	out.WriteString("\n[Peer]\n")

@@ -78,10 +78,14 @@ func (s *Service) HostWireGuardStatus(ctx context.Context) webacquire.HostWireGu
 		statusPath := filepath.Join(s.stateDir, "wireguard-sync-status.json")
 		if raw, err := os.ReadFile(statusPath); err == nil {
 			var receipt struct {
-				Message string `json:"message"`
+				Message string   `json:"message"`
+				Errors  []string `json:"errors"`
 			}
 			if json.Unmarshal(raw, &receipt) == nil && receipt.Message != "" {
 				st.LastSyncNote = receipt.Message
+				if len(receipt.Errors) > 0 {
+					st.LastSyncNote += " · " + receipt.Errors[0]
+				}
 			}
 		}
 	}
