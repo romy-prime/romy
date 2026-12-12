@@ -159,7 +159,7 @@ function showToast(message, kind = "info") {
 }
 
 /**
- * @param {"studio"|"kb"|"dub"|"connections"|"connectors"|"models"|"memory"|"router"|"system"} nextView
+ * @param {"studio"|"kb"|"dub"|"restore"|"connections"|"connectors"|"models"|"memory"|"router"|"system"} nextView
  */
 function setView(nextView) {
   state.view = nextView;
@@ -190,6 +190,9 @@ function setView(nextView) {
   }
   if (nextView === "dub") {
     void loadSpeechDubStatus();
+  }
+  if (nextView === "restore") {
+    void loadVideoRestoreView();
   }
 }
 
@@ -5931,8 +5934,408 @@ function bindBufferedCinemaEvents() {
   });
 }
 
+// =========================================================================
+// VINTAGE VIDEO RESTORATION STUDIO
+// =========================================================================
+const restoreUI = {
+  /** @type {any} */
+  status: null,
+  /** @type {any[]} */
+  jobs: [],
+  /** @type {number | null} */
+  pollTimer: null,
+  lastStructureSig: "",
+};
+
+function formatRestoreETA(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  if (s <= 0) return "";
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return m > 0 ? `${m}m ${String(rem).padStart(2, "0")}s` : `${rem}s`;
+}
+
+function renderRestoreStatus(st, installJob) {
+  restoreUI.status = st || null;
+  const pill = document.getElementById("restore-status-pill");
+  const capPills = document.getElementById("restore-cap-pills");
+  const noteEl = document.getElementById("restore-status-note");
+  const installBtn = document.getElementById("restore-install-btn");
+  if (!pill || !capPills || !noteEl) return;
+
+  const installing = installJob && (installJob.status === "queued" || installJob.status === "running");
+  if (installing) {
+    pill.textContent = `installing ${Math.round(installJob.progress || 0)}%`;
+    pill.className = "pill pill-info";
+  } else if (st?.ready) {
+    pill.textContent = st.has_cuda ? "CUDA FP16 Ready" : "CPU Ready";
+    pill.className = "pill pill-ok";
+  } else {
+    pill.textContent = "Setup Needed";
+    pill.className = "pill pill-warn";
+  }
+
+  const badges = [
+    `<span class="pill ${st?.has_ffmpeg ? "pill-ok" : "pill-err"}">${st?.has_ffmpeg ? "✓" : "✕"} FFmpeg</span>`,
+    `<span class="pill ${st?.has_nvenc ? "pill-ok" : "pill-unknown"}">${st?.has_nvenc ? "✓ NVENC" : "x264"}</span>`,
+    `<span class="pill ${st?.has_cuda ? "pill-ok" : "pill-warn"}">${st?.has_cuda ? "✓ CUDA FP16" : "CPU Mode"}</span>`,
+    `<span class="pill ${st?.has_spandrel ? "pill-ok" : "pill-warn"}">${st?.has_spandrel ? "✓ Spandrel" : "Spandrel Missing"}</span>`,
+    `<span class="pill ${st?.has_anime_model ? "pill-ok" : "pill-info"}">${st?.has_anime_model ? "✓ Anime 6B" : "Anime 6B (auto-dl)"}</span>`,
+    `<span class="pill ${st?.has_live_model ? "pill-ok" : "pill-info"}">${st?.has_live_model ? "✓ Live 4×" : "Live 4× (auto-dl)"}</span>`,
+  ];
+  capPills.innerHTML = badges.join("");
+  noteEl.textContent = installing
+    ? (installJob.message || "Installing video restoration runtime & weights…")
+    : (st?.note || "");
+
+  if (installBtn) {
+    const needsDownload = !st?.ready || !st?.has_anime_model || !st?.has_live_model;
+    installBtn.classList.toggle("hidden", !needsDownload || installing);
+  }
+}
+
+function buildRestoreJobOutputsHTML(job) {
+  const outputs = Array.isArray(job.outputs) ? job.outputs : [];
+  if (outputs.length === 0) return "";
+  return outputs.map((o) => {
+    const idx = Number(o.index || 0);
+    const vidURL = `/api/v1/restore/jobs/${encodeURIComponent(job.id)}/files/${idx}/video`;
+    const dlURL = `${vidURL}?download=1`;
+    const cmpURL = `/api/v1/restore/jobs/${encodeURIComponent(job.id)}/files/${idx}/compare.jpg`;
+    const modeLabel = (o.mode || "auto").toUpperCase();
+    return `
+      <div class="restore-output-card">
+        <div class="restore-output-head">
+          <div>
+            <strong>${escapeHtml(o.source_file || "Restored Video")}</strong>
+            <div class="restore-job-meta">
+              <span class="pill pill-purple">${escapeHtml(modeLabel)}</span>
+              ${o.is_bw ? `<span class="pill pill-info">B&amp;W</span>` : ""}
+              <span>${escapeHtml(`${o.target_width || 0}×${o.target_height || 0}`)}</span>
+              <span>· ${escapeHtml(String(o.size_mb ?? 0))} MB</span>
+              <span>· ${escapeHtml(String(o.fps ?? 0))} fps</span>
+              <span>· ${escapeHtml(String(o.elapsed_sec ?? 0))}s</span>
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <a class="btn btn-primary btn-sm" href="${dlURL}" download>⬇ Download MP4</a>
+          </div>
+        </div>
+        ${o.has_compare ? `
+          <a class="restore-compare-link" href="${cmpURL}" target="_blank" rel="noopener" title="Click to open full-resolution Before / After comparison">
+            <img class="restore-compare-img" src="${cmpURL}" alt="Before and After restoration comparison" loading="lazy" />
+          </a>
+        ` : ""}
+        <video class="restore-video-player" controls preload="metadata" src="${vidURL}"></video>
+        <div class="muted small" style="word-break:break-all;">Saved: <code>${escapeHtml(o.output_path || "")}</code></div>
+      </div>
+    `;
+  }).join("");
+}
+
+function renderRestoreJobs(jobs) {
+  restoreUI.jobs = Array.isArray(jobs) ? jobs : [];
+  const countEl = document.getElementById("restore-jobs-count");
+  const listEl = document.getElementById("restore-jobs-list");
+  if (!listEl) return;
+  if (countEl) {
+    countEl.textContent = `${restoreUI.jobs.length} ${restoreUI.jobs.length === 1 ? "job" : "jobs"}`;
+  }
+
+  if (restoreUI.jobs.length === 0) {
+    restoreUI.lastStructureSig = "empty";
+    listEl.innerHTML = `<div class="muted small">No restoration jobs yet. Upload a vintage clip or paste a server folder path on the left and click <strong>⚡ Quick Preview</strong> or <strong>🎞 Restore Full Video / Folder</strong>.</div>`;
+    return;
+  }
+
+  // Only rebuild the full DOM when the set of jobs, their statuses, or completed outputs change,
+  // so inline HTML5 <video> playback never interrupts during live progress polls.
+  const structSig = restoreUI.jobs
+    .map((j) => `${j.id}:${j.status}:${(j.outputs || []).length}`)
+    .join("|");
+
+  if (structSig === restoreUI.lastStructureSig) {
+    for (const job of restoreUI.jobs) {
+      const card = listEl.querySelector(`[data-restore-job-id="${CSS.escape(job.id)}"]`);
+      if (!card) continue;
+      const fill = card.querySelector(".restore-progress-fill");
+      if (fill) fill.style.width = `${Math.max(0, Math.min(100, Number(job.percent) || 0)).toFixed(1)}%`;
+      const msg = card.querySelector("[data-restore-msg]");
+      if (msg) msg.textContent = job.message || "";
+      const liveMeta = card.querySelector("[data-restore-live-meta]");
+      if (liveMeta && job.status === "running") {
+        const eta = formatRestoreETA(job.eta_sec);
+        const parts = [
+          `${Math.round(Number(job.percent) || 0)}%`,
+          job.files_total > 1 ? `File ${Math.min(job.files_total, (job.files_done || 0) + 1)}/${job.files_total}` : "",
+          job.frames_total > 0 ? `${job.frames_done || 0}/${job.frames_total} frames` : "",
+          job.fps > 0 ? `${Number(job.fps).toFixed(1)} fps` : "",
+          eta ? `ETA ${eta}` : "",
+          job.current_mode ? job.current_mode.toUpperCase() : "",
+          job.current_target || "",
+          job.current_codec || "",
+        ].filter(Boolean);
+        liveMeta.textContent = parts.join(" · ");
+      }
+    }
+    return;
+  }
+
+  restoreUI.lastStructureSig = structSig;
+  listEl.innerHTML = restoreUI.jobs.map((job) => {
+    const isRunning = job.status === "running" || job.status === "queued";
+    const pillClass =
+      job.status === "completed" ? "pill-ok" :
+      job.status === "failed" ? "pill-err" :
+      job.status === "cancelled" ? "pill-warn" : "pill-info";
+    const pct = Math.max(0, Math.min(100, Number(job.percent) || 0));
+    const eta = formatRestoreETA(job.eta_sec);
+    const liveParts = [
+      `${Math.round(pct)}%`,
+      job.files_total > 1 ? `File ${Math.min(job.files_total, (job.files_done || 0) + (isRunning ? 1 : 0))}/${job.files_total}` : "",
+      job.frames_total > 0 ? `${job.frames_done || 0}/${job.frames_total} frames` : "",
+      job.fps > 0 ? `${Number(job.fps).toFixed(1)} fps` : "",
+      eta ? `ETA ${eta}` : "",
+      job.current_mode ? job.current_mode.toUpperCase() : "",
+      job.current_target || "",
+      job.current_codec || "",
+    ].filter(Boolean);
+
+    return `
+      <div class="restore-job-card" data-restore-job-id="${escapeHtml(job.id)}">
+        <div class="restore-job-head">
+          <div>
+            <div class="restore-job-title">
+              ${escapeHtml(job.display_name || job.input_path || job.id)}
+              ${job.preview_sec > 0 ? `<span class="pill pill-info" style="margin-left:6px;">${escapeHtml(String(job.preview_sec))}s Preview</span>` : ""}
+            </div>
+            <div class="restore-job-meta">
+              <span class="pill ${pillClass}">${escapeHtml(job.status)}</span>
+              <span>${escapeHtml(`${job.target_height || 1080}p`)}</span>
+              <span>· ${escapeHtml((job.mode_requested || "auto").toUpperCase())}</span>
+              ${job.files_total > 1 ? `<span>· Batch (${job.files_done || 0}/${job.files_total})</span>` : ""}
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;">
+            ${isRunning
+              ? `<button type="button" class="btn btn-secondary btn-sm" data-restore-cancel="${escapeHtml(job.id)}">⏹ Cancel</button>`
+              : `<button type="button" class="btn btn-secondary btn-sm" data-restore-delete="${escapeHtml(job.id)}">✕ Clear</button>`
+            }
+          </div>
+        </div>
+        ${isRunning ? `
+          <div class="restore-progress-track"><div class="restore-progress-fill" style="width:${pct.toFixed(1)}%;"></div></div>
+          <div class="muted small" data-restore-live-meta>${escapeHtml(liveParts.join(" · "))}</div>
+        ` : ""}
+        <div class="muted small" data-restore-msg>${escapeHtml(job.message || "")}</div>
+        ${job.error ? `<div class="small" style="color:#f87171;word-break:break-word;">${escapeHtml(job.error)}</div>` : ""}
+        ${buildRestoreJobOutputsHTML(job)}
+      </div>
+    `;
+  }).join("");
+}
+
+function ensureRestorePolling(active) {
+  if (active && restoreUI.pollTimer === null) {
+    restoreUI.pollTimer = window.setInterval(() => {
+      if (state.view === "restore") {
+        void loadVideoRestoreView(true);
+      }
+    }, 2000);
+  } else if (!active && restoreUI.pollTimer !== null) {
+    window.clearInterval(restoreUI.pollTimer);
+    restoreUI.pollTimer = null;
+  }
+}
+
+async function loadVideoRestoreView(silent = false) {
+  try {
+    const [stRes, jobsRes] = await Promise.all([
+      api.restoreStatus(),
+      api.listRestoreJobs(),
+    ]);
+    renderRestoreStatus(stRes?.restore, stRes?.install_job);
+    const jobs = jobsRes?.jobs || [];
+    renderRestoreJobs(jobs);
+    const hasActiveInstall = Boolean(
+      stRes?.install_job && (stRes.install_job.status === "queued" || stRes.install_job.status === "running")
+    );
+    const hasActiveJob = jobs.some((j) => j.status === "running" || j.status === "queued");
+    ensureRestorePolling(hasActiveInstall || hasActiveJob);
+  } catch (err) {
+    if (!silent) {
+      showToast(`Video Restore status failed: ${err?.message || err}`, "err");
+    }
+  }
+}
+
+async function launchVideoRestore(isPreview) {
+  const fileInput = /** @type {HTMLInputElement | null} */ (document.getElementById("restore-upload-file"));
+  const file = fileInput?.files?.[0] || null;
+  const inputPath = (/** @type {HTMLInputElement | null} */ (document.getElementById("restore-input-path"))?.value || "").trim();
+  const outputPath = (/** @type {HTMLInputElement | null} */ (document.getElementById("restore-output-path"))?.value || "").trim();
+
+  if (!file && !inputPath) {
+    showToast("Select a video file to upload or enter a server file/folder path first.", "warn");
+    return;
+  }
+
+  const mode = (/** @type {HTMLSelectElement | null} */ (document.getElementById("restore-mode"))?.value || "auto");
+  const height = Number(/** @type {HTMLSelectElement | null} */ (document.getElementById("restore-height"))?.value || 1080);
+  const aspect = (/** @type {HTMLSelectElement | null} */ (document.getElementById("restore-aspect"))?.value || "auto");
+  const codec = (/** @type {HTMLSelectElement | null} */ (document.getElementById("restore-codec"))?.value || "h264");
+  const grain = Number(/** @type {HTMLInputElement | null} */ (document.getElementById("restore-grain"))?.value ?? 3);
+  const crf = Number(/** @type {HTMLInputElement | null} */ (document.getElementById("restore-crf"))?.value ?? 18);
+  const vhsCrop = Number(/** @type {HTMLInputElement | null} */ (document.getElementById("restore-vhs-crop"))?.value ?? 0);
+  const startSec = isPreview ? Number(/** @type {HTMLInputElement | null} */ (document.getElementById("restore-start-sec"))?.value ?? 0) : 0;
+  const previewSec = isPreview ? Math.max(3, Number(/** @type {HTMLInputElement | null} */ (document.getElementById("restore-preview-sec"))?.value ?? 10)) : 0;
+  const compare = Boolean(/** @type {HTMLInputElement | null} */ (document.getElementById("restore-compare"))?.checked);
+  const audioClean = Boolean(/** @type {HTMLInputElement | null} */ (document.getElementById("restore-audio-clean"))?.checked);
+  const removeHum = Boolean(/** @type {HTMLInputElement | null} */ (document.getElementById("restore-remove-hum"))?.checked);
+  const keepColor = Boolean(/** @type {HTMLInputElement | null} */ (document.getElementById("restore-keep-color"))?.checked);
+  const noDeinterlace = Boolean(/** @type {HTMLInputElement | null} */ (document.getElementById("restore-no-deinterlace"))?.checked);
+
+  const previewBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById("restore-preview-btn"));
+  const startBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById("restore-start-btn"));
+  if (previewBtn) previewBtn.disabled = true;
+  if (startBtn) startBtn.disabled = true;
+
+  try {
+    if (file) {
+      const fd = new FormData();
+      fd.append("file", file, file.name);
+      if (outputPath) fd.append("output_path", outputPath);
+      fd.append("mode", mode);
+      fd.append("height", String(height));
+      fd.append("aspect", aspect);
+      fd.append("codec", codec);
+      fd.append("grain", String(grain));
+      fd.append("crf", String(crf));
+      fd.append("vhs_crop", String(vhsCrop));
+      fd.append("start_sec", String(startSec));
+      fd.append("preview_sec", String(previewSec));
+      fd.append("compare", compare ? "true" : "false");
+      fd.append("no_audio_clean", audioClean ? "false" : "true");
+      fd.append("remove_hum", removeHum ? "true" : "false");
+      fd.append("keep_color", keepColor ? "true" : "false");
+      fd.append("no_deinterlace", noDeinterlace ? "true" : "false");
+      showToast(isPreview ? `Uploading & rendering ${previewSec}s preview for ${file.name}…` : `Uploading & restoring ${file.name}…`, "info");
+      await api.uploadRestoreVideo(fd);
+    } else {
+      await api.startRestoreJob({
+        input_path: inputPath,
+        output_path: outputPath,
+        mode,
+        height,
+        aspect,
+        codec,
+        grain,
+        crf,
+        vhs_crop: vhsCrop,
+        start_sec: startSec,
+        preview_sec: previewSec,
+        compare,
+        no_audio_clean: !audioClean,
+        remove_hum: removeHum,
+        keep_color: keepColor,
+        no_deinterlace: noDeinterlace,
+      });
+      showToast(isPreview ? `Started ${previewSec}s restoration preview…` : "Started CUDA FP16 video restoration job!", "ok");
+    }
+    await loadVideoRestoreView(true);
+    ensureRestorePolling(true);
+  } catch (err) {
+    showToast(`Restore failed to start: ${err?.message || err}`, "err");
+  } finally {
+    if (previewBtn) previewBtn.disabled = false;
+    if (startBtn) startBtn.disabled = false;
+  }
+}
+
+function bindVideoRestoreEvents() {
+  const grainSlider = document.getElementById("restore-grain");
+  const grainVal = document.getElementById("restore-grain-val");
+  grainSlider?.addEventListener("input", () => {
+    if (grainVal) grainVal.textContent = /** @type {HTMLInputElement} */ (grainSlider).value;
+  });
+
+  const crfSlider = document.getElementById("restore-crf");
+  const crfVal = document.getElementById("restore-crf-val");
+  crfSlider?.addEventListener("input", () => {
+    if (crfVal) crfVal.textContent = /** @type {HTMLInputElement} */ (crfSlider).value;
+  });
+
+  const fileInput = /** @type {HTMLInputElement | null} */ (document.getElementById("restore-upload-file"));
+  const clearUploadBtn = document.getElementById("restore-clear-upload-btn");
+  const uploadHint = document.getElementById("restore-upload-hint");
+  fileInput?.addEventListener("change", () => {
+    const f = fileInput.files?.[0];
+    if (clearUploadBtn) clearUploadBtn.classList.toggle("hidden", !f);
+    if (uploadHint) {
+      uploadHint.textContent = f
+        ? `Selected upload: ${f.name} (${(f.size / (1024 * 1024)).toFixed(1)} MB) — will upload and restore.`
+        : "Drop/pick a local video file, OR leave empty and enter a server file/folder path below.";
+    }
+  });
+  clearUploadBtn?.addEventListener("click", () => {
+    if (fileInput) fileInput.value = "";
+    clearUploadBtn.classList.add("hidden");
+    if (uploadHint) uploadHint.textContent = "Drop/pick a local video file, OR leave empty and enter a server file/folder path below.";
+  });
+
+  document.getElementById("restore-refresh-btn")?.addEventListener("click", () => void loadVideoRestoreView());
+  document.getElementById("restore-preview-btn")?.addEventListener("click", () => void launchVideoRestore(true));
+  document.getElementById("restore-start-btn")?.addEventListener("click", () => void launchVideoRestore(false));
+
+  document.getElementById("restore-install-btn")?.addEventListener("click", async () => {
+    const btn = /** @type {HTMLButtonElement | null} */ (document.getElementById("restore-install-btn"));
+    if (btn) btn.disabled = true;
+    try {
+      await api.installRestoreRuntime();
+      showToast("Started downloading Real-ESRGAN weights & restoration runtime…", "info");
+      await loadVideoRestoreView(true);
+      ensureRestorePolling(true);
+    } catch (err) {
+      showToast(`Install failed: ${err?.message || err}`, "err");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  document.getElementById("restore-jobs-list")?.addEventListener("click", async (ev) => {
+    const target = /** @type {HTMLElement | null} */ (ev.target);
+    const cancelBtn = target?.closest("[data-restore-cancel]");
+    if (cancelBtn) {
+      const id = cancelBtn.getAttribute("data-restore-cancel");
+      if (id) {
+        try {
+          await api.cancelRestoreJob(id);
+          showToast("Cancelling restoration job…", "info");
+          await loadVideoRestoreView(true);
+        } catch (err) {
+          showToast(`Cancel failed: ${err?.message || err}`, "err");
+        }
+      }
+      return;
+    }
+    const delBtn = target?.closest("[data-restore-delete]");
+    if (delBtn) {
+      const id = delBtn.getAttribute("data-restore-delete");
+      if (id) {
+        try {
+          await api.deleteRestoreJob(id);
+          await loadVideoRestoreView(true);
+        } catch (err) {
+          showToast(`Clear failed: ${err?.message || err}`, "err");
+        }
+      }
+    }
+  });
+}
+
 bindEvents();
 bindPipeWireAndVoiceStudioEvents();
 bindBufferedCinemaEvents();
+bindVideoRestoreEvents();
 renderStudioTranscript();
 void refreshAll();

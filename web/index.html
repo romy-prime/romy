@@ -95,6 +95,9 @@
             <button type="button" class="ws-tab" data-view="dub" role="tab" aria-selected="false">
               🎙 Live Dub
             </button>
+            <button type="button" class="ws-tab" data-view="restore" role="tab" aria-selected="false">
+              🎞 Video Restore
+            </button>
           </div>
         </div>
         <div class="app-topbar-right">
@@ -1181,6 +1184,160 @@
                 </div>
                 <div id="vc-saved-list" style="display:flex;flex-direction:column;gap:8px;">
                   <span class="muted small">No custom voices saved yet. Blend seed voices on the left and click Save Custom Voice!</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIDEO RESTORATION STUDIO VIEW -->
+      <section class="view" id="view-restore">
+        <header class="view-header">
+          <div>
+            <h1>🎞 Vintage Video Restoration Studio</h1>
+            <p class="muted">
+              Forensic deinterlacing &amp; MPEG-1/VHS pre-clean, CUDA FP16 Real-ESRGAN super-resolution (Anime 6B for cel cartoons · 4× for live-action), organic film-grain mastering, and EBU R128 tape-hiss audio restoration.
+            </p>
+          </div>
+          <div class="header-actions" style="flex-wrap:wrap;gap:8px;">
+            <span class="pill pill-unknown" id="restore-status-pill">checking…</span>
+            <button type="button" class="btn btn-secondary btn-sm hidden" id="restore-install-btn">⬇ Install Runtime / Weights</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="restore-refresh-btn">↻ Refresh</button>
+          </div>
+        </header>
+
+        <div class="restore-cap-bar card" id="restore-cap-bar">
+          <div class="restore-cap-pills" id="restore-cap-pills">
+            <span class="pill pill-unknown">Probing GPU &amp; weights…</span>
+          </div>
+          <div class="muted small" id="restore-status-note">Checking FFmpeg, NVENC, CUDA PyTorch, and Real-ESRGAN weights…</div>
+        </div>
+
+        <div class="conn-grid">
+          <!-- LEFT COLUMN: SOURCE & MASTERING CONTROLS -->
+          <div class="kb-cc-col">
+            <div class="card">
+              <div class="card-header">
+                <h3>Source Video or Folder</h3>
+                <span class="pill pill-info">Single File or Batch</span>
+              </div>
+
+              <div class="field">
+                <label for="restore-upload-file">Upload Video from Browser <span class="muted">(up to 4 GiB)</span></label>
+                <div class="restore-upload-row">
+                  <input id="restore-upload-file" type="file" accept="video/*,.mpg,.mpeg,.avi,.mkv,.mov,.vob,.ts" />
+                  <button type="button" class="btn btn-secondary btn-sm hidden" id="restore-clear-upload-btn">Clear</button>
+                </div>
+                <div class="muted small" id="restore-upload-hint">Drop/pick a local video file, OR leave empty and enter a server file/folder path below.</div>
+              </div>
+
+              <div class="field">
+                <label for="restore-input-path">Server File or Folder Path <span class="muted">(supports batch folders)</span></label>
+                <input id="restore-input-path" type="text" placeholder="/home/h3x/src/incoming or /path/to/vintage_commercial.mpg" />
+              </div>
+
+              <div class="field">
+                <label for="restore-output-path">Output File or Folder <span class="muted">(optional — defaults to managed Romy restore folder)</span></label>
+                <input id="restore-output-path" type="text" placeholder="Leave blank for automatic output + instant in-browser playback" />
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Restoration &amp; Mastering Profile</h3>
+                <span class="pill pill-purple">CUDA FP16 + NVENC</span>
+              </div>
+
+              <div class="inline-field">
+                <div class="field">
+                  <label for="restore-mode">Content Profile</label>
+                  <select id="restore-mode">
+                    <option value="auto" selected>Auto-Detect (Cel Cartoon vs Live-Action)</option>
+                    <option value="animated">Animated / Cel Cartoon (RealESRGAN Anime 6B · Fast)</option>
+                    <option value="live">Live-Action VHS / Film (RealESRGAN 4×)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="restore-height">Target Resolution</label>
+                  <select id="restore-height">
+                    <option value="720">720p HD (960×720 / 1280×720)</option>
+                    <option value="1080" selected>1080p Full HD (1440×1080 / 1920×1080)</option>
+                    <option value="1440">1440p QHD</option>
+                    <option value="2160">2160p 4K UHD</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="inline-field">
+                <div class="field">
+                  <label for="restore-aspect">Aspect Ratio</label>
+                  <select id="restore-aspect">
+                    <option value="auto" selected>Auto (Fix VCD / NTSC SAR)</option>
+                    <option value="4:3">4:3 Classic Broadcast</option>
+                    <option value="16:9">16:9 Widescreen</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="restore-codec">Encoder Codec</label>
+                  <select id="restore-codec">
+                    <option value="h264" selected>H.264 (NVENC · Universal)</option>
+                    <option value="hevc">H.265 HEVC (NVENC · Compact)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="inline-field">
+                <div class="field">
+                  <label for="restore-grain">Organic Film Grain: <strong id="restore-grain-val">3</strong></label>
+                  <input id="restore-grain" type="range" min="0" max="10" step="1" value="3" />
+                </div>
+                <div class="field">
+                  <label for="restore-crf">Quality (CRF): <strong id="restore-crf-val">18</strong></label>
+                  <input id="restore-crf" type="range" min="14" max="24" step="1" value="18" />
+                </div>
+              </div>
+
+              <div class="inline-field">
+                <div class="field">
+                  <label for="restore-vhs-crop">VHS Bottom Crop (px)</label>
+                  <input id="restore-vhs-crop" type="number" min="0" max="48" step="2" value="0" />
+                </div>
+                <div class="field">
+                  <label for="restore-start-sec">Preview Start (sec)</label>
+                  <input id="restore-start-sec" type="number" min="0" step="5" value="0" />
+                </div>
+                <div class="field">
+                  <label for="restore-preview-sec">Preview Length (sec)</label>
+                  <input id="restore-preview-sec" type="number" min="3" max="60" step="1" value="10" />
+                </div>
+              </div>
+
+              <div class="restore-checks">
+                <label class="checkbox-row"><input type="checkbox" id="restore-compare" checked /> <span>Save frame-exact Before / After comparison JPEG</span></label>
+                <label class="checkbox-row"><input type="checkbox" id="restore-audio-clean" checked /> <span>Clean tape hiss (FFT denoise) &amp; normalize loudness (EBU R128)</span></label>
+                <label class="checkbox-row"><input type="checkbox" id="restore-remove-hum" /> <span>Apply 60 Hz / 120 Hz broadcast AC hum notch</span></label>
+                <label class="checkbox-row"><input type="checkbox" id="restore-keep-color" /> <span>Keep chroma on monochrome/B&amp;W sources (disable neutral B&amp;W lock)</span></label>
+                <label class="checkbox-row"><input type="checkbox" id="restore-no-deinterlace" /> <span>Skip automatic interlacing detection (bwdif)</span></label>
+              </div>
+
+              <div class="form-actions" style="justify-content:flex-start;gap:10px;flex-wrap:wrap;margin-top:14px;">
+                <button type="button" class="btn btn-secondary" id="restore-preview-btn">⚡ Quick Preview</button>
+                <button type="button" class="btn btn-primary" id="restore-start-btn">🎞 Restore Full Video / Folder</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- RIGHT COLUMN: LIVE QUEUE, BEFORE/AFTER COMPARE & 1080P PLAYER -->
+          <div class="kb-cc-col">
+            <div class="card">
+              <div class="card-header">
+                <h3>Restoration Queue &amp; Results</h3>
+                <span class="muted small" id="restore-jobs-count">0 jobs</span>
+              </div>
+              <div id="restore-jobs-list" class="restore-jobs-list">
+                <div class="muted small">
+                  No restoration jobs yet. Upload a vintage clip or paste a server folder path on the left and click <strong>⚡ Quick Preview</strong> or <strong>🎞 Restore Full Video / Folder</strong>.
                 </div>
               </div>
             </div>

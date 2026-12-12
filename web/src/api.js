@@ -615,4 +615,51 @@ export class RomyCoreClient {
   stopCinemaSession(id, cleanup = false) {
     return this.request("POST", `/speech/cinema/${encodeURIComponent(id)}/stop${cleanup ? "?cleanup=true" : ""}`, {});
   }
+
+  /** @returns {Promise<{ ok: boolean, restore: any, install_job?: any }>} */
+  restoreStatus() {
+    return this.request("GET", "/restore/status");
+  }
+
+  /** @returns {Promise<{ ok: boolean, job: any }>} */
+  installRestoreRuntime() {
+    return this.request("POST", "/restore/install", {});
+  }
+
+  /** @returns {Promise<{ ok: boolean, jobs: any[] }>} */
+  listRestoreJobs() {
+    return this.request("GET", "/restore/jobs");
+  }
+
+  /** @param {object} payload @returns {Promise<{ ok: boolean, job: any }>} */
+  startRestoreJob(payload) {
+    return this.request("POST", "/restore/jobs", payload);
+  }
+
+  /** @param {FormData} formData @returns {Promise<{ ok: boolean, job: any }>} */
+  async uploadRestoreVideo(formData) {
+    const response = await fetch(this.basePath + "/restore/upload", {
+      method: "POST",
+      headers: { Accept: "application/json" },
+      body: formData,
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
+    return payload;
+  }
+
+  /** @param {string} id @returns {Promise<{ ok: boolean, job: any }>} */
+  getRestoreJob(id) {
+    return this.request("GET", `/restore/jobs/${encodeURIComponent(id)}`);
+  }
+
+  /** @param {string} id @returns {Promise<{ ok: boolean, job: any }>} */
+  cancelRestoreJob(id) {
+    return this.request("POST", `/restore/jobs/${encodeURIComponent(id)}/cancel`, {});
+  }
+
+  /** @param {string} id @returns {Promise<{ ok: boolean }>} */
+  deleteRestoreJob(id) {
+    return this.request("DELETE", `/restore/jobs/${encodeURIComponent(id)}`);
+  }
 }

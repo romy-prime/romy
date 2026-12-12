@@ -28,6 +28,7 @@ import (
 	"romy/internal/modelcatalog"
 	"romy/internal/ownership"
 	"romy/internal/providers"
+	"romy/internal/restore"
 	"romy/internal/runtimes"
 	"romy/internal/sessions"
 	"romy/internal/speech"
@@ -64,6 +65,9 @@ type Service struct {
 
 	speechMu  sync.Mutex
 	speechMgr *speech.Manager
+
+	restoreMu  sync.Mutex
+	restoreMgr *restore.Manager
 }
 
 func NewService(configPath, jobsPath string) (*Service, error) {
@@ -300,6 +304,7 @@ func (s *Service) Close(ctx context.Context) error {
 		}
 	}
 	s.closeSpeechManager()
+	s.closeRestoreManager()
 	return firstErr
 }
 

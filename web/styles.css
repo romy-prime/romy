@@ -1746,3 +1746,124 @@ tr:last-child td { border-bottom: none; }
   70% { box-shadow: 0 0 0 16px rgba(52, 211, 153, 0), 0 12px 30px rgba(14, 165, 233, 0.35); }
   100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0), 0 12px 30px rgba(14, 165, 233, 0.35); }
 }
+
+/* ============================================================
+   Vintage Video Restoration Studio
+   ============================================================ */
+.restore-cap-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+}
+.restore-cap-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.restore-upload-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.restore-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.restore-checks .checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.88rem;
+  color: var(--text-soft, #cfd7e6);
+  cursor: pointer;
+}
+.restore-jobs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.restore-job-card {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  padding: 14px;
+  background: rgba(15, 20, 32, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.restore-job-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.restore-job-title {
+  font-weight: 600;
+  font-size: 0.96rem;
+  word-break: break-word;
+}
+.restore-job-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  font-size: 0.8rem;
+  color: var(--muted, #9aa6be);
+}
+.restore-progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.restore-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #5e8bff, #3de0a7);
+  transition: width 0.25s ease;
+}
+.restore-output-card {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  padding: 12px;
+  background: rgba(8, 12, 20, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.restore-output-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.restore-compare-link {
+  display: block;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.restore-compare-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 300px;
+  object-fit: contain;
+  background: #000;
+}
+.restore-video-player {
+  width: 100%;
+  max-height: 360px;
+  border-radius: 8px;
+  background: #000;
+}
