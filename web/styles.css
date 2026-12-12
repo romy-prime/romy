@@ -138,6 +138,27 @@ code {
   gap: 10px;
 }
 
+.sidebar-core-nav {
+  flex: 0 0 auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  gap: 4px;
+}
+
+.sidebar-core-nav .nav-btn {
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+.nav-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  font-size: 14px;
+  opacity: 0.9;
+}
+
 .core-status {
   background: var(--bg-card);
   border: 1px solid var(--border);
@@ -1427,6 +1448,17 @@ tr:last-child td { border-bottom: none; }
   border-radius: 12px;
   overflow: hidden;
   border: 1px solid var(--border);
+}
+
+.cinema-stage:fullscreen,
+.cinema-stage:-webkit-full-screen {
+  width: 100vw;
+  height: 100vh;
+  max-height: none;
+  aspect-ratio: auto;
+  border-radius: 0;
+  border: none;
+  background: #000;
 }
 
 .cinema-veil {

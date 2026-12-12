@@ -52,12 +52,21 @@
         <button class="nav-btn" data-view="router" type="button">
           <span class="nav-dot"></span> Task Router
         </button>
-        <button class="nav-btn" data-view="system" type="button">
-          <span class="nav-dot"></span> Activity
-        </button>
       </nav>
 
       <div class="sidebar-footer">
+        <nav class="nav sidebar-core-nav" aria-label="Core Functions">
+          <button class="nav-btn" data-view="connections" type="button">
+            <span class="nav-icon" aria-hidden="true">☍</span>
+            <span>Connections</span>
+            <span class="nav-count" id="sidebar-conn-count">0</span>
+          </button>
+          <button class="nav-btn" data-view="system" type="button">
+            <span class="nav-icon" aria-hidden="true">⚙</span>
+            <span>Settings &amp; Jobs</span>
+            <span class="nav-count" id="sidebar-jobs-count">0</span>
+          </button>
+        </nav>
         <label class="expert-toggle-row" for="face-expert-toggle">
           <input type="checkbox" id="face-expert-toggle" />
           <span>Expert / Diagnostics</span>
@@ -85,10 +94,6 @@
             </button>
             <button type="button" class="ws-tab" data-view="dub" role="tab" aria-selected="false">
               🎙 Live Dub
-            </button>
-            <button type="button" class="ws-tab" data-view="connections" role="tab" aria-selected="false">
-              ☍ Connections
-              <span class="ws-tab-count" id="topbar-conn-count">0</span>
             </button>
           </div>
         </div>
@@ -1009,6 +1014,7 @@
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 <button type="button" class="btn btn-primary btn-sm hidden" id="cinema-play-btn">▶ Play Buffered</button>
+                <button type="button" class="btn btn-sm hidden" id="cinema-fullscreen-btn" title="Fullscreen Cinema Stage (keeps synced subtitles &amp; never exits between chunks)">⛶ Fullscreen</button>
                 <a class="btn btn-sm hidden" id="cinema-download-btn" href="#" download>⬇ Download Full Dubbed MP4</a>
                 <button type="button" class="btn btn-sm hidden" id="cinema-mpv-btn" title="Copy M3U playlist URL for mpv">📋 Copy MPV URL</button>
                 <button type="button" class="btn btn-danger btn-sm hidden" id="cinema-stop-btn">⏹ Stop Session</button>
@@ -1026,11 +1032,10 @@
               </div>
             </div>
 
-            <!-- Double-Buffered Seamless Video Stage -->
+            <!-- Continuous Single-Video Cinema Stage (MediaSource fMP4 — zero skips, stays locked in fullscreen) -->
             <div id="cinema-video-stage" class="cinema-stage">
               <video id="cinema-video-a" controls playsinline preload="auto" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;"></video>
-              <video id="cinema-video-b" controls playsinline preload="auto" class="hidden" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;"></video>
-              <div id="cinema-subtitle-overlay" style="position:absolute;left:6%;right:6%;bottom:54px;text-align:center;pointer-events:none;z-index:5;"></div>
+              <div id="cinema-subtitle-overlay" style="position:absolute;left:6%;right:6%;bottom:58px;text-align:center;pointer-events:none;z-index:5;"></div>
               <div id="cinema-buffering-veil" class="cinema-veil hidden">
                 <img id="cinema-poster-bg" class="cinema-poster-bg hidden" alt="" />
                 <div class="cinema-veil-scrim"></div>
@@ -1075,21 +1080,18 @@
                 </div>
               </div>
             </div>
-
-            <!-- Buffered Segment Timeline Strip -->
-            <div id="cinema-segment-strip" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;"></div>
           </div>
 
-          <!-- Cinema Synced Script / Dialogue Log -->
-          <div class="card">
-            <div class="card-header">
-              <h2>Synced Film Script &amp; Speaker Map</h2>
+          <!-- Collapsible Cinema Synced Script Log (quietly logged; click to expand) -->
+          <details class="card" id="cinema-script-details" style="margin-bottom: 14px;">
+            <summary style="cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:600;">
+              <span>📜 Synced Film Script &amp; Speaker Log</span>
               <span class="muted small" id="cinema-script-count">0 lines</span>
+            </summary>
+            <div id="cinema-script-log" style="display:flex;flex-direction:column;gap:8px;max-height:320px;overflow-y:auto;margin-top:12px;">
+              <div class="muted small">Translated dialogue with timestamps is logged here quietly as segments buffer.</div>
             </div>
-            <div id="cinema-script-log" style="display:flex;flex-direction:column;gap:8px;max-height:320px;overflow-y:auto;">
-              <div class="muted small">Translated dialogue with timestamps will appear here as segments finish buffering.</div>
-            </div>
-          </div>
+          </details>
         </div>
 
         <!-- DUB SUB-PANEL 3: VOICE CREATOR STUDIO (BLEND + PITCH + SEED MATCHER) -->
@@ -1364,15 +1366,15 @@
         </div>
       </section>
 
-      <!-- SYSTEM VIEW -->
+      <!-- SETTINGS, SYSTEM & JOBS VIEW -->
       <section class="view" id="view-system">
         <header class="view-header">
           <div>
-            <h1>System, Hardware &amp; Jobs</h1>
-            <p class="muted">Live Core status, detected Linux compute hardware, managed runtimes, and job history.</p>
+            <h1>Settings, System &amp; Jobs</h1>
+            <p class="muted">Core settings, live Core status, detected Linux compute hardware, managed runtimes, and background job history.</p>
           </div>
           <div class="header-actions">
-            <button type="button" class="btn btn-secondary" id="refresh-system-btn">Refresh System</button>
+            <button type="button" class="btn btn-secondary" id="refresh-system-btn">Refresh Settings &amp; Jobs</button>
           </div>
         </header>
 

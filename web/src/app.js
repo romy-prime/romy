@@ -176,7 +176,7 @@ function setView(nextView) {
   document.querySelectorAll(".view").forEach((section) => {
     section.classList.toggle("active", section.id === `view-${nextView}`);
   });
-  if (nextView === "system" && !state.hardware) {
+  if (nextView === "system") {
     void loadSystemData();
   }
   if (nextView === "memory") {
@@ -458,6 +458,14 @@ async function refreshAll() {
     loadKnowledgeCollectionsForStudio(),
     loadWebCrawlJobsQuiet(),
     loadConnectionsQuiet(),
+    api.jobs(40).then((res) => {
+      state.jobs = res.jobs || [];
+      const jobsBadge = document.getElementById("sidebar-jobs-count");
+      if (jobsBadge) {
+        const running = state.jobs.filter((j) => j.status === "running" || j.status === "queued").length;
+        jobsBadge.textContent = running > 0 ? `${running} run` : String(state.jobs.length);
+      }
+    }).catch(() => {}),
   ]);
   if (state.view === "system") {
     await loadSystemData();
@@ -1433,6 +1441,11 @@ function renderSystemView() {
     }
   }
 
+  const jobsBadge = document.getElementById("sidebar-jobs-count");
+  if (jobsBadge) {
+    const running = (state.jobs || []).filter((j) => j.status === "running" || j.status === "queued").length;
+    jobsBadge.textContent = running > 0 ? `${running} run` : String((state.jobs || []).length);
+  }
   const jobsBody = byId("jobs-body");
   if (!state.jobs || state.jobs.length === 0) {
     replaceChildren(jobsBody, el("div", { className: "empty-state" }, "No jobs recorded yet."));
@@ -2906,8 +2919,11 @@ function updateConnectionsBadge() {
   const activeSplit = (state.wireguard?.interfaces || []).filter(
     (i) => i.up && !i.is_default_route && i.addresses?.length > 0
   );
-  const badge = byId("topbar-conn-count");
-  badge.textContent = activeSplit.length > 0 ? `${activeSplit.length} UP` : String(state.credentials.length);
+  const label = activeSplit.length > 0 ? `${activeSplit.length} UP` : String(state.credentials.length);
+  const sideBadge = document.getElementById("sidebar-conn-count");
+  if (sideBadge) sideBadge.textContent = label;
+  const topBadge = document.getElementById("topbar-conn-count");
+  if (topBadge) topBadge.textContent = label;
 }
 
 function renderKBCCCredentials() {
@@ -4932,12 +4948,22 @@ const cinemaUI = {
   session: null,
   /** @type {number | null} */
   pollTimer: null,
-  activeSlot: "a",
   playingIndex: -1,
-  preloadedIndex: -1,
   autoStarted: false,
   waitingForNext: false,
   renderedLinesCount: 0,
+  loggedSegCount: 0,
+  // Continuous single-<video> MediaSource state (zero skips, never exits fullscreen!)
+  /** @type {MediaSource | null} */
+  mediaSource: null,
+  /** @type {SourceBuffer | null} */
+  sourceBuffer: null,
+  objectUrl: "",
+  /** @type {Set<number>} */
+  appendedIndices: new Set(),
+  appending: false,
+  mseFailed: false,
+  mseEnded: false,
   /** @type {MediaStream | null} */
   captureStream: null,
   /** @type {MediaStream | null} */
@@ -4971,15 +4997,147 @@ function currentCinemaSharedOptions() {
   };
 }
 
-function getCinemaVideos() {
-  const a = /** @type {HTMLVideoElement | null} */ (document.getElementById("cinema-video-a"));
-  const b = /** @type {HTMLVideoElement | null} */ (document.getElementById("cinema-video-b"));
-  return {
-    active: cinemaUI.activeSlot === "a" ? a : b,
-    standby: cinemaUI.activeSlot === "a" ? b : a,
-    a,
-    b,
-  };
+function getCinemaVideo() {
+  return /** @type {HTMLVideoElement | null} */ (document.getElementById("cinema-video-a"));
+}
+
+function pickCinemaMSEMime() {
+  if (typeof MediaSource === "undefined" || typeof MediaSource.isTypeSupported !== "function") {
+    return "";
+  }
+  const candidates = [
+    'video/mp4; codecs="avc1.640028, mp4a.40.2"',
+    'video/mp4; codecs="avc1.4D4028, mp4a.40.2"',
+    'video/mp4; codecs="avc1.42E01E, mp4a.40.2"',
+    'video/mp4; codecs="avc1.64001F, mp4a.40.2"',
+  ];
+  return candidates.find((m) => MediaSource.isTypeSupported(m)) || "";
+}
+
+function teardownCinemaMSE() {
+  cinemaUI.appending = false;
+  cinemaUI.mseEnded = false;
+  cinemaUI.appendedIndices.clear();
+  if (cinemaUI.mediaSource) {
+    try {
+      if (cinemaUI.mediaSource.readyState === "open") {
+        cinemaUI.mediaSource.endOfStream();
+      }
+    } catch { /* ignore */ }
+  }
+  cinemaUI.mediaSource = null;
+  cinemaUI.sourceBuffer = null;
+  if (cinemaUI.objectUrl) {
+    try { URL.revokeObjectURL(cinemaUI.objectUrl); } catch { /* ignore */ }
+    cinemaUI.objectUrl = "";
+  }
+}
+
+function ensureCinemaMSE() {
+  if (cinemaUI.mseFailed) return false;
+  const video = getCinemaVideo();
+  if (!video) return false;
+  if (cinemaUI.mediaSource) return true;
+  const mime = pickCinemaMSEMime();
+  if (!mime) {
+    cinemaUI.mseFailed = true;
+    return false;
+  }
+  const ms = new MediaSource();
+  cinemaUI.mediaSource = ms;
+  cinemaUI.objectUrl = URL.createObjectURL(ms);
+  ms.addEventListener("sourceopen", () => {
+    if (cinemaUI.mediaSource !== ms || cinemaUI.sourceBuffer) return;
+    try {
+      const sb = ms.addSourceBuffer(mime);
+      try { sb.mode = "sequence"; } catch { /* default segments mode */ }
+      sb.addEventListener("updateend", () => {
+        cinemaUI.appending = false;
+        void pumpCinemaMSE();
+      });
+      sb.addEventListener("error", () => {
+        console.warn("[romy-cinema] SourceBuffer error; switching to single-video fallback");
+        cinemaUI.mseFailed = true;
+        teardownCinemaMSE();
+        if (cinemaUI.autoStarted) {
+          playCinemaSegmentFallback(Math.max(0, cinemaUI.playingIndex));
+        }
+      });
+      cinemaUI.sourceBuffer = sb;
+      void pumpCinemaMSE();
+    } catch (err) {
+      console.warn("[romy-cinema] MSE init failed; falling back to single-video mode:", err);
+      cinemaUI.mseFailed = true;
+      teardownCinemaMSE();
+    }
+  });
+  video.src = cinemaUI.objectUrl;
+  return true;
+}
+
+async function pumpCinemaMSE() {
+  if (cinemaUI.mseFailed || cinemaUI.appending) return;
+  const sess = cinemaUI.session;
+  const segs = Array.isArray(sess?.segments) ? sess.segments : [];
+  if (segs.length === 0) return;
+
+  if (!ensureCinemaMSE()) return;
+  const ms = cinemaUI.mediaSource;
+  const sb = cinemaUI.sourceBuffer;
+  if (!ms || !sb || ms.readyState !== "open" || sb.updating) return;
+
+  // Strictly append segments in contiguous order 0, 1, 2, ...
+  let nextExpected = 0;
+  while (cinemaUI.appendedIndices.has(nextExpected)) nextExpected++;
+  const nextSeg = segs.find((s) => s.index === nextExpected);
+
+  if (!nextSeg) {
+    // All currently available segments are buffered; close stream cleanly on EOF.
+    if (sess.source_eof && !cinemaUI.mseEnded && cinemaUI.appendedIndices.size >= segs.length && !sb.updating) {
+      cinemaUI.mseEnded = true;
+      try { ms.endOfStream(); } catch { /* ignore */ }
+    }
+    return;
+  }
+
+  cinemaUI.appending = true;
+  const sessId = cinemaUI.sessionId;
+  try {
+    const resp = await fetch(nextSeg.url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const buf = await resp.arrayBuffer();
+    if (cinemaUI.sessionId !== sessId || cinemaUI.mediaSource !== ms || !cinemaUI.sourceBuffer || ms.readyState !== "open") {
+      cinemaUI.appending = false;
+      return;
+    }
+    try {
+      cinemaUI.appendedIndices.add(nextSeg.index);
+      sb.appendBuffer(buf);
+      console.debug(
+        `[romy-cinema] buffered seg #${nextSeg.index + 1} (${formatCinemaClock(nextSeg.start_sec)}–${formatCinemaClock(nextSeg.end_sec)}) in ${nextSeg.dub_ms || 0}ms${nextSeg.lip_sync_frames ? ` · lipsync ${nextSeg.lip_sync_frames}f` : ""}`
+      );
+    } catch (appendErr) {
+      cinemaUI.appendedIndices.delete(nextSeg.index);
+      if (appendErr && appendErr.name === "QuotaExceededError") {
+        // Evict already-watched media behind playhead - 30s and retry automatically on updateend.
+        const v = getCinemaVideo();
+        const trimTo = Math.max(0, (v?.currentTime || 0) - 30);
+        if (trimTo > 5 && !sb.updating) {
+          sb.remove(0, trimTo);
+          return;
+        }
+      }
+      throw appendErr;
+    }
+  } catch (err) {
+    console.warn("[romy-cinema] MSE append failed; switching to single-video fallback:", err);
+    cinemaUI.appending = false;
+    cinemaUI.mseFailed = true;
+    teardownCinemaMSE();
+    if (cinemaUI.autoStarted) {
+      playCinemaSegmentFallback(Math.max(0, cinemaUI.playingIndex));
+    }
+  }
 }
 
 function formatCinemaClock(sec) {
@@ -5095,21 +5253,19 @@ async function loadCinemaCapabilities() {
 }
 
 function resetCinemaPlayerElements() {
-  const { a, b } = getCinemaVideos();
-  for (const v of [a, b]) {
-    if (!v) continue;
-    v.pause();
-    v.removeAttribute("src");
-    v.load();
+  teardownCinemaMSE();
+  const video = getCinemaVideo();
+  if (video) {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
   }
-  a?.classList.remove("hidden");
-  b?.classList.add("hidden");
-  cinemaUI.activeSlot = "a";
   cinemaUI.playingIndex = -1;
-  cinemaUI.preloadedIndex = -1;
   cinemaUI.autoStarted = false;
   cinemaUI.waitingForNext = false;
   cinemaUI.renderedLinesCount = 0;
+  cinemaUI.loggedSegCount = 0;
+  cinemaUI.mseFailed = false;
   const subEl = document.getElementById("cinema-subtitle-overlay");
   if (subEl) subEl.innerHTML = "";
   const posterEl = /** @type {HTMLImageElement | null} */ (document.getElementById("cinema-poster-bg"));
@@ -5121,24 +5277,10 @@ function resetCinemaPlayerElements() {
   veil?.classList.remove("is-ready");
   document.getElementById("cinema-veil-processing")?.classList.remove("hidden");
   document.getElementById("cinema-veil-ready")?.classList.add("hidden");
-  const stripEl = document.getElementById("cinema-segment-strip");
-  if (stripEl) stripEl.innerHTML = "";
   const logEl = document.getElementById("cinema-script-log");
   if (logEl) {
     replaceChildren(logEl, el("div", { className: "muted small" }, "Buffering first synchronized dubbed segments…"));
   }
-}
-
-function preloadCinemaSegment(idx) {
-  const segs = Array.isArray(cinemaUI.session?.segments) ? cinemaUI.session.segments : [];
-  const seg = segs.find((s) => s.index === idx);
-  if (!seg || cinemaUI.preloadedIndex === idx) return;
-  const { standby } = getCinemaVideos();
-  if (!standby) return;
-  standby.src = seg.url;
-  standby.preload = "auto";
-  standby.load();
-  cinemaUI.preloadedIndex = idx;
 }
 
 function updateCinemaSubtitleOverlay(videoEl) {
@@ -5150,13 +5292,28 @@ function updateCinemaSubtitleOverlay(videoEl) {
     return;
   }
   const segs = Array.isArray(cinemaUI.session?.segments) ? cinemaUI.session.segments : [];
-  const seg = segs.find((s) => s.index === cinemaUI.playingIndex);
-  if (!seg || !Array.isArray(seg.lines) || seg.lines.length === 0) {
+  if (segs.length === 0) {
     overlay.innerHTML = "";
     return;
   }
   const t = Number(videoEl?.currentTime || 0);
-  const activeLines = seg.lines.filter((ln) => t >= Math.max(0, (ln.start || 0) - 0.15) && t <= (ln.end || 0) + 0.45);
+  let seg = null;
+  let localT = t;
+  if (!cinemaUI.mseFailed && cinemaUI.mediaSource) {
+    // Continuous MSE timeline: map global video.currentTime -> matching segment & local offset.
+    seg = segs.find((s) => t >= (s.start_sec || 0) - 0.05 && t <= (s.end_sec || 0) + 0.05) || segs[segs.length - 1];
+    if (seg) {
+      cinemaUI.playingIndex = seg.index;
+      localT = Math.max(0, t - (seg.start_sec || 0));
+    }
+  } else {
+    seg = segs.find((s) => s.index === cinemaUI.playingIndex);
+  }
+  if (!seg || !Array.isArray(seg.lines) || seg.lines.length === 0) {
+    overlay.innerHTML = "";
+    return;
+  }
+  const activeLines = seg.lines.filter((ln) => localT >= Math.max(0, (ln.start || 0) - 0.15) && localT <= (ln.end || 0) + 0.45);
   if (activeLines.length === 0) {
     overlay.innerHTML = "";
     return;
@@ -5178,69 +5335,44 @@ function updateCinemaSubtitleOverlay(videoEl) {
   );
 }
 
-function playCinemaSegment(idx) {
+function playCinemaSegmentFallback(idx) {
   const segs = Array.isArray(cinemaUI.session?.segments) ? cinemaUI.session.segments : [];
   const seg = segs.find((s) => s.index === idx);
-  if (!seg) return;
-
-  const veil = document.getElementById("cinema-buffering-veil");
-  veil?.classList.add("hidden");
+  const video = getCinemaVideo();
+  if (!seg || !video) return;
+  document.getElementById("cinema-buffering-veil")?.classList.add("hidden");
   cinemaUI.waitingForNext = false;
-
-  const { active, standby } = getCinemaVideos();
-  if (!active || !standby) return;
-
-  let target = active;
-  if (cinemaUI.preloadedIndex === idx && standby.src && standby.src.includes(seg.url)) {
-    active.pause();
-    active.classList.add("hidden");
-    standby.classList.remove("hidden");
-    standby.currentTime = 0;
-    cinemaUI.activeSlot = cinemaUI.activeSlot === "a" ? "b" : "a";
-    cinemaUI.preloadedIndex = -1;
-    target = standby;
-  } else {
-    standby.pause();
-    standby.classList.add("hidden");
-    active.classList.remove("hidden");
-    active.src = seg.url;
-    active.currentTime = 0;
-    cinemaUI.preloadedIndex = -1;
-    target = active;
-  }
-
   cinemaUI.playingIndex = idx;
-  void target.play().catch(() => {
-    showToast("Buffer ready — click ▶ Play on the video player to start audio/video.", "info");
-  });
-  preloadCinemaSegment(idx + 1);
-  renderCinemaSegmentStrip();
+  // Reuse the SAME <video> element in-place so native fullscreen never drops!
+  video.src = seg.url;
+  video.currentTime = 0;
+  void video.play().catch(() => {});
 }
 
-function renderCinemaSegmentStrip() {
-  const stripEl = document.getElementById("cinema-segment-strip");
-  if (!stripEl || !cinemaUI.session) return;
-  const segs = Array.isArray(cinemaUI.session.segments) ? cinemaUI.session.segments : [];
-  if (segs.length === 0) {
-    stripEl.innerHTML = "";
+function seekOrPlayCinemaAt(segIndex, offsetSec = 0) {
+  const segs = Array.isArray(cinemaUI.session?.segments) ? cinemaUI.session.segments : [];
+  const seg = segs.find((s) => s.index === segIndex);
+  const video = getCinemaVideo();
+  if (!seg || !video) return;
+
+  document.getElementById("cinema-buffering-veil")?.classList.add("hidden");
+  cinemaUI.autoStarted = true;
+  cinemaUI.waitingForNext = false;
+
+  if (!cinemaUI.mseFailed && ensureCinemaMSE()) {
+    void pumpCinemaMSE();
+    const targetSec = Math.max(0, (seg.start_sec || 0) + Math.max(0, offsetSec));
+    if (video.buffered && video.buffered.length > 0) {
+      const maxBuf = video.buffered.end(video.buffered.length - 1);
+      if (targetSec <= maxBuf) {
+        try { video.currentTime = targetSec; } catch { /* ignore */ }
+      }
+    }
+    cinemaUI.playingIndex = segIndex;
+    void video.play().catch(() => {});
     return;
   }
-  replaceChildren(
-    stripEl,
-    ...segs.map((sg) => {
-      const isPlaying = sg.index === cinemaUI.playingIndex;
-      return el(
-        "button",
-        {
-          type: "button",
-          className: isPlaying ? "btn btn-primary btn-sm" : "btn btn-sm",
-          title: `Segment ${sg.index + 1} (${formatCinemaClock(sg.start_sec)} – ${formatCinemaClock(sg.end_sec)}) · dubbed in ${sg.dub_ms || 0}ms${sg.lip_sync_frames ? ` · 👄 ${sg.lip_sync_engine || "lip-sync"} (${sg.lip_sync_frames}f in ${sg.lip_sync_ms || 0}ms)` : ""}`,
-          onClick: () => playCinemaSegment(sg.index),
-        },
-        `${isPlaying ? "▶ " : ""}${sg.lip_sync_frames ? "👄 " : ""}${formatCinemaClock(sg.start_sec)}`
-      );
-    })
-  );
+  playCinemaSegmentFallback(segIndex);
 }
 
 function renderCinemaSessionSnapshot(sess) {
@@ -5310,12 +5442,21 @@ function renderCinemaSessionSnapshot(sess) {
 
   const hasSegs = segs.length > 0;
   playBtn?.classList.toggle("hidden", !hasSegs);
+  document.getElementById("cinema-fullscreen-btn")?.classList.toggle("hidden", !hasSegs);
   if (dlBtn) {
     dlBtn.classList.toggle("hidden", !hasSegs);
     if (sess.download_url) dlBtn.href = sess.download_url;
   }
   mpvBtn?.classList.toggle("hidden", !hasSegs);
   stopBtn?.classList.toggle("hidden", sess.state === "stopped" || sess.state === "completed");
+
+  // Quietly feed newly buffered fMP4 segments into continuous MediaSource (zero UI popups, zero skips!).
+  if (hasSegs) {
+    if (segs.length > cinemaUI.loggedSegCount) {
+      cinemaUI.loggedSegCount = segs.length;
+    }
+    void pumpCinemaMSE();
+  }
 
   const pctNum = Math.min(100, Math.max(0, Number(sess.buffer_pct || 0)));
   if (veilPct) veilPct.textContent = `${Math.round(pctNum)}%`;
@@ -5368,27 +5509,16 @@ function renderCinemaSessionSnapshot(sess) {
       const sepTag = sess.separator_used ? ` · ${sess.separator_used.includes("roformer") ? "BS-RoFormer HQ" : "MDX-Net"}` : "";
       readySub.textContent = `Pure overlay-free video · Original voices scrubbed${sepTag} · English actors mixed into original music & SFX${sess.polished_by ? ` (${sess.polished_by})` : ""}`;
     }
-  } else if (cinemaUI.waitingForNext) {
+  } else if (cinemaUI.mseFailed && cinemaUI.waitingForNext) {
     const nextSeg = segs.find((s) => s.index === cinemaUI.playingIndex + 1);
     if (nextSeg) {
-      playCinemaSegment(nextSeg.index);
+      playCinemaSegmentFallback(nextSeg.index);
     } else if (sess.source_eof) {
       cinemaUI.waitingForNext = false;
-      veil?.classList.add("hidden");
-    } else {
-      veil?.classList.remove("hidden", "is-ready");
-      veilProc?.classList.remove("hidden");
-      veilReady?.classList.add("hidden");
-      if (veilTitle) veilTitle.textContent = "Dubbing Next Scene…";
-      if (veilSub) veilSub.textContent = "Syncing English voices with background audio…";
     }
-  } else if (cinemaUI.playingIndex >= 0) {
-    preloadCinemaSegment(cinemaUI.playingIndex + 1);
   }
 
-  renderCinemaSegmentStrip();
-
-  // Render full film script log incrementally.
+  // Quietly update collapsible film script log (only visible if user expands <details>).
   const allLines = [];
   for (const sg of segs) {
     for (const ln of Array.isArray(sg.lines) ? sg.lines : []) {
@@ -5412,7 +5542,7 @@ function renderCinemaSessionSnapshot(sess) {
               {
                 className: "card",
                 style: "padding:8px 10px;margin:0;cursor:pointer;border-left:2px solid var(--accent);",
-                onClick: () => playCinemaSegment(seg.index),
+                onClick: () => seekOrPlayCinemaAt(seg.index, line.start || 0),
               },
               el(
                 "div",
@@ -5595,35 +5725,38 @@ async function startCinemaWindowCapture() {
 }
 
 function bindBufferedCinemaEvents() {
-  const { a, b } = getCinemaVideos();
-  for (const v of [a, b]) {
-    if (!v) continue;
-    v.addEventListener("timeupdate", () => {
-      if (v === getCinemaVideos().active) {
-        updateCinemaSubtitleOverlay(v);
-      }
+  const video = getCinemaVideo();
+  if (video) {
+    video.addEventListener("timeupdate", () => {
+      updateCinemaSubtitleOverlay(video);
     });
-    v.addEventListener("ended", () => {
-      if (v !== getCinemaVideos().active) return;
+    video.addEventListener("ended", () => {
+      // Only needed in single-video non-MSE fallback; MSE plays seamlessly as one continuous file!
+      if (!cinemaUI.mseFailed) return;
       const nextIdx = cinemaUI.playingIndex + 1;
       const segs = Array.isArray(cinemaUI.session?.segments) ? cinemaUI.session.segments : [];
       if (segs.some((s) => s.index === nextIdx)) {
-        playCinemaSegment(nextIdx);
+        playCinemaSegmentFallback(nextIdx);
       } else if (cinemaUI.session && !cinemaUI.session.source_eof) {
         cinemaUI.waitingForNext = true;
-        const veil = document.getElementById("cinema-buffering-veil");
-        const vt = document.getElementById("cinema-veil-title");
-        if (vt) vt.textContent = "Dubbing Next Scene…";
-        document.getElementById("cinema-veil-processing")?.classList.remove("hidden");
-        document.getElementById("cinema-veil-ready")?.classList.add("hidden");
-        veil?.classList.remove("hidden", "is-ready");
       }
     });
   }
 
+  const toggleCinemaFullscreen = () => {
+    const stage = document.getElementById("cinema-video-stage");
+    if (!stage) return;
+    if (document.fullscreenElement === stage) {
+      void document.exitFullscreen?.().catch(() => {});
+    } else {
+      void stage.requestFullscreen?.().catch(() => {});
+    }
+  };
+  document.getElementById("cinema-fullscreen-btn")?.addEventListener("click", toggleCinemaFullscreen);
+
   document.getElementById("cinema-cc-toggle")?.addEventListener("change", () => {
-    const { active } = getCinemaVideos();
-    if (active) updateCinemaSubtitleOverlay(active);
+    const v = getCinemaVideo();
+    if (v) updateCinemaSubtitleOverlay(v);
   });
 
   document.getElementById("cinema-start-url-btn")?.addEventListener("click", async () => {
@@ -5717,12 +5850,11 @@ function bindBufferedCinemaEvents() {
   const triggerCinemaPlay = () => {
     const segs = Array.isArray(cinemaUI.session?.segments) ? cinemaUI.session.segments : [];
     if (segs.length === 0) return;
-    if (cinemaUI.playingIndex < 0) {
-      cinemaUI.autoStarted = true;
-      playCinemaSegment(segs[0].index);
+    if (!cinemaUI.autoStarted) {
+      seekOrPlayCinemaAt(segs[0].index, 0);
     } else {
-      const { active } = getCinemaVideos();
-      if (active) void active.play().catch(() => {});
+      const v = getCinemaVideo();
+      if (v) void v.play().catch(() => {});
     }
   };
   document.getElementById("cinema-voice-clone-mode")?.addEventListener("change", (ev) => {
@@ -5793,9 +5925,8 @@ function bindBufferedCinemaEvents() {
         if (res?.session) renderCinemaSessionSnapshot(res.session);
       } catch { /* ignore */ }
     }
-    const { a, b } = getCinemaVideos();
-    a?.pause();
-    b?.pause();
+    const v = getCinemaVideo();
+    v?.pause();
     showToast("Cinema buffering session stopped (ready segments remain downloadable).", "ok");
   });
 }

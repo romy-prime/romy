@@ -1208,25 +1208,33 @@ func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx 
 		}
 	}
 
-	// 2. Mux video (original lossless or Stage 2 lip-synced) + sample-locked dubbed English audio into a faststart MP4 segment.
-	// Fast path tries lossless video copy (-c:v copy); universal fallback transcodes WebM/exotic codecs to H.264.
+	// 2. Mux video (original lossless or Stage 2 lip-synced) + sample-locked dubbed English audio
+	// into an MSE-compatible fragmented MP4 segment (+frag_keyframe+empty_moov+default_base_moof)
+	// so Romy-Face can append every chunk into ONE continuous MediaSource timeline with ZERO skips
+	// and ZERO fullscreen exits (while staying 100% compatible with mpv and full MP4 export!).
+	const mseMovFlags = "+frag_keyframe+empty_moov+default_base_moof"
+	isH264 := probeVideoCodec(ctx, videoSource) == "h264"
 	var muxErr error
 	if audioSource != "" {
-		fast := exec.CommandContext(ctx, "ffmpeg",
-			"-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-			"-i", videoSource, "-i", audioSource,
-			"-map", "0:v:0", "-map", "1:a:0",
-			"-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-			"-shortest", "-movflags", "+faststart", outMP4,
-		)
-		if err := fast.Run(); err != nil {
+		var triedCopyErr error
+		if isH264 {
+			fast := exec.CommandContext(ctx, "ffmpeg",
+				"-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+				"-i", videoSource, "-i", audioSource,
+				"-map", "0:v:0", "-map", "1:a:0",
+				"-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+				"-shortest", "-movflags", mseMovFlags, outMP4,
+			)
+			triedCopyErr = fast.Run()
+		}
+		if !isH264 || triedCopyErr != nil {
 			fallback := exec.CommandContext(ctx, "ffmpeg",
 				"-nostdin", "-hide_banner", "-loglevel", "error", "-y",
 				"-i", videoSource, "-i", audioSource,
 				"-map", "0:v:0", "-map", "1:a:0",
-				"-c:v", "libx264", "-preset", "ultrafast", "-crf", "22", "-pix_fmt", "yuv420p",
+				"-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-pix_fmt", "yuv420p",
 				"-c:a", "aac", "-b:a", "192k",
-				"-shortest", "-movflags", "+faststart", outMP4,
+				"-shortest", "-movflags", mseMovFlags, outMP4,
 			)
 			if out, err2 := fallback.CombinedOutput(); err2 != nil {
 				muxErr = fmt.Errorf("mux segment %d failed: %s", idx, strings.TrimSpace(string(out)))
@@ -1236,8 +1244,8 @@ func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx 
 		noAudio := exec.CommandContext(ctx, "ffmpeg",
 			"-nostdin", "-hide_banner", "-loglevel", "error", "-y",
 			"-i", videoSource,
-			"-map", "0:v:0", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "22", "-pix_fmt", "yuv420p",
-			"-movflags", "+faststart", outMP4,
+			"-map", "0:v:0", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-pix_fmt", "yuv420p",
+			"-movflags", mseMovFlags, outMP4,
 		)
 		if out, err := noAudio.CombinedOutput(); err != nil {
 			muxErr = fmt.Errorf("mux video-only segment %d failed: %s", idx, strings.TrimSpace(string(out)))
@@ -1350,6 +1358,25 @@ func readNewSegmentEntries(listPath, dir string, seen map[string]bool) []string 
 		}
 	}
 	return out
+}
+
+func probeVideoCodec(ctx context.Context, path string) string {
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		return ""
+	}
+	pCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(pCtx, "ffprobe",
+		"-v", "error",
+		"-select_streams", "v:0",
+		"-show_entries", "stream=codec_name",
+		"-of", "default=noprint_wrappers=1:nokey=1",
+		path,
+	).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(string(out)))
 }
 
 func probeMediaDuration(ctx context.Context, path string) float64 {
