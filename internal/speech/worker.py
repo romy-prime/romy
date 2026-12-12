@@ -2085,34 +2085,59 @@ class SpeechWorker:
             if i1 - i0 < 8000:
                 continue
             chunk = samples[i0:i1]
-            segs_iter, info = self.whisper.transcribe(
-                chunk,
-                task="transcribe",
-                language=src_lang,
-                beam_size=1,
-                vad_filter=True,
-                vad_parameters={"min_silence_duration_ms": 400},
-                condition_on_previous_text=False,
-                no_speech_threshold=0.58,
-                log_prob_threshold=-0.85,
-                compression_ratio_threshold=2.2,
-            )
+            try:
+                segs_iter, info = self.whisper_model.transcribe(
+                    chunk,
+                    task="transcribe",
+                    language=src_lang,
+                    beam_size=1,
+                    vad_filter=True,
+                    vad_parameters={"min_silence_duration_ms": 400},
+                    condition_on_previous_text=False,
+                    no_speech_threshold=0.58,
+                    log_prob_threshold=-0.85,
+                    compression_ratio_threshold=2.2,
+                )
+                raw_segs = list(segs_iter)
+            except Exception as cuda_err:
+                err_low = str(cuda_err).lower()
+                if self.whisper_device == "cuda" and ("cublas" in err_low or "cudnn" in err_low or "cuda" in err_low or "libcuda" in err_low):
+                    sys.stderr.write(f"[romy-speech] CUDA whisper failed during cast scan ({cuda_err}); falling back to CPU INT8\n")
+                    self.whisper_model = None
+                    self.whisper_name = None
+                    self.ensure_whisper(whisper_model, force_cpu=True)
+                    segs_iter, info = self.whisper_model.transcribe(
+                        chunk,
+                        task="transcribe",
+                        language=src_lang,
+                        beam_size=1,
+                        vad_filter=True,
+                        vad_parameters={"min_silence_duration_ms": 400},
+                        condition_on_previous_text=False,
+                        no_speech_threshold=0.58,
+                        log_prob_threshold=-0.85,
+                        compression_ratio_threshold=2.2,
+                    )
+                    raw_segs = list(segs_iter)
+                else:
+                    raise
+
             det_lang = getattr(info, "language", "") or ""
             det_prob = float(getattr(info, "language_probability", 0.0) or 0.0)
             if det_lang and det_prob >= 0.55:
                 lang_votes[det_lang] = lang_votes.get(det_lang, 0.0) + det_prob
 
-            for seg in segs_iter:
+            for seg in raw_segs:
                 txt = (seg.text or "").strip()
-                if not txt or is_gibberish_transcript(txt) or is_hallucinated_segment(seg, txt):
-                    continue
                 dur = float(seg.end - seg.start)
-                if dur < 0.72:
+                if not txt or dur < 0.72:
                     continue
                 s0 = max(0, int(seg.start * 16000))
                 s1 = min(chunk.size, int(seg.end * 16000))
                 seg_wave = chunk[s0:s1]
                 if seg_wave.size < 9600:
+                    continue
+                if is_hallucinated_segment(seg, txt, seg_wave, False):
                     continue
                 vec, f0, brightness, f0_spread = extract_voice_fingerprint(seg_wave, 16000)
                 if vec is None:

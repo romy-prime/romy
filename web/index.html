@@ -766,16 +766,15 @@
 
       <!-- LIVE AUDIO TRANSLATOR, PIPEWIRE INTERCEPTOR & VOICE CREATOR STUDIO -->
       <section class="view" id="view-dub">
-        <header class="view-header">
-          <div>
-            <h1>🎙 Live Audio Dubber &amp; Voice Creator Studio</h1>
-            <p class="muted">Intercept any PipeWire desktop app (Firefox, MPV, VLC), scrub old foreign voices while keeping music &amp; sound effects, translate live via <strong>faster-whisper (CUDA)</strong>, shift voices per speaker with <strong>Kokoro-82M</strong>, or craft custom blended voices.</p>
+        <header class="view-header view-header-compact">
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <h1 style="margin:0;">🎙 Dub &amp; Voice Studio</h1>
+            <span class="pill pill-muted" id="dub-engine-pill">checking…</span>
           </div>
           <div class="header-actions">
-            <span class="pill pill-muted" id="dub-engine-pill">checking…</span>
             <button type="button" class="btn btn-primary btn-sm hidden" id="dub-install-btn">Install Live Speech Engine (~120 MB)</button>
             <button type="button" class="btn btn-sm hidden" id="dub-repair-btn" title="Re-run pip install to add/update CUDA 12 libraries & vocal scrubber">↻ Update CUDA / Scrubber</button>
-            <button type="button" class="btn btn-sm" id="dub-refresh-btn">Refresh</button>
+            <button type="button" class="btn btn-sm" id="dub-refresh-btn">↻ Refresh</button>
           </div>
         </header>
 
@@ -922,194 +921,172 @@
           </div>
         </div>
 
-        <!-- DUB SUB-PANEL 2: BUFFERED CINEMA (TIME-SHIFTED VIDEO+AUDIO DUBBER) -->
+        <!-- DUB SUB-PANEL 2: VIDEO-PLAYER-FIRST CINEMA DUBBER -->
         <div class="kb-tab-panel" id="dub-panel-cinema">
-          <div class="card" style="margin-bottom: 14px; border-left: 3px solid var(--accent);">
-            <div class="card-header">
-              <h2>🎬 Time-Shifted Buffered Cinema Dubber (Zero A/V Desync)</h2>
+          <!-- Compact 1-Row Media Player Omni-Bar -->
+          <div class="cinema-omnibar">
+            <input id="cinema-url-input" type="text" class="cinema-omni-input" placeholder="Paste YouTube / web video URL or /local/video/path.mkv and press Enter…" />
+            <button type="button" class="btn btn-primary btn-sm" id="cinema-start-url-btn">▶ Dub</button>
+            <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0;" title="Upload a local video file from your computer">
+              📂 File
+              <input type="file" id="cinema-file-upload" accept="video/*,.mp4,.mkv,.webm,.mov,.avi" style="display:none;" />
+            </label>
+            <button type="button" class="btn btn-secondary btn-sm" id="cinema-capture-btn" title="Capture a live browser window or tab">📺 Capture</button>
+            <button type="button" class="btn btn-danger btn-sm hidden" id="cinema-capture-stop-btn">⏹ Stop Capture</button>
+            <button type="button" class="btn btn-sm hidden" id="cinema-cast-toggle-btn" title="Jump to Discovered Cast & Voice Swaps">🎭 Cast</button>
+            <button type="button" class="btn btn-sm" id="cinema-settings-toggle-btn" aria-expanded="false" title="Open Dubbing, Lip-Sync & 2-Pass Settings">
+              ⚙ <span id="cinema-settings-summary">2-Pass · BS-RoFormer</span>
+            </button>
+          </div>
+
+          <div id="cinema-pro-install-bar" class="hidden" style="margin-bottom:10px;padding:8px 12px;border-radius:8px;background:rgba(56,189,248,0.1);border:1px solid rgba(56,189,248,0.3);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+              <span class="small" id="cinema-pro-install-msg">Installing Pro Cinema Pack…</span>
+              <span class="muted small" id="cinema-pro-install-pct">0%</span>
+            </div>
+            <div style="width:100%;height:6px;border-radius:4px;background:rgba(255,255,255,0.1);overflow:hidden;">
+              <div id="cinema-pro-install-fill" style="width:0%;height:100%;background:var(--accent);transition:width 0.3s ease;"></div>
+            </div>
+          </div>
+
+          <!-- Collapsible 3-Column Cinema Settings Drawer (Closed by default so Player owns the viewport!) -->
+          <div class="cinema-settings-drawer hidden" id="cinema-settings-drawer">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--border);">
               <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <strong class="small">Cinema Pipeline Settings</strong>
                 <span class="pill pill-info" id="cinema-caps-pill">checking tools…</span>
                 <span class="pill pill-muted hidden" id="cinema-pro-pill">Pro Audio</span>
                 <span class="pill pill-muted hidden" id="cinema-lipsync-pill">Lip-Sync</span>
-                <button type="button" class="btn btn-primary btn-sm hidden" id="cinema-install-pro-btn" title="Installs CUDA PyTorch, BS-RoFormer (12.98 SDR vocal scrubber) &amp; Qwen3-TTS-0.6B zero-shot cross-lingual actor voice cloner into Romy's managed speech venv">✨ Install Pro Cinema &amp; Actor Cloner</button>
-                <button type="button" class="btn btn-sm hidden" id="cinema-install-wav2lip-btn" title="Installs OpenCV YuNet Active Speaker Detector + Wav2Lip-GAN ONNX (~145 MB, 35-60 fps on RTX 4060)">👄 Install Wav2Lip-GAN</button>
-                <button type="button" class="btn btn-sm hidden" id="cinema-install-musetalk-btn" title="Installs MuseTalk 1.5 Cinema HD (256x256 latent mouth inpainting, ~3.4 GB, automatic RTX 4060 VRAM offloading)">🎬 + MuseTalk 1.5 HD</button>
               </div>
-            </div>
-            <div id="cinema-pro-install-bar" class="hidden" style="margin-bottom:10px;padding:8px 12px;border-radius:8px;background:rgba(56,189,248,0.1);border:1px solid rgba(56,189,248,0.3);">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
-                <span class="small" id="cinema-pro-install-msg">Installing Pro Cinema Pack…</span>
-                <span class="muted small" id="cinema-pro-install-pct">0%</span>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary btn-sm hidden" id="cinema-install-pro-btn" title="Installs CUDA PyTorch, BS-RoFormer (12.98 SDR) & Qwen3-TTS">✨ Install Pro Audio</button>
+                <button type="button" class="btn btn-sm hidden" id="cinema-install-wav2lip-btn" title="Installs YuNet ASD + Wav2Lip-GAN ONNX (~145 MB)">👄 + Wav2Lip</button>
+                <button type="button" class="btn btn-sm hidden" id="cinema-install-musetalk-btn" title="Installs MuseTalk 1.5 Cinema HD (~3.4 GB)">🎬 + MuseTalk 1.5</button>
+                <button type="button" class="btn btn-sm btn-secondary" id="cinema-settings-close-btn">✕ Done</button>
               </div>
-              <div style="width:100%;height:6px;border-radius:4px;background:rgba(255,255,255,0.1);overflow:hidden;">
-                <div id="cinema-pro-install-fill" style="width:0%;height:100%;background:var(--accent);transition:width 0.3s ease;"></div>
-              </div>
-            </div>
-            <p class="muted small" style="margin:0 0 12px 0;">
-              Buffers video + audio ahead into synchronized chunks so Romy has full sentences, scrubs original foreign voices while keeping music &amp; SFX, adapts dialogue to match the actor's mouth duration, and plays back locked to the exact video frame. Uses your voice, mix sliders, and model settings from the Live Dub tab.
-            </p>
-
-            <!-- Source 1: Web / YouTube / Live Stream URL -->
-            <div class="form-row" style="gap: 8px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 10px;">
-              <div class="field" style="flex: 1; min-width: 260px;">
-                <label for="cinema-url-input">Web Video / YouTube / Live Stream URL (<code>yt-dlp</code> or direct <code>.mp4</code>/<code>.m3u8</code>)</label>
-                <input id="cinema-url-input" type="url" placeholder="https://www.youtube.com/watch?v=… or direct stream URL" />
-              </div>
-              <button type="button" class="btn btn-primary" id="cinema-start-url-btn">▶ Buffer &amp; Dub URL</button>
             </div>
 
-            <!-- Source 2: Local File Path OR Browser Upload -->
-            <div class="form-row" style="gap: 8px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 10px;">
-              <div class="field" style="flex: 1; min-width: 260px;">
-                <label for="cinema-path-input">Local Video File Path on Server (zero upload delay)</label>
-                <input id="cinema-path-input" type="text" placeholder="/home/h3x/Videos/foreign-film.mkv" />
+            <div class="cinema-settings-grid">
+              <!-- Col 1: Audio Separation & Voice Engine -->
+              <div class="cinema-settings-col">
+                <div class="field">
+                  <label for="cinema-separator-mode">Vocal &amp; Background Separator</label>
+                  <select id="cinema-separator-mode">
+                    <option value="cinema_roformer" selected>BS-RoFormer Cinema HQ (12.98 SDR)</option>
+                    <option value="cinema_dereverb">BS-RoFormer + De-Reverb</option>
+                    <option value="fast">MDX-Net Fast (Low VRAM)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cinema-voice-clone-mode">Actor Voice Engine</label>
+                  <select id="cinema-voice-clone-mode">
+                    <option value="acoustic_twin" selected>🎙 Acoustic Voice Twin (Synthetic Kokoro)</option>
+                    <option value="neural_clone">🧬 Neural Actor Clone (Qwen3-TTS)</option>
+                    <option value="standard">Standard Multi-Voice (Kokoro)</option>
+                  </select>
+                </div>
+                <label class="muted small cinema-check-row" title="Multiband Speech-Pocket Dynamic Ducking + Acoustic Room-Match EQ">
+                  <input type="checkbox" id="cinema-dsp-toggle" checked />
+                  Cinema Mastering DSP (Speech-Pocket + Room EQ)
+                </label>
+                <label class="muted small cinema-check-row" title="Guides LLM word count & applies subtle tempo lock to match mouth duration">
+                  <input type="checkbox" id="cinema-iso-sync" checked />
+                  Mouth-Timed Isochronous Sync
+                </label>
               </div>
-              <button type="button" class="btn btn-sm" id="cinema-start-path-btn">📂 Buffer Local Path</button>
-              <label class="btn btn-sm" style="cursor:pointer;">
-                ⬆ Upload Video File…
-                <input type="file" id="cinema-file-upload" accept="video/*,.mp4,.mkv,.webm,.mov,.avi" style="display:none;" />
-              </label>
-            </div>
 
-            <!-- Pro Cinema Audio Separation & Actor Voice Engine Controls -->
-            <div class="form-row" style="gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-top: 6px; margin-bottom: 6px;">
-              <div class="field" style="min-width: 220px;">
-                <label for="cinema-separator-mode">Vocal &amp; Background Separator</label>
-                <select id="cinema-separator-mode">
-                  <option value="cinema_roformer" selected>BS-RoFormer Cinema HQ (Best — 12.98 SDR)</option>
-                  <option value="cinema_dereverb">BS-RoFormer + De-Reverb (Ghost Killer)</option>
-                  <option value="fast">MDX-Net Fast (Low VRAM)</option>
-                </select>
+              <!-- Col 2: Stage 2 Lip-Sync & Buffer Tuning -->
+              <div class="cinema-settings-col">
+                <div class="field">
+                  <label for="cinema-lipsync-mode">Stage 2 Neural Lip-Sync</label>
+                  <select id="cinema-lipsync-mode">
+                    <option value="off" selected>Off — Audio Sync Only (Fastest)</option>
+                    <option value="wav2lip_gan">⚡ Wav2Lip-GAN ONNX (~40 fps)</option>
+                    <option value="musetalk">🎬 MuseTalk 1.5 Cinema HD (256×256)</option>
+                  </select>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                  <div class="field">
+                    <label for="cinema-buffer-sec">Buffer Lead-In</label>
+                    <select id="cinema-buffer-sec">
+                      <option value="12">12s</option>
+                      <option value="20" selected>20s</option>
+                      <option value="30">30s</option>
+                      <option value="45">45s</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="cinema-chunk-sec">Chunk Size</label>
+                    <select id="cinema-chunk-sec">
+                      <option value="8">8s</option>
+                      <option value="10" selected>10s</option>
+                      <option value="12">12s</option>
+                      <option value="15">15s</option>
+                    </select>
+                  </div>
+                </div>
+                <label class="muted small cinema-check-row" title="YuNet 5-point landmarks + lip-motion scoring edits only the talking actor">
+                  <input type="checkbox" id="cinema-asd-toggle" checked />
+                  Active Speaker Detection (Skip Listeners)
+                </label>
+                <label class="muted small cinema-check-row">
+                  <input type="checkbox" id="cinema-cc-toggle" checked />
+                  Show Synced Subtitles Overlay
+                </label>
               </div>
-              <div class="field" style="min-width: 240px;">
-                <label for="cinema-voice-clone-mode">Actor Voice Extrapolation Engine</label>
-                <select id="cinema-voice-clone-mode">
-                  <option value="acoustic_twin" selected>🎙 Acoustic Voice Twin (Kokoro Blend + Pitch/EQ)</option>
-                  <option value="neural_clone">🧬 Neural Actor Clone (Qwen3-TTS Zero-Shot!)</option>
-                  <option value="standard">Standard Multi-Voice (Kokoro)</option>
-                </select>
-              </div>
-              <label class="muted small" style="display:flex;align-items:center;gap:6px;padding-bottom:8px;" title="Multiband Speech-Pocket Dynamic Ducking (keeps bass &amp; high SFX punchy) + Acoustic Room-Match EQ &amp; early reflections">
-                <input type="checkbox" id="cinema-dsp-toggle" checked />
-                Cinema Mastering DSP (Speech-Pocket + Room Match)
-              </label>
-            </div>
 
-            <!-- Stage 2: Optional Neural Lip-Sync Controls -->
-            <div class="form-row" style="gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-top: 4px; margin-bottom: 6px;">
-              <div class="field" style="min-width: 260px;">
-                <label for="cinema-lipsync-mode">Stage 2 Neural Lip-Sync (Mouth Video Editing)</label>
-                <select id="cinema-lipsync-mode">
-                  <option value="off" selected>Off — Isochronous Audio Sync Only (Fastest, Lossless Video)</option>
-                  <option value="wav2lip_gan">⚡ Wav2Lip-GAN ONNX (~40 fps, 1.2 GiB VRAM)</option>
-                  <option value="musetalk">🎬 MuseTalk 1.5 Cinema HD (256×256, Auto VRAM Offload)</option>
-                </select>
-              </div>
-              <label class="muted small" style="display:flex;align-items:center;gap:6px;padding-bottom:8px;" title="Uses OpenCV YuNet 5-point landmarks + lip-motion scoring to edit ONLY the currently speaking actor, leaving listeners &amp; off-screen voiceovers untouched">
-                <input type="checkbox" id="cinema-asd-toggle" checked />
-                Active Speaker Detection (Skip Listeners &amp; Voiceovers)
-              </label>
-            </div>
-
-            <!-- Two-Pass Whole-Title Voice Resolution & Full Pre-Processing -->
-            <div class="cinema-twopass-bar">
-              <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;">
-                <label class="small" style="display:flex;align-items:center;gap:6px;font-weight:600;" title="Pass 1 scans the entire video so every character's voice is heard thoroughly and saved as a unique tagged synthetic Kokoro voice in Voice Maker (never anyone's real voice). Pass 2 loops back to 00:00 and renders the complete video ready to watch.">
+              <!-- Col 3: Two-Pass Pre-Processing & Server Path -->
+              <div class="cinema-settings-col">
+                <label class="small cinema-check-row" style="font-weight:600;" title="Pass 1 scans entire video & saves unique tagged synthetic voices to Voice Maker. Pass 2 renders full film from 00:00 before playback.">
                   <input type="checkbox" id="cinema-preprocess-full" checked />
-                  🎭 Full 2-Pass Pre-Process (Scan Entire Cast → Save Synthetic Voices → Render Complete Video Before Playback)
+                  🎭 Full 2-Pass Pre-Process (Ready Before Viewing)
                 </label>
-                <label class="muted small" style="display:flex;align-items:center;gap:6px;" title="Pause after Pass 1 so you can preview every discovered character's voice, inspect gender/age tags, or swap to any saved Voice Maker voice before Pass 2 renders from 00:00.">
+                <label class="muted small cinema-check-row" title="Pause after Pass 1 to preview/swap character voices before rendering">
                   <input type="checkbox" id="cinema-cast-review" checked />
-                  Pause After Pass 1 to Review / Swap Cast Voices
+                  Pause After Pass 1 to Review / Swap Cast
                 </label>
-                <label class="muted small" style="display:flex;align-items:center;gap:6px;" title="Check your saved Voice Maker library first: if an unused synthetic voice matches a character's gender, age, timbre, and pitch within ~15 Hz, reuse it cleanly across episodes instead of creating a duplicate.">
+                <label class="muted small cinema-check-row" title="Reuse close Voice Maker voices (~15 Hz) across episodes before minting new ones">
                   <input type="checkbox" id="cinema-reuse-voices" checked />
-                  ♻ Reuse Matching Voice Maker Voices First (~15 Hz)
+                  ♻ Reuse Matching Voice Maker Voices (~15 Hz)
                 </label>
-              </div>
-              <div class="muted small" style="margin-top:4px;">
-                Pass 1 hears all lines across the whole film first, classifies each character (<code>female/male</code> · <code>young/average/old</code> · timbre), and saves a <strong>100% synthetic Kokoro blend</strong> with a unique ID &amp; tags to your Voice Maker for reuse — never cloning or storing anyone's real voice. Pass 2 then renders start-to-finish from <code>00:00</code> until 100% ready to view.
-              </div>
-            </div>
-
-            <!-- Source 3: Live Window / Tab Capture + Buffer Controls -->
-            <div class="form-row" style="gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-top: 6px;">
-              <div class="field" style="min-width: 140px;">
-                <label for="cinema-buffer-sec">Buffer Lead-In</label>
-                <select id="cinema-buffer-sec">
-                  <option value="12">12s (fast start)</option>
-                  <option value="20" selected>20s (recommended)</option>
-                  <option value="30">30s (extra smooth)</option>
-                  <option value="45">45s (deep buffer)</option>
-                </select>
-              </div>
-              <div class="field" style="min-width: 135px;">
-                <label for="cinema-chunk-sec">Chunk Size</label>
-                <select id="cinema-chunk-sec">
-                  <option value="8">8s (snappy)</option>
-                  <option value="10" selected>10s (full sentences)</option>
-                  <option value="12">12s (cinema)</option>
-                  <option value="15">15s (long lines)</option>
-                </select>
-              </div>
-              <label class="muted small" style="display:flex;align-items:center;gap:6px;padding-bottom:8px;" title="Guides LLM word count and applies subtle pitch-preserving tempo lock to match the actor's mouth open/close duration">
-                <input type="checkbox" id="cinema-iso-sync" checked />
-                Mouth-Timed Isochronous Sync
-              </label>
-              <label class="muted small" style="display:flex;align-items:center;gap:6px;padding-bottom:8px;">
-                <input type="checkbox" id="cinema-cc-toggle" checked />
-                Show Synced Subtitles
-              </label>
-              <div style="display:flex;gap:8px;padding-bottom:2px;margin-left:auto;flex-wrap:wrap;">
-                <button type="button" class="btn btn-primary btn-sm" id="cinema-capture-btn">📺 Capture Window / Tab into Buffer</button>
-                <button type="button" class="btn btn-danger btn-sm hidden" id="cinema-capture-stop-btn">⏹ Stop Capture</button>
+                <div style="display:flex;gap:6px;align-items:center;margin-top:4px;">
+                  <input id="cinema-path-input" type="text" style="flex:1;min-width:120px;" placeholder="Server path (or paste in top bar)" />
+                  <button type="button" class="btn btn-sm" id="cinema-start-path-btn">📂 Load</button>
+                </div>
               </div>
             </div>
           </div>
 
-          <!-- Two-Pass Cast Discovery & Voice Assignment Review Board -->
-          <div class="card hidden" id="cinema-cast-review-card" style="margin-bottom: 14px;">
-            <div class="card-header" style="flex-wrap:wrap;gap:10px;">
-              <div>
-                <h3 style="margin:0;">🎭 Discovered Cast &amp; Locked Synthetic Voice Maker Profiles</h3>
-                <span class="muted small" id="cinema-cast-summary">Scanning whole title…</span>
-              </div>
-              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                <button type="button" class="btn btn-primary btn-sm hidden" id="cinema-start-pass2-btn">🎬 Start Pass 2: Render Complete Film from 00:00</button>
-              </div>
-            </div>
-            <div id="cinema-cast-list" class="cinema-cast-grid"></div>
-          </div>
-
-          <!-- Synchronized Buffered Cinema Player -->
-          <div class="card" id="cinema-player-card" style="margin-bottom: 14px;">
-            <div class="card-header">
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                <h2 id="cinema-session-title" style="margin:0;">Cinema Player</h2>
+          <!-- HERO CINEMA VIDEO PLAYER (Immediately Above the Fold!) -->
+          <div class="card cinema-player-shell" id="cinema-player-card">
+            <div class="cinema-player-bar">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;flex-wrap:wrap;">
+                <h2 id="cinema-session-title" class="cinema-player-title">Cinema Player</h2>
                 <span class="pill pill-muted" id="cinema-state-pill">idle</span>
                 <span class="pill pill-info hidden" id="cinema-lang-pill"></span>
+                <span class="muted small cinema-rightclick-hint">Right-click player for menu</span>
               </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <button type="button" class="btn btn-primary btn-sm hidden" id="cinema-play-btn">▶ Play Buffered</button>
-                <button type="button" class="btn btn-sm hidden" id="cinema-fullscreen-btn" title="Fullscreen Cinema Stage (keeps synced subtitles &amp; never exits between chunks)">⛶ Fullscreen</button>
-                <a class="btn btn-sm hidden" id="cinema-download-btn" href="#" download>⬇ Download Full Dubbed MP4</a>
-                <button type="button" class="btn btn-sm hidden" id="cinema-mpv-btn" title="Copy M3U playlist URL for mpv">📋 Copy MPV URL</button>
-                <button type="button" class="btn btn-danger btn-sm hidden" id="cinema-stop-btn">⏹ Stop Session</button>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <button type="button" class="btn btn-primary btn-sm hidden" id="cinema-play-btn">▶ Play</button>
+                <button type="button" class="btn btn-sm hidden" id="cinema-fullscreen-btn" title="Fullscreen Cinema Stage">⛶ Fullscreen</button>
+                <a class="btn btn-sm hidden" id="cinema-download-btn" href="#" download>⬇ MP4</a>
+                <button type="button" class="btn btn-sm hidden" id="cinema-mpv-btn" title="Copy M3U playlist URL for mpv">📋 MPV</button>
+                <button type="button" class="btn btn-danger btn-sm hidden" id="cinema-stop-btn">⏹ Stop</button>
               </div>
             </div>
 
-            <!-- Live Buffer Progress Bar -->
-            <div style="margin-bottom: 10px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-                <span class="small" id="cinema-status-note">Choose a URL, local video file, or window capture above to start buffered synchronized dubbing.</span>
-                <span class="muted small" id="cinema-buffer-stats">0.0s buffered</span>
+            <!-- Compact Live Progress Strip -->
+            <div class="cinema-progress-strip">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:3px;">
+                <span class="small muted" id="cinema-status-note" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Paste a URL or local video path above, upload a file, or right-click the player for controls.</span>
+                <span class="muted small" id="cinema-buffer-stats" style="white-space:nowrap;">0.0s buffered</span>
               </div>
-              <div style="width:100%;height:8px;border-radius:6px;background:rgba(255,255,255,0.08);overflow:hidden;">
+              <div style="width:100%;height:5px;border-radius:4px;background:rgba(255,255,255,0.08);overflow:hidden;">
                 <div id="cinema-buffer-bar" style="width:0%;height:100%;background:var(--accent);transition:width 0.3s ease;"></div>
               </div>
             </div>
 
-            <!-- Continuous Single-Video Cinema Stage (MediaSource fMP4 — zero skips, stays locked in fullscreen) -->
+            <!-- Continuous Single-Video Cinema Stage (MediaSource fMP4 + Right-Click Player Menu) -->
             <div id="cinema-video-stage" class="cinema-stage">
               <video id="cinema-video-a" controls playsinline preload="auto" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;"></video>
               <div id="cinema-subtitle-overlay" style="position:absolute;left:6%;right:6%;bottom:58px;text-align:center;pointer-events:none;z-index:5;"></div>
@@ -1136,8 +1113,12 @@
                   <div class="cinema-veil-track">
                     <div class="cinema-veil-fill" id="cinema-veil-progress-fill" style="width:0%;"></div>
                   </div>
+                  <div id="cinema-veil-pass2-actions" class="hidden" style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:6px;">
+                    <button type="button" class="btn btn-primary btn-sm" id="cinema-veil-start-pass2-btn">🎬 Start Pass 2: Render Complete Film</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="cinema-veil-review-cast-btn">🎭 Review Cast Below</button>
+                  </div>
                   <div class="cinema-stage-steps" id="cinema-stage-steps">
-                    <span class="cinema-step active" data-step="1">1. Clean Stream</span>
+                    <span class="cinema-step active" data-step="1">1. Cast &amp; Stream</span>
                     <span class="cinema-step" data-step="2">2. Scrub Voices</span>
                     <span class="cinema-step" data-step="3">3. Natural English</span>
                     <span class="cinema-step" data-step="4">4. Background Mix</span>
@@ -1157,6 +1138,20 @@
                 </div>
               </div>
             </div>
+          </div>
+
+          <!-- Two-Pass Discovered Cast & Voice Swaps (Docked neatly beneath the Cinema Player) -->
+          <div class="card hidden" id="cinema-cast-review-card" style="margin-bottom: 12px;">
+            <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+              <div>
+                <h3 style="margin:0;">🎭 Discovered Cast &amp; Locked Synthetic Voice Maker Profiles</h3>
+                <span class="muted small" id="cinema-cast-summary">Scanning whole title…</span>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary btn-sm hidden" id="cinema-start-pass2-btn">🎬 Start Pass 2: Render Complete Film from 00:00</button>
+              </div>
+            </div>
+            <div id="cinema-cast-list" class="cinema-cast-grid"></div>
           </div>
 
           <!-- Collapsible Cinema Synced Script Log (quietly logged; click to expand) -->
@@ -1885,6 +1880,24 @@
         <div id="kb-doc-modal-content" class="romy-modal-content md-body"></div>
       </div>
     </div>
+  </div>
+
+  <!-- CINEMA PLAYER RIGHT-CLICK CONTEXT MENU -->
+  <div id="cinema-context-menu" class="cinema-ctx-menu hidden" role="menu" aria-label="Cinema Player Menu">
+    <button type="button" class="cinema-ctx-item" data-cctx="play-pause" role="menuitem"><span>▶ Play / Pause</span><span class="muted small">Space</span></button>
+    <button type="button" class="cinema-ctx-item" data-cctx="fullscreen" role="menuitem"><span>⛶ Toggle Fullscreen</span><span class="muted small">F</span></button>
+    <div class="cinema-ctx-sep"></div>
+    <button type="button" class="cinema-ctx-item" data-cctx="toggle-cc" role="menuitem"><span id="cctx-cc-label">💬 Synced Subtitles</span><span class="pill pill-ok" id="cctx-cc-state">On</span></button>
+    <button type="button" class="cinema-ctx-item" data-cctx="toggle-twopass" role="menuitem"><span>🎭 Full 2-Pass Pre-Process</span><span class="pill pill-ok" id="cctx-twopass-state">On</span></button>
+    <button type="button" class="cinema-ctx-item" data-cctx="toggle-reuse" role="menuitem"><span>♻ Reuse Voice Maker (~15 Hz)</span><span class="pill pill-ok" id="cctx-reuse-state">On</span></button>
+    <div class="cinema-ctx-sep"></div>
+    <button type="button" class="cinema-ctx-item" data-cctx="settings" role="menuitem"><span>⚙ Dubbing &amp; Lip-Sync Settings…</span></button>
+    <button type="button" class="cinema-ctx-item" data-cctx="cast" role="menuitem"><span>🎭 Cast Voices &amp; Pass 2…</span></button>
+    <button type="button" class="cinema-ctx-item" data-cctx="script" role="menuitem"><span>📜 Film Script &amp; Speaker Log</span></button>
+    <div class="cinema-ctx-sep"></div>
+    <button type="button" class="cinema-ctx-item" data-cctx="download" role="menuitem"><span>⬇ Download Full Dubbed MP4</span></button>
+    <button type="button" class="cinema-ctx-item" data-cctx="mpv" role="menuitem"><span>📋 Copy MPV Stream URL</span></button>
+    <button type="button" class="cinema-ctx-item cinema-ctx-danger" data-cctx="stop" role="menuitem"><span>⏹ Stop Session</span></button>
   </div>
 
   <script type="module" src="/src/app.js"></script>

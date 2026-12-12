@@ -181,6 +181,7 @@ type AnalyzeFullCastRequest struct {
 // AnalyzeFullCastResponse returns the resolved whole-title cast and updated Voice Maker library.
 type AnalyzeFullCastResponse struct {
 	OK                 bool          `json:"ok"`
+	Error              string        `json:"error,omitempty"`
 	DetectedLanguage   string        `json:"detected_language,omitempty"`
 	TotalAudioSec      float64       `json:"total_audio_sec"`
 	TotalSpeechSec     float64       `json:"total_speech_sec"`
@@ -967,6 +968,9 @@ func (m *Manager) AnalyzeFullCast(ctx context.Context, req AnalyzeFullCastReques
 	var out AnalyzeFullCastResponse
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return AnalyzeFullCastResponse{}, err
+	}
+	if !out.OK {
+		return out, errors.New(nonEmptyStr(out.Error, "whole-title cast analysis failed"))
 	}
 	return out, nil
 }

@@ -6623,18 +6623,25 @@ function renderCinemaCastReviewBoard(sess) {
   if (!card || !listEl) return;
 
   const cast = Array.isArray(sess?.cast) ? sess.cast : [];
-  if (cast.length === 0) {
+  const isReview = sess?.state === "cast_ready";
+  const castToggleBtn = document.getElementById("cinema-cast-toggle-btn");
+  if (castToggleBtn) {
+    castToggleBtn.classList.toggle("hidden", cast.length === 0 && !isReview);
+    castToggleBtn.textContent = cast.length > 0 ? `🎭 Cast (${cast.length})` : "🎭 Cast";
+  }
+  if (cast.length === 0 && !isReview) {
     card.classList.add("hidden");
     return;
   }
   card.classList.remove("hidden");
 
-  const isReview = sess.state === "cast_ready";
   pass2Btn?.classList.toggle("hidden", !isReview);
 
   if (summaryEl) {
     summaryEl.textContent = isReview
-      ? `Pass 1 heard ${sess.utterances_analyzed || 0} lines across the whole title → ${cast.length} character(s) profiled & saved as tagged synthetic voices in Voice Maker. Preview or swap any voice below, then start Pass 2 from 00:00.`
+      ? (cast.length > 0
+          ? `Pass 1 heard ${sess.utterances_analyzed || 0} lines across the whole title → ${cast.length} character(s) profiled & saved as tagged synthetic voices in Voice Maker. Preview or swap any voice below, then start Pass 2 from 00:00.`
+          : `Pass 1 completed — no distinct multi-second speech clusters met threshold yet. Click Start Pass 2 to render with automatic speaker detection.`)
       : `${cast.length} locked synthetic Voice Maker character(s) (${sess.utterances_analyzed || 0} lines analyzed across full title) — 100% synthetic Kokoro blends, never anyone's real voice.`;
   }
 
@@ -6643,6 +6650,11 @@ function renderCinemaCastReviewBoard(sess) {
   const castKey = `${sess.id}:${sess.state}:${cast.map((c) => `${c.speaker_id}=${c.voice_id}`).join(",")}:${customVoices.length}`;
   if (cinemaUI.renderedCastKey === castKey) return;
   cinemaUI.renderedCastKey = castKey;
+
+  if (cast.length === 0) {
+    replaceChildren(listEl, el("div", { className: "muted small" }, "Click '🎬 Start Pass 2: Render Complete Film from 00:00' to proceed with rendering."));
+    return;
+  }
 
   replaceChildren(
     listEl,
@@ -6841,11 +6853,12 @@ function renderCinemaSessionSnapshot(sess) {
     veil?.classList.remove("hidden", "is-ready");
     veilProc?.classList.remove("hidden");
     veilReady?.classList.add("hidden");
+    document.getElementById("cinema-veil-pass2-actions")?.classList.toggle("hidden", sess.state !== "cast_ready");
     if (veilTitle) {
       if (sess.state === "analyzing_cast") {
         veilTitle.textContent = "Pass 1/2: Whole-Title Cast Discovery & Synthetic Voice Profiling…";
       } else if (sess.state === "cast_ready") {
-        veilTitle.textContent = "Cast Voices Ready — Review Above & Click Start Pass 2 Render";
+        veilTitle.textContent = "Cast Voices Ready — Preview Below or Start Pass 2 Render";
       } else if (sess.state === "rendering") {
         veilTitle.textContent = `Pass 2/2: Rendering Complete Film from 00:00 (${Math.round(pctNum)}%)…`;
       } else {
@@ -6856,6 +6869,7 @@ function renderCinemaSessionSnapshot(sess) {
     }
     if (veilSub) veilSub.textContent = sess.note || "Scrubbing old voices, translating natural spoken English, locking mouth timing…";
   } else if (sess.ready_to_play && !cinemaUI.autoStarted && hasSegs) {
+    document.getElementById("cinema-veil-pass2-actions")?.classList.add("hidden");
     // Pre-buffer complete! Show sleek glowing Play Dubbed Video launch screen over the poster.
     veil?.classList.remove("hidden");
     veil?.classList.add("is-ready");
@@ -7128,23 +7142,157 @@ function bindBufferedCinemaEvents() {
     if (v) updateCinemaSubtitleOverlay(v);
   });
 
-  document.getElementById("cinema-start-url-btn")?.addEventListener("click", async () => {
-    const url = /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-url-input"))?.value.trim() || "";
-    if (!url) {
-      showToast("Paste a YouTube, Twitch, or direct video stream URL first.", "err");
+  const updateCinemaSettingsSummary = () => {
+    const sumEl = document.getElementById("cinema-settings-summary");
+    if (!sumEl) return;
+    const pre = /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-preprocess-full"))?.checked;
+    const sep = /** @type {HTMLSelectElement | null} */ (document.getElementById("cinema-separator-mode"))?.value || "cinema_roformer";
+    const ls = /** @type {HTMLSelectElement | null} */ (document.getElementById("cinema-lipsync-mode"))?.value || "off";
+    const parts = [
+      pre ? "2-Pass" : `Stream ${/** @type {HTMLSelectElement | null} */ (document.getElementById("cinema-buffer-sec"))?.value || 20}s`,
+      sep === "fast" ? "MDX" : "RoFormer",
+      ls === "musetalk" ? "MuseTalk" : ls === "wav2lip_gan" ? "Wav2Lip" : "",
+    ].filter(Boolean);
+    sumEl.textContent = parts.join(" · ");
+  };
+
+  const toggleCinemaSettingsDrawer = (forceOpen = null) => {
+    const drawer = document.getElementById("cinema-settings-drawer");
+    const btn = document.getElementById("cinema-settings-toggle-btn");
+    if (!drawer) return;
+    const open = forceOpen === null ? drawer.classList.contains("hidden") : Boolean(forceOpen);
+    drawer.classList.toggle("hidden", !open);
+    btn?.setAttribute("aria-expanded", open ? "true" : "false");
+    btn?.classList.toggle("btn-primary", open);
+  };
+
+  document.getElementById("cinema-settings-toggle-btn")?.addEventListener("click", () => toggleCinemaSettingsDrawer());
+  document.getElementById("cinema-settings-close-btn")?.addEventListener("click", () => toggleCinemaSettingsDrawer(false));
+  document.getElementById("cinema-cast-toggle-btn")?.addEventListener("click", () => {
+    const card = document.getElementById("cinema-cast-review-card");
+    if (card) {
+      card.classList.remove("hidden");
+      card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  });
+  ["cinema-preprocess-full", "cinema-separator-mode", "cinema-lipsync-mode", "cinema-buffer-sec", "cinema-cast-review", "cinema-reuse-voices"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("change", updateCinemaSettingsSummary);
+  });
+  updateCinemaSettingsSummary();
+
+  const launchCinemaFromOmniInput = async () => {
+    const raw = /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-url-input"))?.value.trim() || "";
+    if (!raw) {
+      showToast("Paste a YouTube/video URL or a local /path/to/video file first.", "err");
       return;
     }
+    const isURL = /^https?:\/\//i.test(raw);
     try {
+      toggleCinemaSettingsDrawer(false);
       await stopCinemaWindowCapture(false);
       if (cinemaUI.sessionId) await api.stopCinemaSession(cinemaUI.sessionId, false).catch(() => {});
       resetCinemaPlayerElements();
       const opts = currentCinemaSharedOptions();
-      const res = await api.startCinema({ ...opts, source_type: "url", source: url });
+      const res = await api.startCinema({ ...opts, source_type: isURL ? "url" : "file", source: raw });
       renderCinemaSessionSnapshot(res.session);
       startCinemaPolling(res.session.id);
-      showToast(`Buffering stream into ${opts.buffer_target_sec}s synchronized Cinema Buffer…`, "ok");
+      showToast(opts.pre_process_full ? "Pass 1/2 started: analyzing full cast & building synthetic Voice Maker profiles…" : `Buffering into ${opts.buffer_target_sec}s synchronized Cinema Player…`, "ok");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Could not start stream buffer", "err");
+      showToast(err instanceof Error ? err.message : "Could not start Cinema Dub session", "err");
+    }
+  };
+
+  document.getElementById("cinema-start-url-btn")?.addEventListener("click", () => void launchCinemaFromOmniInput());
+  document.getElementById("cinema-url-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void launchCinemaFromOmniInput();
+    }
+  });
+
+  // Right-Click Video Player Context Menu on #cinema-video-stage
+  const ctxMenu = document.getElementById("cinema-context-menu");
+  const hideCinemaContextMenu = () => ctxMenu?.classList.add("hidden");
+  const syncCinemaContextMenuPills = () => {
+    const setPill = (id, on) => {
+      const p = document.getElementById(id);
+      if (!p) return;
+      p.textContent = on ? "On" : "Off";
+      p.className = `pill ${on ? "pill-ok" : "pill-muted"}`;
+    };
+    setPill("cctx-cc-state", /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-cc-toggle"))?.checked !== false);
+    setPill("cctx-twopass-state", /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-preprocess-full"))?.checked === true);
+    setPill("cctx-reuse-state", /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-reuse-voices"))?.checked !== false);
+  };
+
+  document.getElementById("cinema-video-stage")?.addEventListener("contextmenu", (e) => {
+    if (!ctxMenu) return;
+    e.preventDefault();
+    syncCinemaContextMenuPills();
+    ctxMenu.classList.remove("hidden");
+    const mw = ctxMenu.offsetWidth || 250;
+    const mh = ctxMenu.offsetHeight || 320;
+    const x = Math.min(e.clientX, window.innerWidth - mw - 10);
+    const y = Math.min(e.clientY, window.innerHeight - mh - 10);
+    ctxMenu.style.left = `${Math.max(8, x)}px`;
+    ctxMenu.style.top = `${Math.max(8, y)}px`;
+  });
+
+  document.addEventListener("click", (e) => {
+    if (ctxMenu && !ctxMenu.classList.contains("hidden") && !ctxMenu.contains(/** @type {Node} */ (e.target))) {
+      hideCinemaContextMenu();
+    }
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") hideCinemaContextMenu();
+  });
+
+  ctxMenu?.addEventListener("click", (e) => {
+    const btn = /** @type {HTMLElement | null} */ (e.target)?.closest("[data-cctx]");
+    if (!btn) return;
+    const act = btn.getAttribute("data-cctx") || "";
+    hideCinemaContextMenu();
+    const v = getCinemaVideo();
+    if (act === "play-pause") {
+      if (v && v.readyState >= 2) {
+        if (v.paused) void v.play();
+        else v.pause();
+      } else {
+        document.getElementById("cinema-play-btn")?.click();
+      }
+    } else if (act === "fullscreen") {
+      toggleCinemaFullscreen();
+    } else if (act === "toggle-cc") {
+      const cb = /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-cc-toggle"));
+      if (cb) { cb.checked = !cb.checked; cb.dispatchEvent(new Event("change")); }
+    } else if (act === "toggle-twopass") {
+      const cb = /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-preprocess-full"));
+      if (cb) { cb.checked = !cb.checked; cb.dispatchEvent(new Event("change")); }
+    } else if (act === "toggle-reuse") {
+      const cb = /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-reuse-voices"));
+      if (cb) { cb.checked = !cb.checked; cb.dispatchEvent(new Event("change")); }
+    } else if (act === "settings") {
+      toggleCinemaSettingsDrawer(true);
+    } else if (act === "cast") {
+      const card = document.getElementById("cinema-cast-review-card");
+      if (card) {
+        card.classList.remove("hidden");
+        card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    } else if (act === "script") {
+      const det = /** @type {HTMLDetailsElement | null} */ (document.getElementById("cinema-script-details"));
+      if (det) {
+        det.open = !det.open;
+        if (det.open) det.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    } else if (act === "download") {
+      const dl = /** @type {HTMLAnchorElement | null} */ (document.getElementById("cinema-download-btn"));
+      if (dl && !dl.classList.contains("hidden") && dl.href && dl.href !== "#") dl.click();
+      else showToast("Full dubbed MP4 will be ready once rendering completes.", "info");
+    } else if (act === "mpv") {
+      document.getElementById("cinema-mpv-btn")?.click();
+    } else if (act === "stop") {
+      document.getElementById("cinema-stop-btn")?.click();
     }
   });
 
@@ -7211,11 +7359,13 @@ function bindBufferedCinemaEvents() {
     }
   });
 
-  document.getElementById("cinema-start-pass2-btn")?.addEventListener("click", async () => {
+  const triggerCinemaPass2 = async () => {
     const id = cinemaUI.sessionId || cinemaUI.session?.id;
     if (!id) return;
     const btn = /** @type {HTMLButtonElement | null} */ (document.getElementById("cinema-start-pass2-btn"));
+    const veilBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById("cinema-veil-start-pass2-btn"));
     if (btn) { btn.disabled = true; btn.textContent = "Starting Pass 2…"; }
+    if (veilBtn) { veilBtn.disabled = true; veilBtn.textContent = "Starting Pass 2…"; }
     try {
       const res = await api.renderCinemaPass2(id, cinemaUI.castOverrides || {});
       if (res?.session) renderCinemaSessionSnapshot(res.session);
@@ -7224,6 +7374,17 @@ function bindBufferedCinemaEvents() {
       showToast(err instanceof Error ? err.message : "Could not start Pass 2 render", "err");
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = "🎬 Start Pass 2: Render Complete Film from 00:00"; }
+      if (veilBtn) { veilBtn.disabled = false; veilBtn.textContent = "🎬 Start Pass 2: Render Complete Film"; }
+    }
+  };
+
+  document.getElementById("cinema-start-pass2-btn")?.addEventListener("click", () => void triggerCinemaPass2());
+  document.getElementById("cinema-veil-start-pass2-btn")?.addEventListener("click", () => void triggerCinemaPass2());
+  document.getElementById("cinema-veil-review-cast-btn")?.addEventListener("click", () => {
+    const card = document.getElementById("cinema-cast-review-card");
+    if (card) {
+      card.classList.remove("hidden");
+      card.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   });
 
