@@ -1505,9 +1505,9 @@ class SpeechWorker:
 
             import torch
 
-            # Compatibility shim for transformers >= 4.58 / 5.x where check_model_inputs
-            # changed from a decorator factory (@check_model_inputs()) to a direct decorator
-            # (@check_model_inputs(func)), which otherwise crashes qwen_tts on import!
+            # Compatibility shims for transformers >= 4.58 / 5.x so qwen_tts loads cleanly
+            # alongside newer diffusers/MuseTalk without needing a venv downgrade:
+            # 1) check_model_inputs changed from @check_model_inputs() factory to direct @check_model_inputs(func)
             try:
                 import transformers.utils.generic as _tf_gen
                 _orig_cmi = getattr(_tf_gen, "check_model_inputs", None)
@@ -1521,9 +1521,31 @@ class SpeechWorker:
             except Exception:
                 pass
 
+            # 2) ROPE_INIT_FUNCTIONS["default"] was removed in transformers 5.0 (causing KeyError: 'default')
+            try:
+                import transformers.modeling_rope_utils as _tf_rope
+                if hasattr(_tf_rope, "ROPE_INIT_FUNCTIONS") and "default" not in _tf_rope.ROPE_INIT_FUNCTIONS:
+                    _builtin_def = getattr(_tf_rope, "_compute_default_rope_parameters", None)
+                    if callable(_builtin_def):
+                        _tf_rope.ROPE_INIT_FUNCTIONS["default"] = _builtin_def
+                    else:
+                        def _compat_default_rope(config=None, device=None, seq_len=None, **kwargs):
+                            rp = getattr(config, "rope_parameters", None) or {}
+                            base = float(getattr(config, "rope_theta", None) or rp.get("rope_theta") or 10000.0)
+                            partial = float(getattr(config, "partial_rotary_factor", None) or rp.get("partial_rotary_factor") or 1.0)
+                            head_dim = getattr(config, "head_dim", None)
+                            if head_dim is None:
+                                head_dim = int(config.hidden_size) // int(config.num_attention_heads)
+                            dim = int(head_dim * partial)
+                            inv_freq = 1.0 / (base ** (torch.arange(0, dim, 2, dtype=torch.int64).to(device=device, dtype=torch.float32) / dim))
+                            return inv_freq, 1.0
+                        _tf_rope.ROPE_INIT_FUNCTIONS["default"] = _compat_default_rope
+            except Exception:
+                pass
+
             from qwen_tts import Qwen3TTSModel
 
-            # Guard pad_token_id attribute on Qwen3TTSTalkerConfig under transformers 5.x
+            # 3) Guard pad_token_id attribute on Qwen3TTSTalkerConfig under transformers 5.x
             try:
                 from qwen_tts.core.models.configuration_qwen3_tts import Qwen3TTSTalkerConfig
                 if not hasattr(Qwen3TTSTalkerConfig, "pad_token_id"):
@@ -1572,8 +1594,8 @@ class SpeechWorker:
                 self.qwen_tts_device = "cpu"
             return self.qwen_tts
         except Exception as exc:
-            self.qwen_tts_error = str(exc)
-            sys.stderr.write(f"[romy-speech] qwen3-tts load error: {exc}\n")
+            self.qwen_tts_error = f"{type(exc).__name__}: {exc}"
+            sys.stderr.write(f"[romy-speech] qwen3-tts load error: {self.qwen_tts_error}\n{traceback.format_exc(limit=4)}\n")
             return None
 
     def synthesize_neural_twin(self, text: str, ref_path: str):
