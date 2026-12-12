@@ -3972,7 +3972,10 @@ function appendDubTranscriptEntry(resp) {
         "div",
         { style: "margin: 2px 0; line-height: 1.45;" },
         el("strong", null, `${sg.speaker_id || "Speaker"}: `),
-        el("span", null, sg.text || "")
+        el("span", null, sg.text || ""),
+        sg.source_text && sg.source_text !== sg.text
+          ? el("div", { className: "muted small", style: "margin-left:14px;font-style:italic;" }, `Original: ${sg.source_text}`)
+          : null
       )
     ),
     resp.audio_wav_base64
@@ -3994,6 +3997,7 @@ async function submitDubBlob(blob, filename) {
   const speedEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("dub-speed"));
   const playEl = /** @type {HTMLInputElement | null} */ (document.getElementById("dub-play-audio"));
   const scrubEl = /** @type {HTMLInputElement | null} */ (document.getElementById("dub-scrub-vocals"));
+  const polishEl = /** @type {HTMLInputElement | null} */ (document.getElementById("dub-polish-dialogue"));
   const vgEl = /** @type {HTMLInputElement | null} */ (document.getElementById("dub-voice-gain"));
   const bgEl = /** @type {HTMLInputElement | null} */ (document.getElementById("dub-bg-gain"));
   const dgEl = /** @type {HTMLInputElement | null} */ (document.getElementById("dub-duck-gain"));
@@ -4006,6 +4010,7 @@ async function submitDubBlob(blob, filename) {
   fd.append("speed", speedEl?.value || "1.12");
   fd.append("synthesize", playEl && !playEl.checked ? "false" : "true");
   fd.append("scrub_vocals", scrubEl && scrubEl.checked ? "true" : "false");
+  fd.append("polish_dialogue", polishEl && !polishEl.checked ? "false" : "true");
   fd.append("voice_gain", vgEl?.value || "0.78");
   fd.append("bg_gain", bgEl?.value || "1.25");
   fd.append("duck_gain", dgEl?.value || "0.82");
@@ -4804,6 +4809,7 @@ function bindPipeWireAndVoiceStudioEvents() {
         speed: Number(/** @type {HTMLSelectElement | null} */ (document.getElementById("dub-speed"))?.value || 1.12),
         chunk_sec: Number(/** @type {HTMLSelectElement | null} */ (document.getElementById("pw-chunk-sec"))?.value || 4.0),
         scrub_vocals: /** @type {HTMLInputElement | null} */ (document.getElementById("dub-scrub-vocals"))?.checked !== false,
+        polish_dialogue: /** @type {HTMLInputElement | null} */ (document.getElementById("dub-polish-dialogue"))?.checked !== false,
         voice_gain: Number(/** @type {HTMLInputElement | null} */ (document.getElementById("dub-voice-gain"))?.value || 0.78),
         bg_gain: Number(/** @type {HTMLInputElement | null} */ (document.getElementById("dub-bg-gain"))?.value || 1.25),
         duck_gain: Number(/** @type {HTMLInputElement | null} */ (document.getElementById("dub-duck-gain"))?.value || 0.82),

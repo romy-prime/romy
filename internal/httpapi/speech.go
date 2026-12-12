@@ -85,6 +85,8 @@ func (s *Server) dubSpeechAudio(w http.ResponseWriter, r *http.Request) {
 		if strings.EqualFold(strings.TrimSpace(r.FormValue("scrub_vocals")), "true") || strings.TrimSpace(r.FormValue("scrub_vocals")) == "1" {
 			req.ScrubVocals = true
 		}
+		// Natural English dialogue polish defaults ON unless explicitly disabled.
+		req.PolishDialogue = !strings.EqualFold(strings.TrimSpace(r.FormValue("polish_dialogue")), "false")
 		if v := strings.TrimSpace(r.FormValue("voice_gain")); v != "" {
 			if f, pErr := strconv.ParseFloat(v, 64); pErr == nil {
 				req.VoiceGain = f
@@ -111,6 +113,7 @@ func (s *Server) dubSpeechAudio(w http.ResponseWriter, r *http.Request) {
 			Speed          float64 `json:"speed"`
 			Synthesize     *bool   `json:"synthesize"`
 			ScrubVocals    bool    `json:"scrub_vocals"`
+			PolishDialogue *bool   `json:"polish_dialogue"`
 			VoiceGain      float64 `json:"voice_gain"`
 			BGGain         float64 `json:"bg_gain"`
 			DuckGain       float64 `json:"duck_gain"`
@@ -132,6 +135,10 @@ func (s *Server) dubSpeechAudio(w http.ResponseWriter, r *http.Request) {
 		req.Voice = body.Voice
 		req.Speed = body.Speed
 		req.ScrubVocals = body.ScrubVocals
+		req.PolishDialogue = true
+		if body.PolishDialogue != nil {
+			req.PolishDialogue = *body.PolishDialogue
+		}
 		req.VoiceGain = body.VoiceGain
 		req.BGGain = body.BGGain
 		req.DuckGain = body.DuckGain

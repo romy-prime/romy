@@ -36,6 +36,7 @@ type dubConfig struct {
 	Speed        float64 `json:"speed"`
 	ChunkSec     float64 `json:"chunk_sec"`
 	Scrub        bool    `json:"scrub_vocals"`
+	Polish       bool    `json:"polish_dialogue"`
 	VoiceGain    float64 `json:"voice_gain"`
 	BGGain       float64 `json:"bg_gain"`
 	DuckGain     float64 `json:"duck_gain"`
@@ -230,6 +231,7 @@ func main() {
 	speed := flag.Float64("speed", 1.12, "English dub playback speed")
 	chunkSec := flag.Float64("chunk-sec", 4.0, "Rolling capture chunk duration in seconds (2.5 - 6.0)")
 	scrub := flag.Bool("scrub", true, "Scrub original voices (keep music & SFX) and overlay English replacement voices")
+	polish := flag.Bool("polish", true, "Polish translation into natural spoken movie English via fast local CUDA LLM")
 	voiceGain := flag.Float64("voice-gain", 0.78, "English replacement voice volume multiplier (0.2 - 2.0)")
 	bgGain := flag.Float64("bg-gain", 1.25, "Scrubbed background music & SFX volume multiplier (0.2 - 2.5)")
 	duckGain := flag.Float64("duck-gain", 0.82, "Background ducking factor during speech (0.3 - 1.0)")
@@ -258,6 +260,7 @@ func main() {
 		Speed:        *speed,
 		ChunkSec:     *chunkSec,
 		Scrub:        *scrub,
+		Polish:       *polish,
 		VoiceGain:    *voiceGain,
 		BGGain:       *bgGain,
 		DuckGain:     *duckGain,
@@ -292,6 +295,7 @@ func runDaemonServer(addr, defaultCoreURL string) {
 	mux.HandleFunc("POST /start", func(w http.ResponseWriter, r *http.Request) {
 		var req dubConfig
 		req.Scrub = true
+		req.Polish = true
 		if r.Body != nil {
 			_ = json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req)
 		}
@@ -552,6 +556,11 @@ func postDubChunk(ctx context.Context, client *http.Client, endpoint string, wav
 	_ = mw.WriteField("synthesize", "true")
 	if cfg.Scrub {
 		_ = mw.WriteField("scrub_vocals", "true")
+	}
+	if cfg.Polish {
+		_ = mw.WriteField("polish_dialogue", "true")
+	} else {
+		_ = mw.WriteField("polish_dialogue", "false")
 	}
 	if err := mw.Close(); err != nil {
 		return dubAPIResponse{}, err

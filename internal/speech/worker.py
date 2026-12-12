@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import traceback
+import urllib.request
 from pathlib import Path
 
 import numpy as np
@@ -620,6 +621,46 @@ class SpeechWorker:
         sf.write(buf, samples, sr, format="WAV", subtype="PCM_16")
         return buf.getvalue(), sr
 
+    def polish_to_natural_english(self, ollama_url: str, model: str, source_lang: str, foreign_text: str) -> str:
+        """
+        Translates raw transcribed foreign dialogue into natural, idiomatic spoken
+        English film dialogue via Romy's warm local CUDA LLM (~120-200ms).
+        """
+        txt = (foreign_text or "").strip()
+        if not txt or not ollama_url or not model:
+            return ""
+        lang_label = source_lang or "foreign"
+        payload = json.dumps({
+            "model": model,
+            "stream": False,
+            "keep_alive": "120s",
+            "options": {"temperature": 0.2, "num_predict": 140},
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        f"You are a film dubbing dialogue adapter. Translate the following spoken {lang_label} line "
+                        "into completely natural, idiomatic, everyday spoken English that sounds like a real native "
+                        "English actor speaking in a movie (never stiff or word-for-word literal). Keep it concise "
+                        "so it fits spoken lip timing. Output ONLY the natural English line with no quotes, notes, or commentary."
+                    ),
+                },
+                {"role": "user", "content": txt},
+            ],
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            ollama_url.rstrip("/") + "/api/chat",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        out = (data.get("message", {}).get("content") or "").strip().strip('"').strip()
+        # Reject runaway multi-line commentary.
+        if not out or "\n\n" in out or len(out) > len(txt) * 3 + 120:
+            return ""
+        return out
+
     def handle_dub(self, req: dict) -> dict:
         t0 = time.perf_counter()
         raw = base64.b64decode(req.get("audio_base64", ""))
@@ -636,6 +677,10 @@ class SpeechWorker:
         voice_gain = float(req.get("voice_gain", 0.78) or 0.78)
         bg_gain = float(req.get("bg_gain", 1.25) or 1.25)
         duck_gain = float(req.get("duck_gain", 0.82) or 0.82)
+        polish_dialogue = bool(req.get("polish_dialogue", False))
+        ollama_url = (req.get("ollama_url") or "").strip()
+        polish_model = (req.get("polish_model") or "").strip()
+        use_llm_translate = polish_dialogue and task == "translate" and bool(ollama_url) and bool(polish_model)
 
         stereo_48k = None
         instrumental_48k = None
@@ -678,11 +723,15 @@ class SpeechWorker:
                     "segments": [],
                 }
 
+        # When Natural English Dialogue Polish is enabled, transcribe in the source
+        # language first (far more accurate on idioms & slang than Whisper's raw
+        # literal translation!) and translate into idiomatic movie English via CUDA LLM.
+        whisper_task = "transcribe" if use_llm_translate else task
         self.ensure_whisper(model_name)
         try:
             seg_iter, info = self.whisper_model.transcribe(
                 samples,
-                task=task,
+                task=whisper_task,
                 language=source_lang,
                 beam_size=2,
                 vad_filter=True,
@@ -696,7 +745,7 @@ class SpeechWorker:
                 self.ensure_whisper(model_name, force_cpu=True)
                 seg_iter, info = self.whisper_model.transcribe(
                     samples,
-                    task=task,
+                    task=whisper_task,
                     language=source_lang,
                     beam_size=2,
                     vad_filter=True,
@@ -718,10 +767,21 @@ class SpeechWorker:
         last_voice = ""
         any_changed = False
 
+        polished_by = ""
         for seg in raw_segs:
-            txt = (seg.text or "").strip()
-            if not txt:
+            raw_txt = (seg.text or "").strip()
+            if not raw_txt:
                 continue
+            src_txt = raw_txt if use_llm_translate else ""
+            txt = raw_txt
+            if use_llm_translate and detected_lang.lower() != "en":
+                try:
+                    nat = self.polish_to_natural_english(ollama_url, polish_model, detected_lang, raw_txt)
+                    if nat:
+                        txt = nat
+                        polished_by = polish_model
+                except Exception:
+                    pass
             s_idx = max(0, int(seg.start * 16000))
             e_idx = min(len(samples), int(seg.end * 16000))
             seg_wave = samples[s_idx:e_idx] if e_idx > s_idx + 1600 else samples
@@ -735,6 +795,7 @@ class SpeechWorker:
                 "start": round(float(seg.start), 2),
                 "end": round(float(seg.end), 2),
                 "text": txt,
+                "source_text": src_txt,
                 "speaker_id": sp_id,
                 "voice": sp_voice,
                 "speaker_changed": changed,
@@ -805,6 +866,7 @@ class SpeechWorker:
             "active_speakers": len(self.tracker.speakers),
             "whisper_model": self.whisper_name,
             "whisper_device": self.whisper_device,
+            "polished_by": polished_by,
             "audio_seconds": round(audio_sec, 2),
             "duration_ms": int((time.perf_counter() - t0) * 1000),
             "audio_wav_base64": wav_b64,

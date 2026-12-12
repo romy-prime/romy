@@ -63,6 +63,9 @@ type DubRequest struct {
 	VoiceGain      float64 `json:"voice_gain,omitempty"`      // default 0.78
 	BGGain         float64 `json:"bg_gain,omitempty"`         // default 1.25 (boosts music/SFX/phone rings clearly)
 	DuckGain       float64 `json:"duck_gain,omitempty"`       // default 0.82 (gentle background ducking under dialogue)
+	PolishDialogue bool    `json:"polish_dialogue,omitempty"` // translate via fast local CUDA LLM into natural spoken movie English
+	OllamaURL      string  `json:"ollama_url,omitempty"`
+	PolishModel    string  `json:"polish_model,omitempty"`
 }
 
 // VoiceBlendPart is one weighted Kokoro seed voice inside a custom blended voice.
@@ -96,6 +99,7 @@ type DubSegment struct {
 	Start          float64 `json:"start"`
 	End            float64 `json:"end"`
 	Text           string  `json:"text"`
+	SourceText     string  `json:"source_text,omitempty"`
 	SpeakerID      string  `json:"speaker_id"`
 	Voice          string  `json:"voice"`
 	SpeakerChanged bool    `json:"speaker_changed"`
@@ -119,6 +123,7 @@ type DubResponse struct {
 	ActiveSpeakers      int          `json:"active_speakers,omitempty"`
 	WhisperModel        string       `json:"whisper_model,omitempty"`
 	WhisperDevice       string       `json:"whisper_device,omitempty"`
+	PolishedBy          string       `json:"polished_by,omitempty"`
 	AudioSeconds        float64      `json:"audio_seconds,omitempty"`
 	DurationMS          int64        `json:"duration_ms,omitempty"`
 	AudioWAVBase64      string       `json:"audio_wav_base64,omitempty"`
@@ -352,6 +357,9 @@ func (m *Manager) Dub(ctx context.Context, req DubRequest) (DubResponse, error) 
 		"voice_gain":      req.VoiceGain,
 		"bg_gain":         req.BGGain,
 		"duck_gain":       req.DuckGain,
+		"polish_dialogue": req.PolishDialogue,
+		"ollama_url":      strings.TrimSpace(req.OllamaURL),
+		"polish_model":    strings.TrimSpace(req.PolishModel),
 	}
 	raw, err := m.callWorker(ctx, payload)
 	if err != nil {
