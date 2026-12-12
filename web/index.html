@@ -98,6 +98,9 @@
             <button type="button" class="ws-tab" data-view="restore" role="tab" aria-selected="false">
               🎞 Video Restore
             </button>
+            <button type="button" class="ws-tab" data-view="videogen" role="tab" aria-selected="false">
+              🎥 Video Studio
+            </button>
           </div>
         </div>
         <div class="app-topbar-right">
@@ -248,6 +251,10 @@
             📚 Topics &amp; Documents
             <span class="ws-tab-count" id="kb-subtab-docs-count">0</span>
           </button>
+          <button type="button" class="kb-subtab" data-kb-tab="gallery" role="tab" aria-selected="false">
+            🖼 Visual Gallery
+            <span class="ws-tab-count" id="kb-subtab-gallery-count">0</span>
+          </button>
           <button type="button" class="kb-subtab" data-kb-tab="web" role="tab" aria-selected="false">
             🌐 Absorb from Web
             <span class="ws-tab-count" id="kb-subtab-jobs-count">0</span>
@@ -304,6 +311,30 @@
                 <div id="kbcc-docs-body" class="table-wrap"></div>
               </div>
             </div>
+          </div>
+        </div>
+
+        <!-- KB SUB-PAGE 1B: VISUAL & MEDIA GALLERY (VIVID IMAGES, PDFS, 3D STLS) -->
+        <div class="kb-tab-panel" id="kb-panel-gallery">
+          <div class="card">
+            <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+              <div>
+                <h3>Visual &amp; Media Gallery</h3>
+                <span class="muted small" id="kb-gallery-summary">Vivid images, PDFs, 3D STL meshes, and visual references preserved in your Knowledge Base</span>
+              </div>
+              <div class="header-actions" style="flex-wrap:wrap;gap:8px;">
+                <div class="ujobs-filters" id="kb-gallery-filters" role="tablist" aria-label="Filter media type">
+                  <button type="button" class="ujobs-filter-btn active" data-gallery-cat="all">All</button>
+                  <button type="button" class="ujobs-filter-btn" data-gallery-cat="image">🖼 Images</button>
+                  <button type="button" class="ujobs-filter-btn" data-gallery-cat="pdf">📄 PDFs</button>
+                  <button type="button" class="ujobs-filter-btn" data-gallery-cat="cad">🧊 3D / STL</button>
+                  <button type="button" class="ujobs-filter-btn" data-gallery-cat="document">📑 Docs</button>
+                </div>
+                <input id="kb-gallery-search" class="search-input" style="min-width:190px;" type="search" placeholder="Filter filename or topic…" />
+                <button type="button" class="btn btn-secondary btn-sm" id="kb-gallery-refresh-btn">↻ Refresh</button>
+              </div>
+            </div>
+            <div id="kb-gallery-grid" class="kb-gallery-grid"></div>
           </div>
         </div>
 
@@ -1535,6 +1566,153 @@
         </div>
       </section>
 
+      <!-- VIDEO GENERATION & CHARACTER/SCENE CONSISTENCY STUDIO -->
+      <section class="view" id="view-videogen">
+        <header class="view-header">
+          <div>
+            <h1>Video Generation &amp; Consistency Studio</h1>
+            <p class="muted">Create canonical Character &amp; Scene Consistency Sheets in <code>romy-know</code>, lock visual identity across shots with <strong>Flux.1 Kontext</strong> + <strong>Wan 2.1 14B I2V</strong> / <strong>1.3B T2V</strong>, chain exact last frames for long-form continuity, and synthesize synced foley with <strong>MMAudio 44k</strong>.</p>
+          </div>
+          <div class="header-actions">
+            <span class="pill pill-info" id="vgen-status-pill">Probing ComfyUI…</span>
+            <button type="button" class="btn btn-secondary btn-sm" id="vgen-refresh-btn">↻ Refresh</button>
+          </div>
+        </header>
+
+        <div id="vgen-caps-bar" class="card" style="margin-bottom:14px;padding:12px 16px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div id="vgen-caps-pills" class="connector-pills"></div>
+            <span class="muted small" id="vgen-status-note">Checking ComfyUI models…</span>
+          </div>
+        </div>
+
+        <div id="vgen-jobs-banner" class="ujobs-inline-banner hidden"></div>
+
+        <div class="vgen-grid">
+          <!-- LEFT COLUMN: CANONICAL CHARACTER & SCENE SHEETS -->
+          <div class="vgen-col">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3>Character &amp; Scene Consistency Sheets</h3>
+                  <span class="muted small">Canonical visual bibles synced to <code>romy-know</code> &amp; Visual Gallery</span>
+                </div>
+                <span class="muted small" id="vgen-sheets-count">0 sheets</span>
+              </div>
+
+              <form id="vgen-sheet-form" class="vgen-sheet-form">
+                <div style="display:grid;grid-template-columns:130px 1fr;gap:8px;">
+                  <select id="vgen-sheet-kind">
+                    <option value="character" selected>👤 Character</option>
+                    <option value="scene">🌆 Scene</option>
+                  </select>
+                  <input id="vgen-sheet-name" type="text" placeholder="Name (e.g. Elena, Rainy Tokyo Alley)" required />
+                </div>
+                <textarea id="vgen-sheet-prompt" rows="3" placeholder="Canonical appearance lock tokens (e.g. woman in her 30s, dark curly bob, burgundy trench coat, silver watch, warm hazel eyes)" required></textarea>
+                <div style="display:grid;grid-template-columns:1fr 120px auto;gap:8px;align-items:center;">
+                  <select id="vgen-sheet-style">
+                    <option value="cinematic" selected>Style: Cinematic 35mm</option>
+                    <option value="photoreal">Style: Photoreal Lens</option>
+                    <option value="anime">Style: High-Budget Anime</option>
+                    <option value="noir">Style: Film Noir</option>
+                    <option value="vintage_film">Style: 1970s Kodak Film</option>
+                  </select>
+                  <input id="vgen-sheet-seed" type="number" min="0" placeholder="Seed (auto)" />
+                  <button type="submit" class="btn btn-primary btn-sm">+ Save Sheet</button>
+                </div>
+              </form>
+
+              <div id="vgen-sheets-list" class="vgen-sheets-list"></div>
+            </div>
+          </div>
+
+          <!-- RIGHT COLUMN: MULTI-SHOT STORYBOARD DIRECTOR & FILM PLAYER -->
+          <div class="vgen-col">
+            <div class="card" style="margin-bottom:14px;">
+              <div class="card-header">
+                <div>
+                  <h3>Long-Form Storyboard Director</h3>
+                  <span class="muted small">Lock characters/scenes across multi-shot films with Kontext + Last-Frame Chaining</span>
+                </div>
+              </div>
+
+              <!-- AI DIRECTOR AUTO-PLANNER -->
+              <div class="vgen-director-box">
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                  <input id="vgen-idea-input" type="text" style="flex:1;min-width:220px;" placeholder="Describe a short film idea (e.g. Elena walks through neon rain, spots a courier, chases across rooftops)…" />
+                  <select id="vgen-plan-shots" style="width:110px;">
+                    <option value="2">2 shots</option>
+                    <option value="3" selected>3 shots</option>
+                    <option value="4">4 shots</option>
+                    <option value="6">6 shots</option>
+                  </select>
+                  <button type="button" class="btn btn-secondary btn-sm" id="vgen-plan-btn">✨ Plan Storyboard</button>
+                </div>
+                <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:8px;">
+                  <label class="muted small" style="display:flex;align-items:center;gap:6px;">
+                    Active Character:
+                    <select id="vgen-active-char" style="min-width:140px;"><option value="">(none)</option></select>
+                  </label>
+                  <label class="muted small" style="display:flex;align-items:center;gap:6px;">
+                    Active Scene:
+                    <select id="vgen-active-scene" style="min-width:140px;"><option value="">(none)</option></select>
+                  </label>
+                </div>
+              </div>
+
+              <!-- RENDER CONTROLS -->
+              <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:12px 0;">
+                <input id="vgen-film-title" type="text" style="flex:1;min-width:180px;" placeholder="Film title (optional)" />
+                <select id="vgen-engine">
+                  <option value="auto" selected>Engine: Auto (Kontext + Wan 2.1 14B I2V)</option>
+                  <option value="wan21_i2v_14b">Wan 2.1 14B Image-to-Video</option>
+                  <option value="wan21_t2v_13b">Wan 2.1 1.3B Fast Text-to-Video</option>
+                </select>
+                <select id="vgen-res">
+                  <option value="832x480" selected>832×480 (16:9 Cinema)</option>
+                  <option value="640x384">640×384 (Fast Preview)</option>
+                  <option value="480x832">480×832 (9:16 Vertical)</option>
+                </select>
+                <select id="vgen-style">
+                  <option value="cinematic" selected>Cinematic 35mm</option>
+                  <option value="photoreal">Photoreal</option>
+                  <option value="anime">Anime</option>
+                  <option value="noir">Film Noir</option>
+                  <option value="vintage_film">Vintage Kodak</option>
+                </select>
+              </div>
+              <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
+                <label class="muted small" style="display:flex;align-items:center;gap:6px;">
+                  <input type="checkbox" id="vgen-causvid" checked />
+                  ⚡ CausVid Fast LoRA (8 steps on RTX 4060)
+                </label>
+                <label class="muted small" style="display:flex;align-items:center;gap:6px;">
+                  <input type="checkbox" id="vgen-mmaudio" />
+                  🔊 MMAudio 44k Synced SFX / Foley
+                </label>
+                <button type="button" class="btn btn-sm" id="vgen-add-shot-btn" style="margin-left:auto;">+ Add Shot</button>
+                <button type="button" class="btn btn-primary btn-sm" id="vgen-render-btn">🎬 Render Film</button>
+              </div>
+
+              <!-- EDITABLE SHOT TIMELINE -->
+              <div id="vgen-shots-editor" class="vgen-shots-editor"></div>
+            </div>
+
+            <!-- RENDERED CINEMA OUTPUT VIEWER -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3>Rendered Films &amp; Shot Continuity Viewer</h3>
+                  <span class="muted small" id="vgen-output-summary">Select a completed or active render below</span>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" data-open-jobs-filter="videogen">⚙ Manage in Settings &amp; Jobs →</button>
+              </div>
+              <div id="vgen-output-viewer"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- SETTINGS, SYSTEM & JOBS VIEW -->
       <section class="view" id="view-system">
         <header class="view-header">
@@ -1557,6 +1735,7 @@
               <button type="button" class="ujobs-filter-btn active" data-jobs-filter="all">All</button>
               <button type="button" class="ujobs-filter-btn" data-jobs-filter="active">Active</button>
               <button type="button" class="ujobs-filter-btn" data-jobs-filter="restore">🎞 Restore</button>
+              <button type="button" class="ujobs-filter-btn" data-jobs-filter="videogen">🎥 Video Gen</button>
               <button type="button" class="ujobs-filter-btn" data-jobs-filter="web">🌐 Web</button>
               <button type="button" class="ujobs-filter-btn" data-jobs-filter="vision">👁 Vision</button>
               <button type="button" class="ujobs-filter-btn" data-jobs-filter="cinema">🎬 Cinema</button>
@@ -1585,6 +1764,33 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- DOCUMENT VIEWER & VIVID MEDIA INSPECTOR MODAL -->
+  <div id="kb-doc-modal" class="romy-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="kb-doc-modal-title">
+    <div class="romy-modal-dialog">
+      <div class="romy-modal-header">
+        <div class="romy-modal-title-wrap">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h2 id="kb-doc-modal-title">Document Viewer</h2>
+            <span id="kb-doc-modal-topic"></span>
+            <span id="kb-doc-modal-ver-badge"></span>
+          </div>
+          <div id="kb-doc-modal-meta" class="muted small" style="margin-top:4px;"></div>
+        </div>
+        <div class="romy-modal-actions">
+          <button type="button" class="btn btn-sm" id="kb-doc-modal-translate-btn" title="Translate foreign document to English">🌐 EN</button>
+          <button type="button" class="btn btn-sm" id="kb-doc-modal-copy-btn" title="Copy current version Markdown">📋 Copy</button>
+          <button type="button" class="btn btn-sm" id="kb-doc-modal-raw-btn" title="Toggle Rendered / Raw Markdown">{ } Raw</button>
+          <button type="button" class="btn btn-sm btn-secondary" id="kb-doc-modal-close-btn" aria-label="Close document viewer">✕ Close</button>
+        </div>
+      </div>
+      <div id="kb-doc-modal-versions" class="romy-modal-versions hidden"></div>
+      <div class="romy-modal-body" id="kb-doc-modal-body">
+        <div id="kb-doc-modal-media" class="romy-modal-media hidden"></div>
+        <div id="kb-doc-modal-content" class="romy-modal-content md-body"></div>
+      </div>
+    </div>
   </div>
 
   <script type="module" src="/src/app.js"></script>

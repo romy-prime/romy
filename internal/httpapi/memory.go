@@ -307,10 +307,14 @@ func (s *Server) updateKnowledgeDocument(w http.ResponseWriter, r *http.Request)
 		writeError(w, code, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"ok":       true,
 		"document": doc,
-	})
+	}
+	if asset := s.app.FindKnowledgeAssetForDocument(doc); asset != nil {
+		resp["asset"] = asset
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) deleteKnowledgeDocument(w http.ResponseWriter, r *http.Request) {
@@ -371,10 +375,14 @@ func (s *Server) getKnowledgeDocument(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "knowledge document not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"ok":       true,
 		"document": doc,
-	})
+	}
+	if asset := s.app.FindKnowledgeAssetForDocument(doc); asset != nil {
+		resp["asset"] = asset
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) ingestKnowledge(w http.ResponseWriter, r *http.Request) {

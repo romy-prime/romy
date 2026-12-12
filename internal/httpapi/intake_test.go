@@ -138,4 +138,38 @@ endsolid fan_mount
 	if zRec.Code != http.StatusCreated || !strings.Contains(zRec.Body.String(), "sensor-pack/firmware/blink") || !strings.Contains(zRec.Body.String(), "sensor-pack/enclosure") {
 		t.Fatalf("ZIP bundle upload failed: %d %s", zRec.Code, zRec.Body.String())
 	}
+
+	// 6. Verify Visual Gallery listing (/api/v1/knowledge/assets) + Document Viewer detail (versions + linked asset).
+	gReq := httptest.NewRequest(http.MethodGet, "/api/v1/knowledge/assets?collection=engineering&category=cad", nil)
+	gRec := httptest.NewRecorder()
+	handler.ServeHTTP(gRec, gReq)
+	if gRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/knowledge/assets failed: %d %s", gRec.Code, gRec.Body.String())
+	}
+	var gal struct {
+		OK     bool `json:"ok"`
+		Assets []struct {
+			ID         string `json:"id"`
+			Filename   string `json:"filename"`
+			AssetURL   string `json:"asset_url"`
+			PreviewURL string `json:"preview_url"`
+			DocumentID string `json:"document_id"`
+		} `json:"assets"`
+	}
+	if err := json.Unmarshal(gRec.Body.Bytes(), &gal); err != nil {
+		t.Fatalf("decode gallery response: %v", err)
+	}
+	if !gal.OK || len(gal.Assets) != 1 || gal.Assets[0].Filename != "fan_mount.stl" || gal.Assets[0].PreviewURL == "" {
+		t.Fatalf("unexpected gallery assets: %+v", gal.Assets)
+	}
+
+	dReq := httptest.NewRequest(http.MethodGet, "/api/v1/knowledge/documents/"+gal.Assets[0].DocumentID, nil)
+	dRec := httptest.NewRecorder()
+	handler.ServeHTTP(dRec, dReq)
+	if dRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/knowledge/documents/{id} failed: %d %s", dRec.Code, dRec.Body.String())
+	}
+	if !strings.Contains(dRec.Body.String(), `"versions"`) || !strings.Contains(dRec.Body.String(), `"asset"`) || !strings.Contains(dRec.Body.String(), gal.Assets[0].ID) {
+		t.Fatalf("expected document detail to include versions and linked asset: %s", dRec.Body.String())
+	}
 }

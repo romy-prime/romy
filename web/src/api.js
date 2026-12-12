@@ -333,6 +333,20 @@ export class RomyCoreClient {
     return this.request("GET", `/knowledge/documents${q}`);
   }
 
+  /** @param {string} id @returns {Promise<{ ok: boolean, document: any, asset?: any }>} */
+  knowledgeDocument(id) {
+    return this.request("GET", `/knowledge/documents/${encodeURIComponent(id)}`);
+  }
+
+  /** @param {string} [collection] @param {string} [category] @returns {Promise<{ ok: boolean, assets: any[] }>} */
+  knowledgeAssets(collection = "", category = "") {
+    const params = new URLSearchParams();
+    if (collection) params.set("collection", collection);
+    if (category && category !== "all") params.set("category", category);
+    const q = params.toString();
+    return this.request("GET", `/knowledge/assets${q ? "?" + q : ""}`);
+  }
+
   /** @param {string} id */
   deleteKnowledgeDocument(id) {
     return this.request("DELETE", `/knowledge/documents/${encodeURIComponent(id)}`);
@@ -671,5 +685,70 @@ export class RomyCoreClient {
   /** @param {string} id @returns {Promise<{ ok: boolean }>} */
   deleteRestoreJob(id) {
     return this.request("DELETE", `/restore/jobs/${encodeURIComponent(id)}`);
+  }
+
+  /** @returns {Promise<{ ok: boolean, videogen: any }>} */
+  videogenStatus() {
+    return this.request("GET", "/videogen/status");
+  }
+
+  /** @param {string} [kind] @returns {Promise<{ ok: boolean, sheets: any[] }>} */
+  listVideoSheets(kind = "") {
+    const q = kind ? `?kind=${encodeURIComponent(kind)}` : "";
+    return this.request("GET", `/videogen/sheets${q}`);
+  }
+
+  /** @param {object} payload @returns {Promise<{ ok: boolean, sheet: any }>} */
+  upsertVideoSheet(payload) {
+    return this.request("POST", "/videogen/sheets", payload);
+  }
+
+  /** @param {string} id @returns {Promise<{ ok: boolean }>} */
+  deleteVideoSheet(id) {
+    return this.request("DELETE", `/videogen/sheets/${encodeURIComponent(id)}`);
+  }
+
+  /** @param {string} id @returns {Promise<{ ok: boolean, sheet: any }>} */
+  generateVideoSheetImage(id) {
+    return this.request("POST", `/videogen/sheets/${encodeURIComponent(id)}/generate-image`, {});
+  }
+
+  /** @param {string} id @param {File} file @returns {Promise<{ ok: boolean, sheet: any }>} */
+  async uploadVideoSheetImage(id, file) {
+    const fd = new FormData();
+    fd.append("file", file, file.name);
+    const response = await fetch(`${this.basePath}/videogen/sheets/${encodeURIComponent(id)}/upload-image`, {
+      method: "POST",
+      headers: { Accept: "application/json" },
+      body: fd,
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
+    return payload;
+  }
+
+  /** @param {object} payload @returns {Promise<{ ok: boolean, title: string, shots: any[], planner: string }>} */
+  planVideoStoryboard(payload) {
+    return this.request("POST", "/videogen/storyboard/plan", payload);
+  }
+
+  /** @returns {Promise<{ ok: boolean, jobs: any[] }>} */
+  listVideoGenJobs() {
+    return this.request("GET", "/videogen/jobs");
+  }
+
+  /** @param {object} payload @returns {Promise<{ ok: boolean, job: any }>} */
+  startVideoGenJob(payload) {
+    return this.request("POST", "/videogen/jobs", payload);
+  }
+
+  /** @param {string} id @returns {Promise<{ ok: boolean, job: any }>} */
+  getVideoGenJob(id) {
+    return this.request("GET", `/videogen/jobs/${encodeURIComponent(id)}`);
+  }
+
+  /** @param {string} id @returns {Promise<{ ok: boolean, job: any }>} */
+  cancelVideoGenJob(id) {
+    return this.request("POST", `/videogen/jobs/${encodeURIComponent(id)}/cancel`, {});
   }
 }

@@ -865,6 +865,7 @@ class LipSyncController:
                 pass
 
         if use_musetalk:
+            self.musetalk.ensure_loaded()
             engine_label = f"musetalk-1.5 ({self.musetalk.device})"
             audio_chunks = self.musetalk.extract_whisper_audio_chunks(audio_16k, len(frames), fps)
             batch_size = 8

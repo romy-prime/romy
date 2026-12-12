@@ -33,6 +33,7 @@ import (
 	"romy/internal/sessions"
 	"romy/internal/speech"
 	"romy/internal/storage"
+	"romy/internal/videogen"
 	"romy/internal/webacquire"
 )
 
@@ -68,6 +69,9 @@ type Service struct {
 
 	restoreMu  sync.Mutex
 	restoreMgr *restore.Manager
+
+	videogenMu  sync.Mutex
+	videogenMgr *videogen.Manager
 }
 
 func NewService(configPath, jobsPath string) (*Service, error) {

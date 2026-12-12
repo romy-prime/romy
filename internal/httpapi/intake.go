@@ -86,6 +86,19 @@ func (s *Server) intakeUpload(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) listKnowledgeAssets(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	assets, err := s.app.ListKnowledgeAssets(q.Get("collection"), q.Get("category"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"assets": assets,
+	})
+}
+
 func (s *Server) serveKnowledgeAsset(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	variant := strings.TrimSpace(r.URL.Query().Get("variant"))

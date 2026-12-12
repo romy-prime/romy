@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -254,6 +255,195 @@ func (s *Service) OpenKnowledgeAsset(assetID, variant string) (meta VividAssetMe
 		return meta, filepath.Join(assetDir, "preview"), meta.PreviewMIME, nil
 	}
 	return meta, "", "", errors.New("knowledge asset file missing")
+}
+
+// KnowledgeAssetItem enriches a preserved VividAssetMeta with serving URLs and
+// linked Knowledge Document metadata for the Romy-Face Visual/Media Gallery.
+type KnowledgeAssetItem struct {
+	VividAssetMeta
+	AssetURL       string `json:"asset_url"`
+	PreviewURL     string `json:"preview_url,omitempty"`
+	DocumentTitle  string `json:"document_title,omitempty"`
+	CurrentVersion int    `json:"current_version,omitempty"`
+}
+
+func normalizeAssetCategoryFilter(cat string) string {
+	switch strings.ToLower(strings.TrimSpace(cat)) {
+	case "", "all":
+		return ""
+	case "image", "images", "img", "photo", "photos":
+		return "image"
+	case "pdf", "pdfs":
+		return "pdf"
+	case "cad", "stl", "3d", "mesh":
+		return "cad"
+	case "document", "documents", "doc", "docs", "ebook", "text":
+		return "document"
+	default:
+		return strings.ToLower(strings.TrimSpace(cat))
+	}
+}
+
+func assetMatchesCategory(meta VividAssetMeta, filter string) bool {
+	if filter == "" {
+		return true
+	}
+	cat := strings.ToLower(strings.TrimSpace(meta.Category))
+	mime := strings.ToLower(strings.TrimSpace(meta.MIMEType))
+	ext := strings.ToLower(filepath.Ext(meta.Filename))
+	switch filter {
+	case "image":
+		return cat == "image" || strings.HasPrefix(mime, "image/")
+	case "pdf":
+		return cat == "pdf" || mime == "application/pdf" || ext == ".pdf"
+	case "cad":
+		return cat == "cad" || cat == "3d" || mime == "model/stl" || ext == ".stl"
+	case "document":
+		return !strings.HasPrefix(mime, "image/") && mime != "application/pdf" && ext != ".pdf" && mime != "model/stl" && ext != ".stl"
+	default:
+		return cat == filter
+	}
+}
+
+func extractAssetIDFromRef(ref string) string {
+	if !strings.HasPrefix(ref, "/api/v1/knowledge/assets/") {
+		return ""
+	}
+	rest := strings.TrimPrefix(ref, "/api/v1/knowledge/assets/")
+	if idx := strings.IndexAny(rest, "?#/"); idx >= 0 {
+		rest = rest[:idx]
+	}
+	rest = strings.TrimSpace(rest)
+	if strings.HasPrefix(rest, "kasset-") && !strings.ContainsAny(rest, `/\..`) {
+		return rest
+	}
+	return ""
+}
+
+func (s *Service) buildKnowledgeAssetItem(meta VividAssetMeta, docByID, docByAssetID map[string]memory.KnowledgeDocument) KnowledgeAssetItem {
+	item := KnowledgeAssetItem{
+		VividAssetMeta: meta,
+		AssetURL:       "/api/v1/knowledge/assets/" + meta.ID,
+	}
+	if meta.HasPreview {
+		item.PreviewURL = "/api/v1/knowledge/assets/" + meta.ID + "?variant=preview"
+	} else if strings.HasPrefix(strings.ToLower(meta.MIMEType), "image/") && meta.HasOriginal {
+		item.PreviewURL = item.AssetURL
+	}
+	doc, ok := docByID[meta.DocumentID]
+	if !ok && docByAssetID != nil {
+		doc, ok = docByAssetID[meta.ID]
+	}
+	if ok {
+		if item.DocumentID == "" {
+			item.DocumentID = doc.ID
+		}
+		item.DocumentTitle = doc.Title
+		item.CurrentVersion = doc.CurrentVersion
+		if item.Collection == "" {
+			item.Collection = doc.Collection
+		}
+	}
+	return item
+}
+
+// ListKnowledgeAssets returns preserved vivid media/document assets (newest first),
+// optionally filtered by collection and normalized media category.
+func (s *Service) ListKnowledgeAssets(collection, category string) ([]KnowledgeAssetItem, error) {
+	dir := s.knowledgeAssetsDir()
+	if dir == "" {
+		return []KnowledgeAssetItem{}, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []KnowledgeAssetItem{}, nil
+		}
+		return nil, err
+	}
+
+	colFilter := strings.ToLower(strings.TrimSpace(collection))
+	catFilter := normalizeAssetCategoryFilter(category)
+
+	docByID := map[string]memory.KnowledgeDocument{}
+	docByAssetID := map[string]memory.KnowledgeDocument{}
+	if docs, dErr := s.KnowledgeListDocuments("", 500); dErr == nil {
+		for _, d := range docs {
+			docByID[d.ID] = d
+			if aid := extractAssetIDFromRef(d.SourceRef); aid != "" {
+				docByAssetID[aid] = d
+			}
+		}
+	}
+
+	out := make([]KnowledgeAssetItem, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "kasset-") {
+			continue
+		}
+		rawMeta, rErr := os.ReadFile(filepath.Join(dir, entry.Name(), "meta.json"))
+		if rErr != nil {
+			continue
+		}
+		var meta VividAssetMeta
+		if err := json.Unmarshal(rawMeta, &meta); err != nil || meta.ID == "" {
+			continue
+		}
+		item := s.buildKnowledgeAssetItem(meta, docByID, docByAssetID)
+		if colFilter != "" && strings.ToLower(strings.TrimSpace(item.Collection)) != colFilter {
+			continue
+		}
+		if !assetMatchesCategory(item.VividAssetMeta, catFilter) {
+			continue
+		}
+		out = append(out, item)
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID > out[j].ID
+		}
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out, nil
+}
+
+// FindKnowledgeAssetForDocument locates the preserved vivid asset associated with
+// a KnowledgeDocument (via source_ref asset URL or meta.document_id match).
+func (s *Service) FindKnowledgeAssetForDocument(doc memory.KnowledgeDocument) *KnowledgeAssetItem {
+	dir := s.knowledgeAssetsDir()
+	if dir == "" {
+		return nil
+	}
+	docMap := map[string]memory.KnowledgeDocument{doc.ID: doc}
+	if assetID := extractAssetIDFromRef(doc.SourceRef); assetID != "" {
+		if rawMeta, err := os.ReadFile(filepath.Join(dir, assetID, "meta.json")); err == nil {
+			var meta VividAssetMeta
+			if json.Unmarshal(rawMeta, &meta) == nil && meta.ID != "" {
+				item := s.buildKnowledgeAssetItem(meta, docMap, map[string]memory.KnowledgeDocument{assetID: doc})
+				return &item
+			}
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "kasset-") {
+			continue
+		}
+		rawMeta, rErr := os.ReadFile(filepath.Join(dir, entry.Name(), "meta.json"))
+		if rErr != nil {
+			continue
+		}
+		var meta VividAssetMeta
+		if json.Unmarshal(rawMeta, &meta) == nil && meta.DocumentID == doc.ID {
+			item := s.buildKnowledgeAssetItem(meta, docMap, nil)
+			return &item
+		}
+	}
+	return nil
 }
 
 func guessAssetMIME(ext string) string {

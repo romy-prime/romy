@@ -103,10 +103,28 @@ const state = {
   sessionsFilter: "",
   /** @type {string} */
   kbActiveTopic: "",
-  /** @type {"browse"|"web"|"research"|"add"} */
+  /** @type {"browse"|"gallery"|"web"|"research"|"add"} */
   kbSubTab: "browse",
   /** @type {string} */
   kbDocsFilter: "",
+  /** @type {any[]} */
+  kbAssets: [],
+  /** @type {string} */
+  kbGalleryCategory: "all",
+  /** @type {string} */
+  kbGallerySearch: "",
+  /** @type {{ open: boolean, loading: boolean, doc: any, asset: any, activeVersion: number, compareVersion: number|null, showRaw: boolean, showPDFEmbed: boolean, showSTL3D: boolean }} */
+  kbDocModal: {
+    open: false,
+    loading: false,
+    doc: null,
+    asset: null,
+    activeVersion: 0,
+    compareVersion: null,
+    showRaw: false,
+    showPDFEmbed: false,
+    showSTL3D: false,
+  },
   /** @type {string} */
   kbSearchQuery: "",
   /** @type {any[]} */
@@ -159,7 +177,7 @@ function showToast(message, kind = "info") {
 }
 
 /**
- * @param {"studio"|"kb"|"dub"|"restore"|"connections"|"connectors"|"models"|"memory"|"router"|"system"} nextView
+ * @param {"studio"|"kb"|"dub"|"restore"|"videogen"|"connections"|"connectors"|"models"|"memory"|"router"|"system"} nextView
  */
 function setView(nextView) {
   state.view = nextView;
@@ -193,6 +211,9 @@ function setView(nextView) {
   }
   if (nextView === "restore") {
     void loadVideoRestoreView();
+  }
+  if (nextView === "videogen") {
+    void loadVideoGenView();
   }
 }
 
@@ -1453,12 +1474,42 @@ function isUnifiedJobActive(status) {
   return s === "running" || s === "queued" || s === "buffering" || s === "starting" || s === "active";
 }
 
-function normalizeUnifiedJobs(coreJobs, restoreJobs, webJobs, visionJobs, cinemaSessions) {
+function normalizeUnifiedJobs(coreJobs, restoreJobs, webJobs, visionJobs, cinemaSessions, videoGenJobs = []) {
   /** @type {any[]} */
   const items = [];
   const webIds = new Set();
   const visionIds = new Set();
   const hasRestoreEntries = Array.isArray(restoreJobs) && restoreJobs.length > 0;
+  const hasVideoGenEntries = Array.isArray(videoGenJobs) && videoGenJobs.length > 0;
+
+  for (const vj of videoGenJobs || []) {
+    const active = isUnifiedJobActive(vj.status);
+    const metaParts = [
+      `${vj.width || 832}×${vj.height || 480}`,
+      `${vj.shots_done || 0}/${vj.shots_total || 1} shots`,
+      vj.use_causvid ? "CausVid" : "",
+      vj.generate_audio ? "MMAudio" : "",
+    ].filter(Boolean);
+    items.push({
+      uid: `videogen:${vj.id}`,
+      id: vj.id,
+      category: "videogen",
+      categoryLabel: "🎥 Video Gen",
+      title: vj.title || vj.id,
+      status: vj.status || "running",
+      active,
+      progress: Number(vj.percent) || (vj.status === "completed" ? 100 : 0),
+      message: vj.message || "",
+      error: vj.error || "",
+      meta: metaParts.join(" · "),
+      updatedAt: vj.updated_at || vj.created_at || "",
+      canCancel: active,
+      canClear: false,
+      openTarget: "videogen",
+      openLabel: "Open Video Studio",
+      raw: vj,
+    });
+  }
 
   for (const rj of restoreJobs || []) {
     const active = isUnifiedJobActive(rj.status);
@@ -1579,6 +1630,7 @@ function normalizeUnifiedJobs(coreJobs, restoreJobs, webJobs, visionJobs, cinema
     // Deduplicate specialized jobs already shown with richer controls above
     if (webIds.has(cj.id) || visionIds.has(cj.id)) continue;
     if (t === "video.restore" && hasRestoreEntries) continue;
+    if (t === "video.gen" && hasVideoGenEntries) continue;
     const active = isUnifiedJobActive(cj.status);
     items.push({
       uid: `core:${cj.id}`,
@@ -1635,12 +1687,13 @@ function ensureUnifiedJobsPolling(hasActive) {
 
 async function loadUnifiedJobs(quiet = false) {
   try {
-    const [coreRes, restoreRes, webRes, visionRes, cinemaRes] = await Promise.all([
+    const [coreRes, restoreRes, webRes, visionRes, cinemaRes, vgenRes] = await Promise.all([
       api.jobs().catch(() => ({ jobs: [] })),
       api.listRestoreJobs().catch(() => ({ jobs: [] })),
       api.listWebCrawlJobs().catch(() => ({ jobs: [] })),
       api.listVisionIntakeJobs().catch(() => ({ jobs: [] })),
       api.listCinemaSessions().catch(() => ({ sessions: [] })),
+      api.listVideoGenJobs().catch(() => ({ jobs: [] })),
     ]);
     state.jobs = coreRes.jobs || [];
     state.webCrawlJobs = webRes.jobs || [];
@@ -1650,7 +1703,8 @@ async function loadUnifiedJobs(quiet = false) {
       restoreRes.jobs || [],
       state.webCrawlJobs,
       state.visionJobs,
-      cinemaRes.sessions || []
+      cinemaRes.sessions || [],
+      vgenRes.jobs || []
     );
     updateUnifiedJobsBadge();
     if (state.view === "system") {
@@ -1658,6 +1712,10 @@ async function loadUnifiedJobs(quiet = false) {
     }
     if (state.view === "restore") {
       renderRestoreJobs(restoreRes.jobs || []);
+    }
+    if (state.view === "videogen") {
+      videoGenUI.jobs = vgenRes.jobs || [];
+      renderVideoGenOutputs();
     }
     ensureUnifiedJobsPolling(unifiedJobsUI.items.some((i) => i.active));
   } catch (err) {
@@ -1684,6 +1742,7 @@ function renderUnifiedJobsPanel() {
     all: all.length,
     active: all.filter((i) => i.active).length,
     restore: all.filter((i) => i.category === "restore").length,
+    videogen: all.filter((i) => i.category === "videogen").length,
     web: all.filter((i) => i.category === "web").length,
     vision: all.filter((i) => i.category === "vision").length,
     cinema: all.filter((i) => i.category === "cinema").length,
@@ -1697,6 +1756,7 @@ function renderUnifiedJobsPanel() {
       all: "All",
       active: "Active",
       restore: "🎞 Restore",
+      videogen: "🎥 Video Gen",
       web: "🌐 Web",
       vision: "👁 Vision",
       cinema: "🎬 Cinema",
@@ -1804,6 +1864,8 @@ function bindUnifiedJobsEvents() {
       const dest = openBtn.getAttribute("data-ujob-open") || "";
       if (dest === "restore") {
         setView("restore");
+      } else if (dest === "videogen") {
+        setView("videogen");
       } else if (dest === "kb-web") {
         setView("kb");
         setKBSubTab("web");
@@ -1824,6 +1886,7 @@ function bindUnifiedJobsEvents() {
       if (!id) return;
       try {
         if (cat === "restore") await api.cancelRestoreJob(id);
+        else if (cat === "videogen") await api.cancelVideoGenJob(id);
         else if (cat === "web") await api.cancelWebCrawlJob(id);
         else if (cat === "cinema") await api.stopCinemaSession(id, false);
         else await api.cancelJob(id);
@@ -1881,6 +1944,7 @@ function bindEvents() {
         target === "kb" ||
         target === "dub" ||
         target === "restore" ||
+        target === "videogen" ||
         target === "connections"
       ) {
         setView(target);
@@ -1903,13 +1967,91 @@ function bindEvents() {
     openUnifiedJobs("web");
   });
 
-  document.querySelectorAll(".kb-subtab").forEach((btn) => {
+  document.querySelectorAll("#kb-subnav .kb-subtab").forEach((btn) => {
     btn.addEventListener("click", () => {
       const tab = btn.getAttribute("data-kb-tab");
-      if (tab === "browse" || tab === "web" || tab === "research" || tab === "add") {
+      if (tab === "browse" || tab === "gallery" || tab === "web" || tab === "research" || tab === "add") {
         setKBSubTab(tab);
       }
     });
+  });
+
+  document.querySelectorAll("#kb-gallery-filters .ujobs-filter-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.kbGalleryCategory = btn.getAttribute("data-gallery-cat") || "all";
+      document.querySelectorAll("#kb-gallery-filters .ujobs-filter-btn").forEach((b) => {
+        b.classList.toggle("active", (b.getAttribute("data-gallery-cat") || "all") === state.kbGalleryCategory);
+      });
+      renderKBGallery();
+    });
+  });
+
+  const gallerySearch = document.getElementById("kb-gallery-search");
+  if (gallerySearch) {
+    gallerySearch.addEventListener("input", (e) => {
+      state.kbGallerySearch = /** @type {HTMLInputElement} */ (e.target).value;
+      renderKBGallery();
+    });
+  }
+
+  const galleryRefreshBtn = document.getElementById("kb-gallery-refresh-btn");
+  if (galleryRefreshBtn) {
+    galleryRefreshBtn.addEventListener("click", () => {
+      void loadKBGalleryData().then(() => showToast("Visual Gallery refreshed.", "ok"));
+    });
+  }
+
+  const docModalBackdrop = document.getElementById("kb-doc-modal");
+  if (docModalBackdrop) {
+    docModalBackdrop.addEventListener("click", (e) => {
+      if (e.target === docModalBackdrop) closeKBDocModal();
+    });
+  }
+  const docModalClose = document.getElementById("kb-doc-modal-close-btn");
+  if (docModalClose) docModalClose.addEventListener("click", closeKBDocModal);
+
+  const docModalRaw = document.getElementById("kb-doc-modal-raw-btn");
+  if (docModalRaw) {
+    docModalRaw.addEventListener("click", () => {
+      state.kbDocModal.showRaw = !state.kbDocModal.showRaw;
+      renderKBDocModal();
+    });
+  }
+
+  const docModalCopy = document.getElementById("kb-doc-modal-copy-btn");
+  if (docModalCopy) {
+    docModalCopy.addEventListener("click", async () => {
+      const ver = getActiveModalVersion();
+      const text = ver?.content || state.kbDocModal.doc?.excerpt || "";
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast("Copied document Markdown to clipboard.", "ok");
+      } catch {
+        showToast("Clipboard unavailable in this browser context.", "err");
+      }
+    });
+  }
+
+  const docModalTranslate = document.getElementById("kb-doc-modal-translate-btn");
+  if (docModalTranslate) {
+    docModalTranslate.addEventListener("click", async () => {
+      const doc = state.kbDocModal.doc;
+      if (!doc?.id) return;
+      try {
+        const res = await api.translateKnowledgeDocument(doc.id);
+        showToast(`Queued English translation (${res.detected_language} → EN) on ${res.job?.model || "CUDA"}.`, "ok");
+        void loadIntakeJobsAndCaps();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not queue translation", "err");
+      }
+    });
+  }
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.kbDocModal.open) {
+      closeKBDocModal();
+    }
   });
 
   const webColPick = /** @type {HTMLSelectElement | null} */ (document.getElementById("kbcc-web-collection-pick"));
@@ -2935,17 +3077,20 @@ function renderStudioKBTopicSelector() {
   }
 }
 
-/** @param {"browse"|"web"|"research"|"add"} tab */
+/** @param {"browse"|"gallery"|"web"|"research"|"add"} tab */
 function setKBSubTab(tab) {
   state.kbSubTab = tab;
-  document.querySelectorAll(".kb-subtab").forEach((btn) => {
+  document.querySelectorAll("#kb-subnav .kb-subtab").forEach((btn) => {
     const isActive = btn.getAttribute("data-kb-tab") === tab;
     btn.classList.toggle("active", isActive);
     btn.setAttribute("aria-selected", isActive ? "true" : "false");
   });
-  document.querySelectorAll(".kb-tab-panel").forEach((panel) => {
+  document.querySelectorAll("#view-kb .kb-tab-panel").forEach((panel) => {
     panel.classList.toggle("active", panel.id === `kb-panel-${tab}`);
   });
+  if (tab === "gallery") {
+    void loadKBGalleryData();
+  }
 }
 
 /* ==================== KNOWLEDGE BASE CONTROL CENTER ==================== */
@@ -3017,9 +3162,10 @@ function scheduleWebCrawlPollIfNeeded() {
 
 async function loadKBControlCenterData() {
   try {
-    const [colRes, docsRes, credRes, jobsRes, wgRes, capsRes, visRes] = await Promise.all([
+    const [colRes, docsRes, assetsRes, credRes, jobsRes, wgRes, capsRes, visRes] = await Promise.all([
       api.knowledgeCollections(),
       api.knowledgeDocuments(state.kbActiveTopic),
+      api.knowledgeAssets(state.kbActiveTopic, "").catch(() => ({ assets: [] })),
       api.listCredentials(),
       api.listWebCrawlJobs(),
       api.wireguardStatus().catch(() => ({ wireguard: null })),
@@ -3028,6 +3174,7 @@ async function loadKBControlCenterData() {
     ]);
     state.kbCollections = colRes.collections || [];
     state.kbDocs = docsRes.documents || [];
+    state.kbAssets = assetsRes.assets || [];
     state.credentials = credRes.credentials || [];
     state.webCrawlJobs = jobsRes.jobs || [];
     state.wireguard = wgRes?.wireguard || null;
@@ -3084,6 +3231,7 @@ function renderKBControlCenter() {
   renderKBIntakeCapabilitiesAndVisionJobs();
   renderKBSearchResults();
   renderKBCCDocs();
+  renderKBGallery();
 }
 
 function renderKBIntakeCapabilitiesAndVisionJobs() {
@@ -3648,12 +3796,33 @@ function renderKBSearchResults() {
         el(
           "div",
           { className: "status-row" },
-          el("strong", null, h.title || "Document"),
+          el(
+            "button",
+            {
+              type: "button",
+              className: "kb-doc-title-link",
+              onClick: () => {
+                if (h.document_id) void openKBDocumentModal(h.document_id);
+              },
+            },
+            h.title || "Document"
+          ),
           el(
             "div",
             { className: "connector-pills" },
             pill(h.collection || "general", "purple"),
-            pill(`v${h.version || 1} · sec ${(h.chunk_index ?? 0) + 1}`, "info")
+            pill(`v${h.version || 1} · sec ${(h.chunk_index ?? 0) + 1}`, "info"),
+            h.document_id
+              ? el(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn btn-sm",
+                    onClick: () => void openKBDocumentModal(h.document_id),
+                  },
+                  "👁 Inspect"
+                )
+              : null
           )
         ),
         h.citation ? el("div", { className: "muted small" }, h.citation) : null,
@@ -3755,13 +3924,37 @@ function renderKBCCDocs() {
           return el(
             "tr",
             null,
-            el("td", null, el("strong", null, d.title), sourceNode),
+            el(
+              "td",
+              null,
+              el(
+                "button",
+                {
+                  type: "button",
+                  className: "kb-doc-title-link",
+                  title: "Open full document viewer & version history",
+                  onClick: () => void openKBDocumentModal(d.id),
+                },
+                d.title
+              ),
+              sourceNode
+            ),
             el("td", null, pill(d.collection || "general", "purple")),
             el("td", { className: "small" }, `v${d.current_version || 1}`),
             el("td", { className: "small muted" }, d.excerpt || ""),
             el(
               "td",
               { style: "white-space:nowrap;display:flex;gap:6px;" },
+              el(
+                "button",
+                {
+                  type: "button",
+                  className: "btn btn-sm btn-primary",
+                  title: "Inspect full Markdown, Vision v1/v2 versions & vivid media preview",
+                  onClick: () => void openKBDocumentModal(d.id),
+                },
+                "👁 View"
+              ),
               el(
                 "button",
                 {
@@ -3804,6 +3997,637 @@ function renderKBCCDocs() {
       )
     )
   );
+}
+
+/* ==================== VISUAL / MEDIA GALLERY & DOCUMENT VIEWER MODAL ==================== */
+
+function classifyAssetCategory(a) {
+  const mime = String(a?.mime_type || "").toLowerCase();
+  const cat = String(a?.category || "").toLowerCase();
+  const fn = String(a?.filename || "").toLowerCase();
+  if (cat === "image" || mime.startsWith("image/")) return "image";
+  if (cat === "pdf" || mime === "application/pdf" || fn.endsWith(".pdf")) return "pdf";
+  if (cat === "cad" || cat === "3d" || mime === "model/stl" || fn.endsWith(".stl")) return "cad";
+  return "document";
+}
+
+function assetCategoryBadge(cat) {
+  switch (cat) {
+    case "image": return "🖼 Image";
+    case "pdf": return "📄 PDF";
+    case "cad": return "🧊 3D STL";
+    default: return "📑 Doc";
+  }
+}
+
+async function loadKBGalleryData() {
+  try {
+    const res = await api.knowledgeAssets(state.kbActiveTopic, "");
+    state.kbAssets = res.assets || [];
+    renderKBGallery();
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "Failed to load Visual Gallery", "err");
+  }
+}
+
+function renderKBGallery() {
+  const countBadge = document.getElementById("kb-subtab-gallery-count");
+  if (countBadge) countBadge.textContent = String(state.kbAssets.length);
+
+  const grid = document.getElementById("kb-gallery-grid");
+  const summaryEl = document.getElementById("kb-gallery-summary");
+  if (!grid) return;
+
+  const catFilter = state.kbGalleryCategory || "all";
+  const q = (state.kbGallerySearch || "").trim().toLowerCase();
+
+  const filtered = state.kbAssets.filter((a) => {
+    const kind = classifyAssetCategory(a);
+    if (catFilter !== "all" && kind !== catFilter) return false;
+    if (q) {
+      const hay = `${a.filename || ""} ${a.document_title || ""} ${a.collection || ""} ${a.mime_type || ""} ${a.category || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (summaryEl) {
+    const scope = state.kbActiveTopic ? `Topic: ${state.kbActiveTopic}` : "All Topics";
+    summaryEl.textContent = `${filtered.length} of ${state.kbAssets.length} vivid media asset(s) · ${scope}`;
+  }
+
+  if (filtered.length === 0) {
+    replaceChildren(
+      grid,
+      el(
+        "div",
+        { className: "empty-state", style: "grid-column:1 / -1;" },
+        state.kbAssets.length === 0
+          ? "No vivid visual assets preserved yet. Drop images, PDFs, or 3D STL files in '✎ Drop Files / Add Note' to build your Visual Gallery."
+          : "No visual assets match the current filter."
+      )
+    );
+    return;
+  }
+
+  replaceChildren(
+    grid,
+    ...filtered.map((a) => {
+      const kind = classifyAssetCategory(a);
+      const thumbSrc = a.preview_url || (kind === "image" ? a.asset_url : "");
+      const iconText = kind === "pdf" ? "📄" : kind === "cad" ? "🧊" : kind === "image" ? "🖼" : "📑";
+      const openItem = () => {
+        if (a.document_id) {
+          void openKBDocumentModal(a.document_id, a);
+        } else {
+          openKBAssetLightbox(a);
+        }
+      };
+
+      const thumbChildren = [];
+      if (thumbSrc) {
+        thumbChildren.push(
+          el("img", {
+            src: thumbSrc,
+            alt: a.document_title || a.filename || "Asset preview",
+            loading: "lazy",
+            onError: (e) => {
+              const img = /** @type {HTMLImageElement} */ (e.currentTarget);
+              img.style.display = "none";
+            },
+          })
+        );
+      } else {
+        thumbChildren.push(el("div", { className: "kb-gallery-thumb-icon" }, iconText));
+      }
+      thumbChildren.push(el("span", { className: "kb-gallery-badge" }, assetCategoryBadge(kind)));
+
+      return el(
+        "div",
+        { className: "kb-gallery-card" },
+        el("div", { className: "kb-gallery-thumb", onClick: openItem }, ...thumbChildren),
+        el(
+          "div",
+          { className: "kb-gallery-info" },
+          el(
+            "div",
+            { className: "kb-gallery-title", onClick: openItem, title: a.filename || a.document_title },
+            a.document_title || a.filename || a.id
+          ),
+          el(
+            "div",
+            { className: "kb-gallery-meta" },
+            a.collection ? pill(a.collection, "purple") : null,
+            a.current_version ? pill(`v${a.current_version}`, "info") : null,
+            a.original_bytes ? el("span", null, formatBytes(a.original_bytes)) : null
+          ),
+          el(
+            "div",
+            { className: "kb-gallery-actions" },
+            el(
+              "button",
+              { type: "button", className: "btn btn-sm btn-primary", onClick: openItem },
+              a.document_id ? "👁 Inspect Doc" : "👁 Preview"
+            ),
+            el(
+              "a",
+              {
+                href: a.asset_url,
+                target: "_blank",
+                rel: "noreferrer",
+                className: "btn btn-sm btn-secondary",
+              },
+              "⬇ Original"
+            )
+          )
+        )
+      );
+    })
+  );
+}
+
+function getActiveModalVersion() {
+  const doc = state.kbDocModal.doc;
+  const versions = Array.isArray(doc?.versions) ? doc.versions : [];
+  if (versions.length === 0) return null;
+  const match = versions.find((v) => v.version === state.kbDocModal.activeVersion);
+  return match || versions[versions.length - 1];
+}
+
+async function openKBDocumentModal(docId, fallbackAsset = null) {
+  state.kbDocModal = {
+    open: true,
+    loading: true,
+    doc: null,
+    asset: fallbackAsset,
+    activeVersion: 0,
+    compareVersion: null,
+    showRaw: false,
+    showPDFEmbed: false,
+    showSTL3D: false,
+  };
+  const modal = document.getElementById("kb-doc-modal");
+  if (modal) modal.classList.remove("hidden");
+  renderKBDocModal();
+
+  try {
+    const res = await api.knowledgeDocument(docId);
+    const doc = res.document;
+    const versions = Array.isArray(doc?.versions) ? doc.versions : [];
+    const latestVer = versions.length > 0 ? versions[versions.length - 1].version : (doc?.current_version || 1);
+    const asset = res.asset || fallbackAsset || null;
+    state.kbDocModal.loading = false;
+    state.kbDocModal.doc = doc;
+    state.kbDocModal.asset = asset;
+    state.kbDocModal.activeVersion = latestVer;
+    renderKBDocModal();
+  } catch (err) {
+    state.kbDocModal.loading = false;
+    showToast(err instanceof Error ? err.message : "Failed to load document", "err");
+    closeKBDocModal();
+  }
+}
+
+function openKBAssetLightbox(asset) {
+  state.kbDocModal = {
+    open: true,
+    loading: false,
+    doc: {
+      id: "",
+      title: asset.document_title || asset.filename || asset.id,
+      collection: asset.collection || "general",
+      source_type: "asset",
+      source_ref: asset.asset_url,
+      current_version: asset.current_version || 1,
+      versions: [],
+    },
+    asset,
+    activeVersion: 1,
+    compareVersion: null,
+    showRaw: false,
+    showPDFEmbed: classifyAssetCategory(asset) === "pdf",
+    showSTL3D: classifyAssetCategory(asset) === "cad",
+  };
+  const modal = document.getElementById("kb-doc-modal");
+  if (modal) modal.classList.remove("hidden");
+  renderKBDocModal();
+}
+
+function closeKBDocModal() {
+  state.kbDocModal.open = false;
+  const modal = document.getElementById("kb-doc-modal");
+  if (modal) modal.classList.add("hidden");
+}
+
+function renderKBDocModal() {
+  const m = state.kbDocModal;
+  const titleEl = document.getElementById("kb-doc-modal-title");
+  const topicEl = document.getElementById("kb-doc-modal-topic");
+  const verBadgeEl = document.getElementById("kb-doc-modal-ver-badge");
+  const metaEl = document.getElementById("kb-doc-modal-meta");
+  const versionsBar = document.getElementById("kb-doc-modal-versions");
+  const mediaWrap = document.getElementById("kb-doc-modal-media");
+  const contentWrap = document.getElementById("kb-doc-modal-content");
+  const rawBtn = document.getElementById("kb-doc-modal-raw-btn");
+  const translateBtn = document.getElementById("kb-doc-modal-translate-btn");
+  if (!titleEl || !contentWrap) return;
+
+  if (rawBtn) {
+    rawBtn.classList.toggle("btn-primary", !!m.showRaw);
+    rawBtn.textContent = m.showRaw ? "✦ Rendered" : "{ } Raw";
+  }
+
+  if (m.loading) {
+    titleEl.textContent = "Loading document…";
+    if (topicEl) replaceChildren(topicEl);
+    if (verBadgeEl) replaceChildren(verBadgeEl);
+    if (metaEl) metaEl.textContent = "";
+    if (versionsBar) versionsBar.classList.add("hidden");
+    if (mediaWrap) mediaWrap.classList.add("hidden");
+    replaceChildren(contentWrap, el("div", { className: "empty-state" }, "Loading immutable document versions and vivid previews…"));
+    return;
+  }
+
+  const doc = m.doc;
+  const asset = m.asset;
+  if (!doc) return;
+
+  titleEl.textContent = doc.title || "Untitled Document";
+  if (topicEl) replaceChildren(topicEl, pill(doc.collection || "general", "purple"));
+  if (verBadgeEl) replaceChildren(verBadgeEl, pill(`v${m.activeVersion || doc.current_version || 1}`, "info"));
+  if (translateBtn) translateBtn.classList.toggle("hidden", !doc.id);
+
+  if (metaEl) {
+    const parts = [];
+    if (doc.source_type) parts.push(`Source: ${doc.source_type}`);
+    if (doc.updated_at) parts.push(`Updated: ${new Date(doc.updated_at).toLocaleString()}`);
+    if (Array.isArray(doc.tags) && doc.tags.length > 0) parts.push(`Tags: ${doc.tags.join(", ")}`);
+    const metaNodes = [el("span", null, parts.join(" · "))];
+    if (doc.source_ref && /^https?:\/\//i.test(doc.source_ref)) {
+      metaNodes.push(
+        el("span", null, " · "),
+        el("a", { href: doc.source_ref, target: "_blank", rel: "noreferrer", className: "md-link" }, doc.source_ref)
+      );
+    }
+    replaceChildren(metaEl, ...metaNodes);
+  }
+
+  const versions = Array.isArray(doc.versions) ? doc.versions : [];
+  if (versionsBar) {
+    if (versions.length > 0) {
+      versionsBar.classList.remove("hidden");
+      const btns = versions.map((v) => {
+        const note = v.change_note || v.provenance || (v.version === 1 ? "Initial capture" : `Revision ${v.version}`);
+        const shortNote = note.length > 38 ? `${note.slice(0, 35)}…` : note;
+        const isActive = v.version === m.activeVersion;
+        return el(
+          "button",
+          {
+            type: "button",
+            className: `romy-ver-btn${isActive ? " active" : ""}`,
+            title: `${note}${v.created_at ? " · " + new Date(v.created_at).toLocaleString() : ""}`,
+            onClick: () => {
+              state.kbDocModal.activeVersion = v.version;
+              if (state.kbDocModal.compareVersion === v.version) {
+                state.kbDocModal.compareVersion = null;
+              }
+              renderKBDocModal();
+            },
+          },
+          el("strong", null, `v${v.version}`),
+          el("span", { className: "muted" }, shortNote)
+        );
+      });
+
+      if (versions.length >= 2) {
+        const otherVer = versions.find((v) => v.version !== m.activeVersion)?.version || versions[0].version;
+        const comparing = m.compareVersion !== null;
+        btns.push(
+          el(
+            "button",
+            {
+              type: "button",
+              className: `btn btn-sm${comparing ? " btn-primary" : ""}`,
+              style: "margin-left:auto;",
+              onClick: () => {
+                state.kbDocModal.compareVersion = comparing ? null : otherVer;
+                renderKBDocModal();
+              },
+            },
+            comparing ? `✕ Exit Compare (v${m.compareVersion})` : `⇄ Compare v${otherVer} vs v${m.activeVersion}`
+          )
+        );
+      }
+      replaceChildren(versionsBar, ...btns);
+    } else {
+      versionsBar.classList.add("hidden");
+    }
+  }
+
+  if (mediaWrap) {
+    if (asset) {
+      mediaWrap.classList.remove("hidden");
+      const kind = classifyAssetCategory(asset);
+      const controls = [
+        el(
+          "div",
+          { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap;" },
+          pill(assetCategoryBadge(kind), "info"),
+          el("strong", { className: "small" }, asset.filename || asset.id),
+          asset.original_bytes ? el("span", { className: "muted small" }, formatBytes(asset.original_bytes)) : null
+        ),
+        el(
+          "div",
+          { style: "display:flex;gap:6px;flex-wrap:wrap;" },
+          kind === "pdf"
+            ? el(
+                "button",
+                {
+                  type: "button",
+                  className: `btn btn-sm${m.showPDFEmbed ? " btn-primary" : ""}`,
+                  onClick: () => {
+                    state.kbDocModal.showPDFEmbed = !state.kbDocModal.showPDFEmbed;
+                    renderKBDocModal();
+                  },
+                },
+                m.showPDFEmbed ? "🖼 Show Thumbnail" : "📄 Open Inline PDF Reader"
+              )
+            : null,
+          kind === "cad"
+            ? el(
+                "button",
+                {
+                  type: "button",
+                  className: `btn btn-sm${m.showSTL3D ? " btn-primary" : ""}`,
+                  onClick: () => {
+                    state.kbDocModal.showSTL3D = !state.kbDocModal.showSTL3D;
+                    renderKBDocModal();
+                  },
+                },
+                m.showSTL3D ? "🖼 Show Ortho Preview" : "🧊 Interactive 3D Orbit"
+              )
+            : null,
+          el(
+            "a",
+            {
+              href: asset.asset_url,
+              target: "_blank",
+              rel: "noreferrer",
+              className: "btn btn-sm btn-secondary",
+            },
+            "⬇ Open Original"
+          )
+        ),
+      ];
+
+      const stageNodes = [el("div", { className: "romy-modal-media-bar" }, ...controls)];
+
+      if (kind === "pdf" && m.showPDFEmbed) {
+        stageNodes.push(
+          el("iframe", {
+            src: asset.asset_url,
+            className: "romy-modal-pdf-frame",
+            title: asset.filename || "PDF Preview",
+          })
+        );
+      } else if (kind === "cad" && m.showSTL3D) {
+        const canvas = /** @type {HTMLCanvasElement} */ (
+          el("canvas", { className: "stl-viewer-canvas", width: 760, height: 360 })
+        );
+        const hint = el("div", { className: "muted small" }, "Drag to orbit 3D STL mesh · Scroll to zoom");
+        stageNodes.push(el("div", { className: "stl-viewer-wrap" }, canvas, hint));
+        queueMicrotask(() => void mountSTLCanvasViewer(canvas, asset.asset_url, hint));
+      } else if (asset.preview_url || kind === "image") {
+        stageNodes.push(
+          el("img", {
+            src: kind === "image" ? asset.asset_url : asset.preview_url,
+            alt: asset.filename || doc.title || "Media Preview",
+            className: "romy-modal-preview-img",
+          })
+        );
+      }
+      replaceChildren(mediaWrap, ...stageNodes);
+    } else {
+      mediaWrap.classList.add("hidden");
+      replaceChildren(mediaWrap);
+    }
+  }
+
+  const activeVer = getActiveModalVersion();
+  const renderBody = (text) =>
+    m.showRaw
+      ? el("pre", { className: "romy-modal-raw-pre" }, text || "(empty)")
+      : renderMarkdown(text || "_No Markdown body recorded for this version._");
+
+  if (m.compareVersion !== null && versions.length >= 2) {
+    const leftVer = versions.find((v) => v.version === m.compareVersion) || versions[0];
+    const rightVer = activeVer || versions[versions.length - 1];
+    replaceChildren(
+      contentWrap,
+      el(
+        "div",
+        { className: "kb-doc-compare-grid" },
+        el(
+          "div",
+          { className: "kb-doc-compare-pane" },
+          el("div", { className: "muted small", style: "margin-bottom:8px;font-weight:600;" }, `v${leftVer.version} — ${leftVer.change_note || leftVer.provenance || "Earlier version"}`),
+          renderBody(leftVer.content)
+        ),
+        el(
+          "div",
+          { className: "kb-doc-compare-pane" },
+          el("div", { className: "muted small", style: "margin-bottom:8px;font-weight:600;" }, `v${rightVer.version} — ${rightVer.change_note || rightVer.provenance || "Selected version"}`),
+          renderBody(rightVer.content)
+        )
+      )
+    );
+  } else if (activeVer) {
+    replaceChildren(contentWrap, renderBody(activeVer.content));
+  } else if (doc.excerpt) {
+    replaceChildren(contentWrap, renderBody(doc.excerpt));
+  } else {
+    replaceChildren(contentWrap, el("div", { className: "muted small" }, "Standalone vivid visual asset (no linked Markdown document)."));
+  }
+}
+
+/**
+ * Pure vanilla-JS 3D STL Orbit Viewer (supports both binary and ASCII STL).
+ * Renders flat-shaded directional lighting directly onto an HTML5 Canvas.
+ * @param {HTMLCanvasElement} canvas
+ * @param {string} url
+ * @param {HTMLElement} statusEl
+ */
+async function mountSTLCanvasViewer(canvas, url, statusEl) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  statusEl.textContent = "Loading 3D STL mesh…";
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const buf = await resp.arrayBuffer();
+    const tris = parseSTLTriangles(buf);
+    if (tris.length === 0) {
+      statusEl.textContent = "No 3D triangles found in STL file.";
+      return;
+    }
+
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i < tris.length; i++) {
+      const t = tris[i];
+      for (let k = 0; k < 9; k += 3) {
+        const x = t[k], y = t[k + 1], z = t[k + 2];
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+    }
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    const cz = (minZ + maxZ) / 2;
+    const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ) || 1;
+    const inv = 1.7 / span;
+
+    const stride = tris.length > 18000 ? Math.ceil(tris.length / 18000) : 1;
+    const normTris = [];
+    for (let i = 0; i < tris.length; i += stride) {
+      const t = tris[i];
+      normTris.push([
+        (t[0] - cx) * inv, (t[1] - cy) * inv, (t[2] - cz) * inv,
+        (t[3] - cx) * inv, (t[4] - cy) * inv, (t[5] - cz) * inv,
+        (t[6] - cx) * inv, (t[7] - cy) * inv, (t[8] - cz) * inv,
+      ]);
+    }
+
+    statusEl.textContent = `${tris.length.toLocaleString()} triangles (${(maxX - minX).toFixed(1)} × ${(maxY - minY).toFixed(1)} × ${(maxZ - minZ).toFixed(1)} units) · Drag to orbit · Scroll to zoom`;
+
+    let yaw = 0.65;
+    let pitch = 0.45;
+    let zoom = 1.0;
+    let dragging = false;
+    let lastX = 0;
+    let lastY = 0;
+
+    const draw = () => {
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const cyaw = Math.cos(yaw), syaw = Math.sin(yaw);
+      const cp = Math.cos(pitch), sp = Math.sin(pitch);
+      const scale = Math.min(w, h) * 0.42 * zoom;
+      const ox = w * 0.5;
+      const oy = h * 0.5;
+
+      const proj = new Array(normTris.length);
+      for (let i = 0; i < normTris.length; i++) {
+        const t = normTris[i];
+        const rx0 = t[0] * cyaw - t[1] * syaw, ry0 = t[0] * syaw + t[1] * cyaw, rz0 = t[2];
+        const y0 = ry0 * cp - rz0 * sp, z0 = ry0 * sp + rz0 * cp;
+
+        const rx1 = t[3] * cyaw - t[4] * syaw, ry1 = t[3] * syaw + t[4] * cyaw, rz1 = t[5];
+        const y1 = ry1 * cp - rz1 * sp, z1 = ry1 * sp + rz1 * cp;
+
+        const rx2 = t[6] * cyaw - t[7] * syaw, ry2 = t[6] * syaw + t[7] * cyaw, rz2 = t[8];
+        const y2 = ry2 * cp - rz2 * sp, z2 = ry2 * sp + rz2 * cp;
+
+        const ux = rx1 - rx0, uy = y1 - y0, uz = z1 - z0;
+        const vx = rx2 - rx0, vy = y2 - y0, vz = z2 - z0;
+        const nx = uy * vz - uz * vy;
+        const ny = uz * vx - ux * vz;
+        const nz = ux * vy - uy * vx;
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        const shade = Math.max(0.18, Math.min(1.0, (Math.abs((nx * 0.35 + ny * 0.45 + nz * 0.82) / nl) * 0.78) + 0.22));
+
+        proj[i] = {
+          z: (z0 + z1 + z2) / 3,
+          x0: ox + rx0 * scale, y0: oy - y0 * scale,
+          x1: ox + rx1 * scale, y1: oy - y1 * scale,
+          x2: ox + rx2 * scale, y2: oy - y2 * scale,
+          shade,
+        };
+      }
+      proj.sort((a, b) => a.z - b.z);
+      ctx.lineWidth = 0.4;
+      for (let i = 0; i < proj.length; i++) {
+        const p = proj[i];
+        const r = Math.round(74 + 130 * p.shade);
+        const g = Math.round(118 + 115 * p.shade);
+        const b = Math.round(188 + 65 * p.shade);
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.strokeStyle = `rgba(12,18,32,0.22)`;
+        ctx.beginPath();
+        ctx.moveTo(p.x0, p.y0);
+        ctx.lineTo(p.x1, p.y1);
+        ctx.lineTo(p.x2, p.y2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    };
+
+    canvas.addEventListener("pointerdown", (e) => {
+      dragging = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      canvas.setPointerCapture(e.pointerId);
+    });
+    canvas.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      yaw += dx * 0.012;
+      pitch = Math.max(-1.45, Math.min(1.45, pitch + dy * 0.012));
+      draw();
+    });
+    const endDrag = () => { dragging = false; };
+    canvas.addEventListener("pointerup", endDrag);
+    canvas.addEventListener("pointercancel", endDrag);
+    canvas.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      zoom = Math.max(0.35, Math.min(3.5, zoom * (e.deltaY > 0 ? 0.9 : 1.1)));
+      draw();
+    }, { passive: false });
+
+    draw();
+  } catch (err) {
+    statusEl.textContent = `Could not render 3D STL: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
+/** @param {ArrayBuffer} buf */
+function parseSTLTriangles(buf) {
+  const tris = [];
+  if (buf.byteLength >= 84) {
+    const dv = new DataView(buf);
+    const count = dv.getUint32(80, true);
+    if (84 + count * 50 === buf.byteLength) {
+      let off = 84;
+      for (let i = 0; i < count; i++) {
+        off += 12;
+        tris.push([
+          dv.getFloat32(off, true), dv.getFloat32(off + 4, true), dv.getFloat32(off + 8, true),
+          dv.getFloat32(off + 12, true), dv.getFloat32(off + 16, true), dv.getFloat32(off + 20, true),
+          dv.getFloat32(off + 24, true), dv.getFloat32(off + 28, true), dv.getFloat32(off + 32, true),
+        ]);
+        off += 38;
+      }
+      return tris;
+    }
+  }
+  const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
+  const re = /vertex\s+([+-]?\d*\.?\d+(?:[eE][+-]?\d+)?)\s+([+-]?\d*\.?\d+(?:[eE][+-]?\d+)?)\s+([+-]?\d*\.?\d+(?:[eE][+-]?\d+)?)/g;
+  const verts = [];
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    verts.push(parseFloat(match[1]), parseFloat(match[2]), parseFloat(match[3]));
+    if (verts.length === 9) {
+      tris.push(verts.splice(0, 9));
+    }
+  }
+  return tris;
 }
 
 async function loadMemoryData() {
@@ -6585,10 +7409,576 @@ function bindVideoRestoreEvents() {
   });
 }
 
+/* ==================== VIDEO GENERATION & CONSISTENCY STUDIO ==================== */
+
+const videoGenUI = {
+  /** @type {any} */
+  status: null,
+  /** @type {any[]} */
+  sheets: [],
+  /** @type {any[]} */
+  jobs: [],
+  /** @type {string} */
+  selectedJobId: "",
+  /** @type {any[]} */
+  draftShots: [
+    {
+      title: "Shot 1 — Establishing Beat",
+      prompt: "",
+      camera_motion: "slow dolly in, shallow depth of field",
+      duration_sec: 3,
+      continuity_mode: "kontext_lock",
+      audio_prompt: "subtle atmospheric ambience",
+    },
+  ],
+  /** @type {number|null} */
+  pollTimer: null,
+};
+
+function ensureVideoGenPolling(active) {
+  if (active && !videoGenUI.pollTimer) {
+    videoGenUI.pollTimer = window.setInterval(() => {
+      if (state.view === "videogen") {
+        void loadVideoGenView(true);
+      }
+    }, 3000);
+  } else if (!active && videoGenUI.pollTimer) {
+    window.clearInterval(videoGenUI.pollTimer);
+    videoGenUI.pollTimer = null;
+  }
+}
+
+async function loadVideoGenView(quiet = false) {
+  try {
+    const [stRes, shRes, jobsRes] = await Promise.all([
+      api.videogenStatus().catch(() => ({ videogen: null })),
+      api.listVideoSheets().catch(() => ({ sheets: [] })),
+      api.listVideoGenJobs().catch(() => ({ jobs: [] })),
+    ]);
+    videoGenUI.status = stRes.videogen || null;
+    videoGenUI.sheets = shRes.sheets || [];
+    videoGenUI.jobs = jobsRes.jobs || [];
+    if (!videoGenUI.selectedJobId && videoGenUI.jobs.length > 0) {
+      videoGenUI.selectedJobId = videoGenUI.jobs[0].id;
+    }
+    renderVideoGenStatus();
+    renderVideoSheets();
+    renderVideoShotsEditor();
+    renderVideoGenOutputs();
+    const anyActive = videoGenUI.jobs.some((j) => j.status === "running" || j.status === "queued");
+    ensureVideoGenPolling(anyActive);
+  } catch (err) {
+    if (!quiet) {
+      showToast(err instanceof Error ? err.message : "Failed to load Video Studio", "err");
+    }
+  }
+}
+
+function renderVideoGenStatus() {
+  const st = videoGenUI.status;
+  const pillEl = document.getElementById("vgen-status-pill");
+  const noteEl = document.getElementById("vgen-status-note");
+  const capsEl = document.getElementById("vgen-caps-pills");
+  if (!pillEl || !capsEl) return;
+
+  if (!st) {
+    pillEl.textContent = "Unavailable";
+    pillEl.className = "pill pill-err";
+    return;
+  }
+  pillEl.textContent = st.ready ? `ComfyUI ${st.comfy_version || ""} Ready` : "ComfyUI Offline";
+  pillEl.className = `pill ${st.ready ? "pill-ok" : "pill-warn"}`;
+  if (noteEl) noteEl.textContent = st.note || "";
+
+  const pills = [];
+  if (st.has_flux_schnell) pills.push(pill("Flux.1 Schnell Sheets ✓", "ok"));
+  if (st.has_flux_kontext) pills.push(pill("Flux.1 Kontext Lock ✓", "ok"));
+  if (st.has_wan_i2v_14b) pills.push(pill("Wan 2.1 14B I2V ✓", "ok"));
+  if (st.has_wan_t2v_13b) pills.push(pill("Wan 2.1 1.3B T2V ✓", "ok"));
+  if (st.has_causvid_14b || st.has_causvid_13b) pills.push(pill("CausVid Fast LoRA ✓", "purple"));
+  if (st.has_mmaudio) pills.push(pill("MMAudio 44k Foley ✓", "info"));
+  if (pills.length === 0) pills.push(pill("No video models probed yet", "warn"));
+  replaceChildren(capsEl, ...pills);
+}
+
+function renderVideoSheets() {
+  const list = document.getElementById("vgen-sheets-list");
+  const countEl = document.getElementById("vgen-sheets-count");
+  const charSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("vgen-active-char"));
+  const sceneSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("vgen-active-scene"));
+
+  const sheets = videoGenUI.sheets || [];
+  if (countEl) countEl.textContent = `${sheets.length} sheet(s)`;
+
+  const chars = sheets.filter((s) => s.kind === "character");
+  const scenes = sheets.filter((s) => s.kind === "scene");
+
+  if (charSel) {
+    const prev = charSel.value;
+    replaceChildren(
+      charSel,
+      el("option", { value: "" }, "(none)"),
+      ...chars.map((c) => el("option", { value: c.id }, `👤 ${c.name}${c.has_image ? " ✓" : ""}`))
+    );
+    if (prev && chars.some((c) => c.id === prev)) charSel.value = prev;
+  }
+  if (sceneSel) {
+    const prev = sceneSel.value;
+    replaceChildren(
+      sceneSel,
+      el("option", { value: "" }, "(none)"),
+      ...scenes.map((s) => el("option", { value: s.id }, `🌆 ${s.name}${s.has_image ? " ✓" : ""}`))
+    );
+    if (prev && scenes.some((s) => s.id === prev)) sceneSel.value = prev;
+  }
+
+  if (!list) return;
+  if (sheets.length === 0) {
+    replaceChildren(
+      list,
+      el("div", { className: "empty-state" }, "No Character or Scene sheets yet. Create one above to lock visual identity across multi-shot films (auto-indexed into romy-know).")
+    );
+    return;
+  }
+
+  replaceChildren(
+    list,
+    ...sheets.map((sh) => {
+      const uploadInput = /** @type {HTMLInputElement} */ (
+        el("input", {
+          type: "file",
+          accept: "image/*",
+          style: "display:none;",
+          onChange: async () => {
+            const file = uploadInput.files?.[0];
+            if (!file) return;
+            try {
+              await api.uploadVideoSheetImage(sh.id, file);
+              showToast(`Uploaded reference sheet for ${sh.name} (synced to romy-know).`, "ok");
+              await loadVideoGenView(true);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : "Upload failed", "err");
+            }
+          },
+        })
+      );
+
+      return el(
+        "div",
+        { className: "vgen-sheet-card" },
+        el(
+          "div",
+          { className: "vgen-sheet-thumb" },
+          sh.has_image && sh.image_url
+            ? el("img", { src: sh.image_url, alt: sh.name })
+            : el("span", null, sh.kind === "scene" ? "🌆" : "👤")
+        ),
+        el(
+          "div",
+          { style: "display:flex;flex-direction:column;gap:5px;min-width:0;" },
+          el(
+            "div",
+            { style: "display:flex;align-items:center;gap:6px;flex-wrap:wrap;" },
+            el("strong", null, sh.name),
+            pill(sh.kind === "scene" ? "Scene" : "Character", sh.kind === "scene" ? "info" : "purple"),
+            sh.has_image ? pill("Ref Locked ✓", "ok") : pill("No Ref Image", "warn")
+          ),
+          el("div", { className: "muted small", style: "line-height:1.35;word-break:break-word;" }, sh.appearance_prompt || ""),
+          el(
+            "div",
+            { style: "display:flex;gap:5px;flex-wrap:wrap;margin-top:2px;" },
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-sm btn-primary",
+                title: "Generate canonical reference image with Flux.1 Schnell on ComfyUI",
+                onClick: async (ev) => {
+                  const btn = /** @type {HTMLButtonElement} */ (ev.currentTarget);
+                  btn.disabled = true;
+                  btn.textContent = "Generating…";
+                  try {
+                    await api.generateVideoSheetImage(sh.id);
+                    showToast(`Generated canonical Flux sheet for ${sh.name}!`, "ok");
+                    await loadVideoGenView(true);
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : "Generation failed", "err");
+                  } finally {
+                    btn.disabled = false;
+                    btn.textContent = "✦ Gen Sheet";
+                  }
+                },
+              },
+              "✦ Gen Sheet"
+            ),
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-sm",
+                onClick: () => uploadInput.click(),
+              },
+              "⬆ Upload"
+            ),
+            sh.knowledge_doc_id
+              ? el(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn btn-sm",
+                    title: "Inspect canonical Markdown bible in Document Viewer",
+                    onClick: () => void openKBDocumentModal(sh.knowledge_doc_id),
+                  },
+                  "👁 Bible"
+                )
+              : null,
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-sm btn-danger",
+                onClick: async () => {
+                  if (!window.confirm(`Delete consistency sheet "${sh.name}"?`)) return;
+                  try {
+                    await api.deleteVideoSheet(sh.id);
+                    await loadVideoGenView(true);
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : "Delete failed", "err");
+                  }
+                },
+              },
+              "✕"
+            ),
+            uploadInput
+          )
+        )
+      );
+    })
+  );
+}
+
+function renderVideoShotsEditor() {
+  const wrap = document.getElementById("vgen-shots-editor");
+  if (!wrap) return;
+  replaceChildren(
+    wrap,
+    ...videoGenUI.draftShots.map((shot, idx) =>
+      el(
+        "div",
+        { className: "vgen-shot-row" },
+        el(
+          "div",
+          { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap;" },
+          pill(`Shot ${idx + 1}`, "purple"),
+          el("input", {
+            type: "text",
+            value: shot.title || `Shot ${idx + 1}`,
+            style: "flex:1;min-width:140px;",
+            placeholder: "Shot title",
+            onInput: (e) => { shot.title = /** @type {HTMLInputElement} */ (e.target).value; },
+          }),
+          el(
+            "select",
+            {
+              value: shot.continuity_mode || "kontext_lock",
+              onChange: (e) => { shot.continuity_mode = /** @type {HTMLSelectElement} */ (e.target).value; },
+            },
+            el("option", { value: "kontext_lock", selected: (shot.continuity_mode || "kontext_lock") === "kontext_lock" }, "🔒 Flux Kontext Lock"),
+            el("option", { value: "chain_last_frame", selected: shot.continuity_mode === "chain_last_frame" }, "🔗 Chain Last Frame"),
+            el("option", { value: "fresh_t2v", selected: shot.continuity_mode === "fresh_t2v" }, "⚡ Fresh Wan T2V")
+          ),
+          el(
+            "select",
+            {
+              value: String(shot.duration_sec || 3),
+              style: "width:96px;",
+              onChange: (e) => { shot.duration_sec = Number(/** @type {HTMLSelectElement} */ (e.target).value) || 3; },
+            },
+            el("option", { value: "2", selected: Number(shot.duration_sec) === 2 }, "2.0s"),
+            el("option", { value: "3", selected: !shot.duration_sec || Number(shot.duration_sec) === 3 }, "3.0s"),
+            el("option", { value: "4", selected: Number(shot.duration_sec) === 4 }, "4.0s"),
+            el("option", { value: "5", selected: Number(shot.duration_sec) === 5 }, "5.0s")
+          ),
+          videoGenUI.draftShots.length > 1
+            ? el(
+                "button",
+                {
+                  type: "button",
+                  className: "btn btn-sm btn-danger",
+                  onClick: () => {
+                    videoGenUI.draftShots.splice(idx, 1);
+                    renderVideoShotsEditor();
+                  },
+                },
+                "✕"
+              )
+            : null
+        ),
+        el("textarea", {
+          rows: 2,
+          placeholder: "Shot visual action (linked Character & Scene canonical tokens are automatically fused)...",
+          value: shot.prompt || "",
+          onInput: (e) => { shot.prompt = /** @type {HTMLTextAreaElement} */ (e.target).value; },
+        }),
+        el(
+          "div",
+          { style: "display:grid;grid-template-columns:1fr 1fr;gap:8px;" },
+          el("input", {
+            type: "text",
+            value: shot.camera_motion || "",
+            placeholder: "Camera motion (e.g. slow dolly in, tracking shot)",
+            onInput: (e) => { shot.camera_motion = /** @type {HTMLInputElement} */ (e.target).value; },
+          }),
+          el("input", {
+            type: "text",
+            value: shot.audio_prompt || "",
+            placeholder: "MMAudio foley cue (e.g. rain on asphalt, footsteps)",
+            onInput: (e) => { shot.audio_prompt = /** @type {HTMLInputElement} */ (e.target).value; },
+          })
+        )
+      )
+    )
+  );
+}
+
+function renderVideoGenOutputs() {
+  const wrap = document.getElementById("vgen-output-viewer");
+  const summaryEl = document.getElementById("vgen-output-summary");
+  const banner = document.getElementById("vgen-jobs-banner");
+  if (!wrap) return;
+
+  const jobs = videoGenUI.jobs || [];
+  const active = jobs.filter((j) => j.status === "running" || j.status === "queued");
+  if (banner) {
+    if (active.length > 0) {
+      banner.classList.remove("hidden");
+      const top = active[0];
+      replaceChildren(
+        banner,
+        el("span", null, `🎥 Rendering "${top.title}": ${Math.round(top.percent || 0)}% — ${top.message || ""}`),
+        el("div", { style: "display:flex;gap:6px;" },
+          el("button", { type: "button", className: "btn btn-sm btn-danger", onClick: () => void api.cancelVideoGenJob(top.id).then(() => loadVideoGenView(true)) }, "⏹ Stop"),
+          el("button", { type: "button", className: "btn btn-sm btn-secondary", onClick: () => openUnifiedJobs("videogen") }, "⚙ Settings & Jobs →")
+        )
+      );
+    } else {
+      banner.classList.add("hidden");
+    }
+  }
+
+  if (jobs.length === 0) {
+    if (summaryEl) summaryEl.textContent = "No rendered films yet";
+    replaceChildren(wrap, el("div", { className: "empty-state" }, "Plan or enter your storyboard shots above and click '🎬 Render Film' to generate a character-consistent video."));
+    return;
+  }
+
+  const sel = jobs.find((j) => j.id === videoGenUI.selectedJobId) || jobs[0];
+  videoGenUI.selectedJobId = sel.id;
+  if (summaryEl) {
+    summaryEl.textContent = `${jobs.length} render(s) · Showing "${sel.title}" (${sel.status}, ${sel.shots_done}/${sel.shots_total} shots)`;
+  }
+
+  const jobTabs = el(
+    "div",
+    { style: "display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;" },
+    ...jobs.slice(0, 8).map((j) =>
+      el(
+        "button",
+        {
+          type: "button",
+          className: `btn btn-sm${j.id === sel.id ? " btn-primary" : ""}`,
+          onClick: () => {
+            videoGenUI.selectedJobId = j.id;
+            renderVideoGenOutputs();
+          },
+        },
+        `${j.status === "running" ? "⏳ " : j.status === "completed" ? "✓ " : "✕ "}${j.title}`
+      )
+    )
+  );
+
+  const nodes = [jobTabs];
+
+  if (sel.has_final_video && sel.final_video_url) {
+    nodes.push(
+      el(
+        "div",
+        { style: "display:flex;flex-direction:column;gap:8px;" },
+        el("video", {
+          src: sel.final_video_url,
+          controls: true,
+          style: "width:100%;max-height:420px;border-radius:10px;background:#000;border:1px solid var(--border);",
+        }),
+        el(
+          "div",
+          { style: "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;" },
+          el("span", { className: "muted small" }, `${sel.width}×${sel.height} @ ${sel.fps}fps · ${sel.shots_total} shot(s) · ${sel.message || ""}`),
+          el("a", { href: `${sel.final_video_url}?download=1`, className: "btn btn-sm btn-primary" }, "⬇ Download Final MP4")
+        )
+      )
+    );
+  } else {
+    nodes.push(
+      el(
+        "div",
+        { className: "empty-state", style: "padding:16px;" },
+        sel.status === "failed"
+          ? `Render failed: ${sel.error || sel.message}`
+          : `${sel.status.toUpperCase()} (${Math.round(sel.percent || 0)}%) — ${sel.message || "Rendering…"}`
+      )
+    );
+  }
+
+  if (Array.isArray(sel.shots) && sel.shots.length > 0) {
+    nodes.push(
+      el(
+        "div",
+        { className: "vgen-shot-strip" },
+        ...sel.shots.map((sh) =>
+          el(
+            "div",
+            { className: "vgen-shot-output-card" },
+            el(
+              "div",
+              { style: "display:flex;align-items:center;justify-content:space-between;gap:6px;" },
+              el("strong", { className: "small" }, sh.title || `Shot ${sh.index + 1}`),
+              pill(sh.status || "pending", sh.status === "completed" ? "ok" : sh.status === "failed" ? "err" : "info")
+            ),
+            sh.has_video && sh.video_url
+              ? el("video", { src: sh.video_url, controls: true, muted: true })
+              : sh.has_keyframe && sh.keyframe_url
+              ? el("img", { src: sh.keyframe_url, alt: sh.title })
+              : null,
+            el("div", { className: "muted small" }, `${sh.continuity_mode}${sh.engine_used ? " · " + sh.engine_used : ""}${sh.elapsed_sec ? ` · ${sh.elapsed_sec.toFixed(1)}s` : ""}`)
+          )
+        )
+      )
+    );
+  }
+
+  replaceChildren(wrap, ...nodes);
+}
+
+function bindVideoGenEvents() {
+  document.getElementById("vgen-refresh-btn")?.addEventListener("click", () => void loadVideoGenView());
+
+  document.getElementById("vgen-sheet-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const kind = /** @type {HTMLSelectElement} */ (document.getElementById("vgen-sheet-kind"))?.value || "character";
+    const name = /** @type {HTMLInputElement} */ (document.getElementById("vgen-sheet-name"))?.value.trim() || "";
+    const appearance_prompt = /** @type {HTMLTextAreaElement} */ (document.getElementById("vgen-sheet-prompt"))?.value.trim() || "";
+    const style_preset = /** @type {HTMLSelectElement} */ (document.getElementById("vgen-sheet-style"))?.value || "cinematic";
+    const seedVal = Number(/** @type {HTMLInputElement} */ (document.getElementById("vgen-sheet-seed"))?.value || 0);
+    if (!name || !appearance_prompt) return;
+    try {
+      await api.upsertVideoSheet({ kind, name, appearance_prompt, style_preset, seed: seedVal > 0 ? seedVal : 0 });
+      /** @type {HTMLInputElement} */ (document.getElementById("vgen-sheet-name")).value = "";
+      /** @type {HTMLTextAreaElement} */ (document.getElementById("vgen-sheet-prompt")).value = "";
+      showToast(`Saved ${kind} consistency sheet "${name}" into romy-know.`, "ok");
+      await loadVideoGenView(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not save sheet", "err");
+    }
+  });
+
+  document.getElementById("vgen-add-shot-btn")?.addEventListener("click", () => {
+    const idx = videoGenUI.draftShots.length + 1;
+    videoGenUI.draftShots.push({
+      title: `Shot ${idx}`,
+      prompt: "",
+      camera_motion: "smooth tracking shot",
+      duration_sec: 3,
+      continuity_mode: idx > 1 ? "chain_last_frame" : "kontext_lock",
+      audio_prompt: "",
+    });
+    renderVideoShotsEditor();
+  });
+
+  document.getElementById("vgen-plan-btn")?.addEventListener("click", async () => {
+    const idea = /** @type {HTMLInputElement} */ (document.getElementById("vgen-idea-input"))?.value.trim() || "";
+    if (!idea) {
+      showToast("Enter a film idea first.", "warn");
+      return;
+    }
+    const btn = /** @type {HTMLButtonElement | null} */ (document.getElementById("vgen-plan-btn"));
+    if (btn) { btn.disabled = true; btn.textContent = "Planning…"; }
+    try {
+      const shot_count = Number(/** @type {HTMLSelectElement} */ (document.getElementById("vgen-plan-shots"))?.value || 3);
+      const style_preset = /** @type {HTMLSelectElement} */ (document.getElementById("vgen-style"))?.value || "cinematic";
+      const charId = /** @type {HTMLSelectElement} */ (document.getElementById("vgen-active-char"))?.value || "";
+      const sceneId = /** @type {HTMLSelectElement} */ (document.getElementById("vgen-active-scene"))?.value || "";
+      const res = await api.planVideoStoryboard({
+        idea,
+        shot_count,
+        style_preset,
+        character_ids: charId ? [charId] : [],
+        scene_id: sceneId,
+      });
+      if (res.title) {
+        const titleInput = /** @type {HTMLInputElement | null} */ (document.getElementById("vgen-film-title"));
+        if (titleInput) titleInput.value = res.title;
+      }
+      if (Array.isArray(res.shots) && res.shots.length > 0) {
+        videoGenUI.draftShots = res.shots;
+        renderVideoShotsEditor();
+        showToast(`Planned ${res.shots.length}-shot storyboard via ${res.planner || "Director"}.`, "ok");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Storyboard planning failed", "err");
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "✨ Plan Storyboard"; }
+    }
+  });
+
+  document.getElementById("vgen-render-btn")?.addEventListener("click", async () => {
+    const validShots = videoGenUI.draftShots.filter((s) => String(s.prompt || "").trim() !== "");
+    if (validShots.length === 0) {
+      showToast("Add a prompt to at least one shot (or click ✨ Plan Storyboard).", "warn");
+      return;
+    }
+    const resStr = /** @type {HTMLSelectElement} */ (document.getElementById("vgen-res"))?.value || "832x480";
+    const [w, h] = resStr.split("x").map((n) => parseInt(n, 10) || 480);
+    const charId = /** @type {HTMLSelectElement} */ (document.getElementById("vgen-active-char"))?.value || "";
+    const sceneId = /** @type {HTMLSelectElement} */ (document.getElementById("vgen-active-scene"))?.value || "";
+
+    const shots = validShots.map((s) => ({
+      title: s.title || "",
+      prompt: String(s.prompt || "").trim(),
+      camera_motion: s.camera_motion || "",
+      duration_sec: Number(s.duration_sec) || 3,
+      continuity_mode: s.continuity_mode || "kontext_lock",
+      audio_prompt: s.audio_prompt || "",
+      character_ids: Array.isArray(s.character_ids) && s.character_ids.length > 0 ? s.character_ids : (charId ? [charId] : []),
+      scene_id: s.scene_id || sceneId || "",
+    }));
+
+    try {
+      const res = await api.startVideoGenJob({
+        title: /** @type {HTMLInputElement} */ (document.getElementById("vgen-film-title"))?.value.trim() || "",
+        engine: /** @type {HTMLSelectElement} */ (document.getElementById("vgen-engine"))?.value || "auto",
+        style_preset: /** @type {HTMLSelectElement} */ (document.getElementById("vgen-style"))?.value || "cinematic",
+        width: w,
+        height: h,
+        fps: 16,
+        use_causvid: /** @type {HTMLInputElement} */ (document.getElementById("vgen-causvid"))?.checked ?? true,
+        generate_audio: /** @type {HTMLInputElement} */ (document.getElementById("vgen-mmaudio"))?.checked ?? false,
+        shots,
+      });
+      videoGenUI.selectedJobId = res.job?.id || "";
+      showToast(`Started ${shots.length}-shot render "${res.job?.title || ""}"!`, "ok");
+      await loadVideoGenView(true);
+      void loadUnifiedJobs(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not start video render", "err");
+    }
+  });
+}
+
 bindEvents();
 bindUnifiedJobsEvents();
 bindPipeWireAndVoiceStudioEvents();
 bindBufferedCinemaEvents();
 bindVideoRestoreEvents();
+bindVideoGenEvents();
 renderStudioTranscript();
 void refreshAll();
