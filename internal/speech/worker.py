@@ -1543,9 +1543,34 @@ class SpeechWorker:
             except Exception:
                 pass
 
+            # 3) Map legacy input_embeds/past_key_values/cache_position in transformers 5.x masking_utils
+            try:
+                import inspect as _inspect
+                import transformers.masking_utils as _tf_mask
+                for _fn_name in ("create_causal_mask", "create_sliding_window_causal_mask"):
+                    _orig_fn = getattr(_tf_mask, _fn_name, None)
+                    if callable(_orig_fn) and not getattr(_orig_fn, "_romy_compat", False):
+                        _params = _inspect.signature(_orig_fn).parameters
+                        def _wrap_mask(orig, params):
+                            def _compat_mask(*args, **kwargs):
+                                if "input_embeds" in kwargs and "input_embeds" not in params:
+                                    emb = kwargs.pop("input_embeds")
+                                    if "inputs_embeds" in params:
+                                        kwargs["inputs_embeds"] = emb
+                                if "past_key_values" in kwargs and "cache" in params and "cache" not in kwargs:
+                                    kwargs["cache"] = kwargs.pop("past_key_values")
+                                if "cache_position" not in params:
+                                    kwargs.pop("cache_position", None)
+                                return orig(*args, **kwargs)
+                            _compat_mask._romy_compat = True
+                            return _compat_mask
+                        setattr(_tf_mask, _fn_name, _wrap_mask(_orig_fn, _params))
+            except Exception:
+                pass
+
             from qwen_tts import Qwen3TTSModel
 
-            # 3) Guard pad_token_id attribute on Qwen3TTSTalkerConfig under transformers 5.x
+            # 4) Guard pad_token_id attribute on Qwen3TTSTalkerConfig under transformers 5.x
             try:
                 from qwen_tts.core.models.configuration_qwen3_tts import Qwen3TTSTalkerConfig
                 if not hasattr(Qwen3TTSTalkerConfig, "pad_token_id"):
@@ -1553,14 +1578,53 @@ class SpeechWorker:
             except Exception:
                 pass
 
+            # 5) Strip duplicate _from_auto forwarded into nested Qwen3TTSTokenizer.from_pretrained
+            try:
+                from qwen_tts.inference.qwen3_tts_tokenizer import Qwen3TTSTokenizer
+                _orig_tok_fp = getattr(Qwen3TTSTokenizer.from_pretrained, "__func__", None)
+                if callable(_orig_tok_fp) and not getattr(_orig_tok_fp, "_romy_compat", False):
+                    def _compat_tok_fp(cls, pretrained_model_name_or_path, *args, **kwargs):
+                        kwargs.pop("_from_auto", None)
+                        return _orig_tok_fp(cls, pretrained_model_name_or_path, *args, **kwargs)
+                    _compat_tok_fp._romy_compat = True
+                    Qwen3TTSTokenizer.from_pretrained = classmethod(_compat_tok_fp)
+            except Exception:
+                pass
+
+            # 6) Allow Qwen3TTSTokenizerV2Encoder.__init__ to null out read-only MimiModel properties
+            try:
+                from qwen_tts.core.tokenizer_12hz.modeling_qwen3_tts_tokenizer_v2 import Qwen3TTSTokenizerV2Encoder
+                for _attr in ("upsample", "downsample", "decoder", "decoder_transformer"):
+                    _prop = getattr(Qwen3TTSTokenizerV2Encoder, _attr, None)
+                    if isinstance(_prop, property) and _prop.fset is None:
+                        def _make_rw(orig_get, name):
+                            priv = f"_romy_prop_{name}"
+                            def _get(self):
+                                return self.__dict__[priv] if priv in self.__dict__ else orig_get(self)
+                            def _set(self, val):
+                                self.__dict__[priv] = val
+                            return property(_get, _set)
+                        setattr(Qwen3TTSTokenizerV2Encoder, _attr, _make_rw(_prop.fget, _attr))
+            except Exception:
+                pass
+
             model_ref = self._resolve_local_qwen_tts_path()
             self.qwen_tts_error = ""
 
+            _extra_kw = {}
+            try:
+                import inspect as _inspect
+                import transformers as _tf
+                if "use_kernels" in _inspect.signature(_tf.PreTrainedModel.from_pretrained).parameters:
+                    _extra_kw["use_kernels"] = False
+            except Exception:
+                pass
+
             if torch.cuda.is_available():
                 attempts = [
-                    {"device_map": "cuda:0", "dtype": torch.bfloat16, "attn_implementation": "sdpa"},
-                    {"device_map": "cuda:0", "dtype": torch.bfloat16},
-                    {"device_map": "cuda:0", "dtype": torch.float16},
+                    {"device_map": "cuda:0", "dtype": torch.bfloat16, "attn_implementation": "sdpa", **_extra_kw},
+                    {"device_map": "cuda:0", "dtype": torch.bfloat16, **_extra_kw},
+                    {"device_map": "cuda:0", "dtype": torch.float16, **_extra_kw},
                 ]
                 last_err = None
                 for kw in attempts:
@@ -1580,7 +1644,7 @@ class SpeechWorker:
                             pass
                 # Final fallback: CPU float32 (still real Qwen3-TTS voice twin, never Kokoro!)
                 try:
-                    self.qwen_tts = Qwen3TTSModel.from_pretrained(model_ref, device_map="cpu", dtype=torch.float32)
+                    self.qwen_tts = Qwen3TTSModel.from_pretrained(model_ref, device_map="cpu", dtype=torch.float32, **_extra_kw)
                     self.qwen_tts_device = "cpu"
                     return self.qwen_tts
                 except Exception as e_cpu:
@@ -1590,6 +1654,7 @@ class SpeechWorker:
                     model_ref,
                     device_map="cpu",
                     dtype=torch.float32,
+                    **_extra_kw,
                 )
                 self.qwen_tts_device = "cpu"
             return self.qwen_tts
