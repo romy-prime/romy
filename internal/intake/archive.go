@@ -89,7 +89,7 @@ func IsSupportedArchiveMember(relPath string) bool {
 		if lseg == "__macosx" || lseg == ".git" || lseg == "node_modules" || lseg == "__pycache__" || lseg == ".venv" || lseg == "target" {
 			return false
 		}
-		if strings.HasPrefix(seg, "._") || lseg == ".ds_store" || lseg == "thumbs.db" {
+		if strings.HasPrefix(seg, "._") || strings.HasPrefix(seg, "~$") || strings.HasPrefix(lseg, ".~lock.") || lseg == ".ds_store" || lseg == "thumbs.db" {
 			return false
 		}
 	}
