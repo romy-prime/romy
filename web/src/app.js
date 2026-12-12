@@ -5071,6 +5071,22 @@ function encodeChunksToWAV16k(chunks, totalSamples, srcRate) {
   return new Blob([buf], { type: "audio/wav" });
 }
 
+function emotionPillForLine(line) {
+  const em = String(line?.emotion || "").trim().toLowerCase();
+  if (!em || em === "neutral") return null;
+  const emoji = line?.emotion_emoji || "🎭";
+  const label = line?.emotion_label || em;
+  const pct = typeof line?.emotion_intensity === "number" && line.emotion_intensity > 0
+    ? ` ${Math.round(line.emotion_intensity * 100)}%`
+    : "";
+  let variant = "info";
+  if (em === "angry" || em === "hateful") variant = "danger";
+  else if (em === "excited" || em === "happy") variant = "ok";
+  else if (em === "sad" || em === "fearful") variant = "warn";
+  else if (em === "sarcastic" || em === "whisper") variant = "purple";
+  return pill(`${emoji} ${label}${pct}`, variant);
+}
+
 function appendDubTranscriptEntry(resp) {
   const box = document.getElementById("dub-transcript");
   if (!box || !resp || resp.silent || !resp.english_text) return;
@@ -5119,7 +5135,8 @@ function appendDubTranscriptEntry(resp) {
         "div",
         { style: "margin: 2px 0; line-height: 1.45;" },
         el("strong", null, `${sg.speaker_id || "Speaker"}: `),
-        el("span", null, sg.text || ""),
+        emotionPillForLine(sg),
+        el("span", { style: "margin-left:4px;" }, sg.text || ""),
         sg.source_text && sg.source_text !== sg.text
           ? el("div", { className: "muted small", style: "margin-left:14px;font-style:italic;" }, `Original: ${sg.source_text}`)
           : null
@@ -6232,6 +6249,7 @@ function currentCinemaSharedOptions() {
     narrator_detection: /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-narrator-overlap"))?.checked !== false,
     separate_overlaps: /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-narrator-overlap"))?.checked !== false,
     overlap_mix_mode: /** @type {HTMLSelectElement | null} */ (document.getElementById("cinema-overlap-mix"))?.value || "sequence",
+    emotion_acting: /** @type {HTMLInputElement | null} */ (document.getElementById("cinema-emotion-acting"))?.checked !== false,
     save_cast_voices: true,
   };
 }
@@ -6952,6 +6970,7 @@ function renderCinemaSessionSnapshot(sess) {
                   line.voice_engine === "qwen3-tts-clone" ? "purple" : line.speaker_changed ? "ok" : "info"
                 ),
                 line.role === "narrator" ? pill("🎙 Narrator", "warn") : null,
+                emotionPillForLine(line),
                 line.restored_from_overlap ? pill(`✨ Restored (${line.overlap_separator || "overlap"})`, "purple") : null
               ),
               el("div", { className: "small" }, line.text || ""),

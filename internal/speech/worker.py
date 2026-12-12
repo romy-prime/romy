@@ -615,6 +615,8 @@ class SpeakerTracker:
                 "f0": float(cp.get("pitch_hz", 165.0) or 165.0),
                 "brightness": float(cp.get("brightness_hz", 1650.0) or 1650.0),
                 "f0_spread": float(cp.get("f0_spread", 2.0) or 2.0),
+                "rms_db": float(cp.get("baseline_rms_db", -22.0) or -22.0),
+                "gender": str(cp.get("gender") or ("female" if float(cp.get("pitch_hz", 165.0) or 165.0) >= 165.0 else "male")),
                 "voice": voice_id,
                 "locked": True,
                 "locked_voice": voice_id,
@@ -711,6 +713,9 @@ class SpeakerTracker:
                 sp["f0"] = (1.0 - alpha) * sp["f0"] + alpha * f0
                 sp["brightness"] = (1.0 - alpha) * sp["brightness"] + alpha * brightness
                 sp["f0_spread"] = (1.0 - alpha) * sp["f0_spread"] + alpha * f0_spread
+                seg_rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)) + 1e-8)
+                seg_rms_db = float(20.0 * math.log10(max(1e-6, seg_rms)))
+                sp["rms_db"] = (1.0 - alpha) * float(sp.get("rms_db", seg_rms_db)) + alpha * seg_rms_db
                 sp["count"] += 1
                 # Refine Acoustic Twin pitch subtly over first 4 utterances as estimate stabilizes.
                 if sp["count"] <= 4:
@@ -739,6 +744,8 @@ class SpeakerTracker:
             self.male_idx += 1
 
         twin_recipe, twin_pitch = build_acoustic_twin_profile(f0, brightness, slot)
+        init_rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)) + 1e-8)
+        init_rms_db = float(20.0 * math.log10(max(1e-6, init_rms)))
         self.speakers.append({
             "id": sp_id,
             "slot": slot,
@@ -747,6 +754,8 @@ class SpeakerTracker:
             "f0": f0,
             "brightness": brightness,
             "f0_spread": f0_spread,
+            "rms_db": init_rms_db,
+            "gender": "female" if f0 >= 165.0 else "male",
             "voice": voice,
             "twin_recipe": twin_recipe,
             "twin_pitch": twin_pitch,
@@ -1107,20 +1116,24 @@ def overlay_voice_onto_instrumental(
     max_end = total_frames
     cursor = 0
     for item in voice_segments:
-        if len(item) >= 4:
-            start_sec, mono_wav, wav_sr, orig_seg_16k = item[0], item[1], item[2], item[3]
+        if len(item) >= 5:
+            start_sec, mono_wav, wav_sr, orig_seg_16k, gain_mult = item[0], item[1], item[2], item[3], float(item[4] or 1.0)
+        elif len(item) >= 4:
+            start_sec, mono_wav, wav_sr, orig_seg_16k, gain_mult = item[0], item[1], item[2], item[3], 1.0
         else:
-            start_sec, mono_wav, wav_sr, orig_seg_16k = item[0], item[1], item[2], None
+            start_sec, mono_wav, wav_sr, orig_seg_16k, gain_mult = item[0], item[1], item[2], None, 1.0
         if mono_wav is None or mono_wav.size == 0:
             continue
         v48 = resample_mono(mono_wav, wav_sr, sr_out)
         if cinema_dsp:
             v48 = match_actor_room_and_eq(v48, orig_seg_16k, sr=sr_out)
         v_rms = float(np.sqrt(np.mean(v48 * v48)) + 1e-8)
-        v48 = v48 * (target_rms / v_rms)
+        seg_target_rms = target_rms * max(0.50, min(1.42, gain_mult))
+        v48 = v48 * (seg_target_rms / v_rms)
         v_peak = float(np.max(np.abs(v48)) + 1e-8)
-        if v_peak > 0.65:
-            v48 = v48 * (0.65 / v_peak)
+        peak_cap = 0.78 if gain_mult > 1.12 else 0.65
+        if v_peak > peak_cap:
+            v48 = v48 * (peak_cap / v_peak)
 
         pos = max(cursor, int(round(max(0.0, start_sec) * sr_out)))
         end = pos + v48.size
@@ -1269,6 +1282,13 @@ class SpeechWorker:
             sys.path.insert(0, script_dir)
         import narrator
         return narrator
+
+    def ensure_emotion_mod(self):
+        script_dir = str(Path(__file__).resolve().parent)
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        import emotion
+        return emotion
 
     def ensure_overlap_sep(self):
         if self.overlap_sep is not None:
@@ -1661,6 +1681,24 @@ class SpeechWorker:
                 return None
         return None
 
+    def blend_style_with_emotion(self, style_or_voice, nudge_voice: str, nudge_weight: float):
+        """
+        Gently nudges a locked Kokoro voice or custom style tensor toward an
+        expressive emotional delivery while keeping 80-88% of the character's
+        unique identity intact.
+        """
+        w = float(nudge_weight or 0.0)
+        if not nudge_voice or w < 0.03:
+            return style_or_voice
+        try:
+            self.ensure_kokoro()
+            base_st = self.kokoro.get_voice_style(style_or_voice) if isinstance(style_or_voice, str) else np.asarray(style_or_voice, dtype=np.float32)
+            emo_st = self.kokoro.get_voice_style(nudge_voice).astype(np.float32)
+            w = max(0.0, min(0.24, w))
+            return ((1.0 - w) * base_st.astype(np.float32) + w * emo_st).astype(np.float32)
+        except Exception:
+            return style_or_voice
+
     def create_voice_samples(self, text: str, voice_or_style, speed: float = 1.05, pitch_semitones: float = 0.0):
         self.ensure_kokoro()
         speed = max(0.75, min(1.45, float(speed or 1.05)))
@@ -1698,16 +1736,19 @@ class SpeechWorker:
         foreign_text: str,
         target_sec: float = 0.0,
         iso_sync: bool = False,
-    ) -> str:
+        emotion_info: dict = None,
+    ):
         """
         Translates raw transcribed foreign dialogue into natural, idiomatic spoken
         English film dialogue via Romy's warm local CUDA LLM (~120-200ms).
-        When iso_sync=True and target_sec > 0.4, guides word count to match the
-        actor's exact on-screen mouth duration (isochronous film dubbing).
+        When emotion_info is provided, passes the detected vocal affect & delivery
+        intensity so the LLM chooses emotionally faithful wording/punctuation AND
+        refines the emotion classification (e.g. hateful/bitter vs angry, sarcastic,
+        excited vs happy). Returns (english_text, updated_emotion_info).
         """
         txt = (foreign_text or "").strip()
         if not txt or not ollama_url or not model:
-            return ""
+            return "", emotion_info
         lang_label = source_lang or "foreign"
         timing_hint = ""
         if iso_sync and target_sec > 0.4:
@@ -1716,20 +1757,37 @@ class SpeechWorker:
                 f" Match the actor's {target_sec:.1f}-second lip movement window "
                 f"(aim for roughly {target_words} spoken English words so it starts and stops with their mouth)."
             )
+        emotion_hint = ""
+        output_rule = "Output ONLY the natural English line with no quotes, notes, or commentary."
+        if emotion_info:
+            em = str(emotion_info.get("emotion") or "neutral")
+            em_int = int(round(float(emotion_info.get("intensity") or 0.35) * 100))
+            cue = str(emotion_info.get("delivery_cue") or "natural conversational tone")
+            ed = float(emotion_info.get("energy_db_rel") or 0.0)
+            emotion_hint = (
+                f" Acoustic vocal delivery detected from the speaker's voice: {em.upper()} ({em_int}% intensity, {ed:+.1f} dB loudness — {cue}). "
+                "Preserve the exact emotional subtext and heat behind the words (e.g., bitter/hateful venom, furious anger, joyful excitement, heartbreak, sarcasm, or hushed whisper) "
+                "using authentic native English word choices and expressive punctuation (!, ?!, ..., —)."
+            )
+            output_rule = (
+                "Begin your single-line response with [EMOTION:<tag>] where <tag> is the best match from "
+                "(angry, hateful, excited, happy, sad, fearful, sarcastic, whisper, serious, neutral) combining both the vocal tone AND the meaning of the words, "
+                "followed by one space and ONLY the natural spoken English line with no quotes or notes."
+            )
         payload = json.dumps({
             "model": model,
             "stream": False,
             "keep_alive": "120s",
-            "options": {"temperature": 0.2, "num_predict": 140},
+            "options": {"temperature": 0.25, "num_predict": 150},
             "messages": [
                 {
                     "role": "system",
                     "content": (
-                        f"You are a professional film dubbing dialogue adapter. Translate the following spoken {lang_label} line "
+                        f"You are a professional film dubbing dialogue adapter and voice director. Translate the following spoken {lang_label} line "
                         "into completely natural, idiomatic, everyday spoken English that sounds like a real native "
-                        "English actor speaking in a movie (never stiff or word-for-word literal). "
+                        "English actor performing in a movie (never stiff or word-for-word literal). "
                         "Keep the exact meaning without inventing extra ideas or expanding a single word into a long sentence."
-                        f"{timing_hint} Output ONLY the natural English line with no quotes, notes, or commentary."
+                        f"{emotion_hint}{timing_hint} {output_rule}"
                     ),
                 },
                 {"role": "user", "content": txt},
@@ -1743,10 +1801,15 @@ class SpeechWorker:
         with urllib.request.urlopen(req, timeout=5.0) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         out = (data.get("message", {}).get("content") or "").strip().strip('"').strip()
-        # Reject runaway multi-line commentary.
-        if not out or "\n\n" in out or len(out) > len(txt) * 3 + 120:
-            return ""
-        return out
+        if not out or "\n\n" in out or len(out) > len(txt) * 3 + 140:
+            return "", emotion_info
+        if emotion_info:
+            try:
+                em_mod = self.ensure_emotion_mod()
+                out, emotion_info = em_mod.fuse_llm_emotion_tag(emotion_info, out)
+            except Exception:
+                pass
+        return out, emotion_info
 
     def handle_dub(self, req: dict) -> dict:
         t0 = time.perf_counter()
@@ -1764,6 +1827,13 @@ class SpeechWorker:
         separate_overlaps = bool(req.get("separate_overlaps", False))
         overlap_mix_mode = (req.get("overlap_mix_mode") or "sequence").strip().lower()
         lip_read_assist = bool(req.get("lip_read_assist", False))
+        emotion_acting = bool(req.get("emotion_acting", True))
+        em_mod = None
+        if emotion_acting:
+            try:
+                em_mod = self.ensure_emotion_mod()
+            except Exception:
+                em_mod = None
         chunk_visual_tl = None
         if video_path and (narrator_detection or separate_overlaps) and Path(video_path).exists():
             try:
@@ -1897,21 +1967,7 @@ class SpeechWorker:
             seg_dur = max(0.45, float(seg.end) - float(seg.start))
             src_txt = raw_txt if use_llm_translate else ""
             txt = raw_txt
-            if use_llm_translate and detected_lang.lower() != "en":
-                try:
-                    nat = self.polish_to_natural_english(
-                        ollama_url,
-                        polish_model,
-                        detected_lang,
-                        raw_txt,
-                        target_sec=seg_dur,
-                        iso_sync=iso_sync,
-                    )
-                    if nat:
-                        txt = nat
-                        polished_by = polish_model
-                except Exception:
-                    pass
+
             sp_id, sp_voice, changed, f0 = self.tracker.assign(seg_wave, 16000, voice_mode)
             sp_obj = self.tracker.get_speaker(sp_id)
             if vocals_24k is not None and sp_obj is not None:
@@ -1920,12 +1976,6 @@ class SpeechWorker:
                 seg_v24 = vocals_24k[s24:e24] if e24 > s24 + 2400 else vocals_24k
                 self.tracker.add_reference_audio(sp_id, seg_v24, sr=24000)
 
-            if changed:
-                any_changed = True
-            last_sp = sp_id
-            last_voice = sp_voice
-            combined_texts.append(txt)
-            seg_engine = "kokoro"
             seg_role = (sp_obj.get("role") if sp_obj is not None else None) or "character"
             seg_mouth_motion = -1.0
             seg_face_ratio = -1.0
@@ -1938,6 +1988,54 @@ class SpeechWorker:
                         seg_role, _ = nar_mod.classify_speaker_role(seg_face_ratio, seg_mouth_motion, dry)
                 except Exception:
                     pass
+
+            # Direct Emotional & Prosodic Acting Inference from original foreign waveform (speaker-normalized!)
+            emotion_info = None
+            if em_mod is not None:
+                try:
+                    sp_base = None
+                    if sp_obj is not None:
+                        sp_base = {
+                            "f0": sp_obj.get("f0", f0),
+                            "rms_db": sp_obj.get("rms_db", -22.0),
+                            "brightness": sp_obj.get("brightness", 1650.0),
+                        }
+                    emotion_info = em_mod.infer_speech_emotion(
+                        seg_wave,
+                        sr=16000,
+                        speaker_baseline=sp_base,
+                        foreign_text=raw_txt,
+                        role=seg_role,
+                    )
+                except Exception:
+                    emotion_info = None
+
+            if use_llm_translate and detected_lang.lower() != "en":
+                try:
+                    nat, updated_emo = self.polish_to_natural_english(
+                        ollama_url,
+                        polish_model,
+                        detected_lang,
+                        raw_txt,
+                        target_sec=seg_dur,
+                        iso_sync=iso_sync,
+                        emotion_info=emotion_info,
+                    )
+                    if nat:
+                        txt = nat
+                        polished_by = polish_model
+                    if updated_emo is not None:
+                        emotion_info = updated_emo
+                except Exception:
+                    pass
+
+            if changed:
+                any_changed = True
+            last_sp = sp_id
+            last_voice = sp_voice
+            combined_texts.append(txt)
+            seg_engine = "kokoro"
+            sp_gender = (sp_obj.get("gender") if sp_obj is not None else None) or ("female" if f0 >= 165.0 else "male")
             seg_entry = {
                 "start": round(float(seg.start), 2),
                 "end": round(float(seg.end), 2),
@@ -1949,13 +2047,21 @@ class SpeechWorker:
                 "speaker_changed": changed,
                 "pitch_hz": f0,
             }
+            if emotion_info:
+                seg_entry["emotion"] = emotion_info.get("emotion", "neutral")
+                seg_entry["emotion_emoji"] = emotion_info.get("emoji", "💬")
+                seg_entry["emotion_label"] = emotion_info.get("label", "Neutral")
+                seg_entry["emotion_intensity"] = emotion_info.get("intensity", 0.25)
             srt_idx = len(out_segments) + 1
+            emo_prefix = f" ({emotion_info.get('label')})" if (emotion_info and emotion_info.get("emotion") not in ("", "neutral")) else ""
             srt_lines.append(
-                f"{srt_idx}\n{format_srt_timestamp(seg.start)} --> {format_srt_timestamp(seg.end)}\n[{sp_id}] {txt}\n"
+                f"{srt_idx}\n{format_srt_timestamp(seg.start)} --> {format_srt_timestamp(seg.end)}\n[{sp_id}{emo_prefix}] {txt}\n"
             )
             if do_tts:
                 try:
                     tts_samples = None
+                    acting_gain_mult = 1.0
+                    acting = None
                     # Pass-2 Locked Synthetic Voice Maker Cast takes highest priority (never clones real voices!)
                     if voice_mode == "auto" and sp_obj is not None and sp_obj.get("locked") and sp_obj.get("locked_voice"):
                         self.ensure_kokoro()
@@ -1963,6 +2069,12 @@ class SpeechWorker:
                         style_or_voice, p_shift = self.resolve_voice_style_and_pitch(lv)
                         cmeta = self.get_custom_voice_meta(lv)
                         eff_speed = float(cmeta.get("speed", speed) or speed) if cmeta else speed
+                        if em_mod is not None and emotion_info:
+                            acting = em_mod.compute_acting_params(emotion_info, gender=sp_gender, base_speed=eff_speed, base_pitch=p_shift)
+                            eff_speed = acting["speed"]
+                            p_shift = acting["pitch_semitones"]
+                            acting_gain_mult = acting["gain_mult"]
+                            style_or_voice = self.blend_style_with_emotion(style_or_voice, acting["style_nudge_voice"], acting["style_nudge_weight"])
                         tts_samples, tts_sr = self.create_voice_samples(txt, style_or_voice, speed=eff_speed, pitch_semitones=p_shift)
                         cur_dur = tts_samples.size / float(tts_sr)
                         if (do_scrub or iso_sync) and cur_dur > seg_dur * 1.12 and eff_speed < 1.32:
@@ -1977,6 +2089,9 @@ class SpeechWorker:
                             cloned, clone_sr = self.synthesize_cloned_actor(sp_obj, txt)
                             if cloned is not None and cloned.size > 0:
                                 tts_samples, tts_sr = cloned, clone_sr
+                                if em_mod is not None and emotion_info:
+                                    acting = em_mod.compute_acting_params(emotion_info, gender=sp_gender, base_speed=speed, base_pitch=0.0)
+                                    acting_gain_mult = acting["gain_mult"]
                                 seg_engine = "qwen3-tts-clone"
                                 voice_engine_used = "qwen3-tts-clone"
                                 seg_entry["voice"] = f"clone:{sp_id.lower().replace(' ', '')}"
@@ -1995,17 +2110,31 @@ class SpeechWorker:
                             seg_entry["voice"] = f"twin:{sp_voice}({p_shift:+.1f}st)"
                         else:
                             style_or_voice, p_shift = self.resolve_voice_style_and_pitch(sp_voice)
-                        tts_samples, tts_sr = self.create_voice_samples(txt, style_or_voice, speed=speed, pitch_semitones=p_shift)
+                        eff_speed = speed
+                        if em_mod is not None and emotion_info:
+                            acting = em_mod.compute_acting_params(emotion_info, gender=sp_gender, base_speed=eff_speed, base_pitch=p_shift)
+                            eff_speed = acting["speed"]
+                            p_shift = acting["pitch_semitones"]
+                            acting_gain_mult = acting["gain_mult"]
+                            style_or_voice = self.blend_style_with_emotion(style_or_voice, acting["style_nudge_voice"], acting["style_nudge_weight"])
+                        tts_samples, tts_sr = self.create_voice_samples(txt, style_or_voice, speed=eff_speed, pitch_semitones=p_shift)
                         cur_dur = tts_samples.size / float(tts_sr)
-                        if (do_scrub or iso_sync) and cur_dur > seg_dur * 1.12 and speed < 1.32:
-                            fit_speed = min(1.32, speed * (cur_dur / seg_dur))
+                        if (do_scrub or iso_sync) and cur_dur > seg_dur * 1.12 and eff_speed < 1.32:
+                            fit_speed = min(1.32, eff_speed * (cur_dur / seg_dur))
                             tts_samples, tts_sr = self.create_voice_samples(txt, style_or_voice, speed=fit_speed, pitch_semitones=p_shift)
 
+                    if em_mod is not None and acting is not None:
+                        tts_samples = em_mod.apply_emotional_acting_dsp(
+                            tts_samples,
+                            tts_sr,
+                            acting,
+                            macro_envelope=(emotion_info or {}).get("macro_envelope"),
+                        )
                     if iso_sync:
                         tts_samples = apply_tempo_fit_samples(tts_samples, tts_sr, seg_dur)
                     seg_entry["voice_engine"] = seg_engine
                     if do_scrub:
-                        overlay_segments.append((float(seg.start), tts_samples.astype(np.float32), tts_sr, seg_wave))
+                        overlay_segments.append((float(seg.start), tts_samples.astype(np.float32), tts_sr, seg_wave, acting_gain_mult))
                     else:
                         if len(combined_audio) > 0:
                             combined_audio.append(np.zeros(int(tts_sr * 0.14), dtype=np.float32))
@@ -2053,18 +2182,39 @@ class SpeechWorker:
                                 res_words = set(r_raw.lower().split())
                                 overlap_ratio = len(nar_words.intersection(res_words)) / float(max(1, len(res_words)))
                                 if overlap_ratio < 0.70 and len(r_raw) >= 4:
+                                    r_emo = None
+                                    if em_mod is not None:
+                                        try:
+                                            r_emo = em_mod.infer_speech_emotion(restored_wave, sr=16000, foreign_text=r_raw, role="character")
+                                        except Exception:
+                                            r_emo = None
                                     r_en = r_raw
                                     if use_llm_translate:
-                                        pol = self.polish_spoken_english_line(r_raw, detected_lang or source_lang or "", ollama_url, polish_model, seg_dur)
-                                        if pol:
-                                            r_en = pol
+                                        try:
+                                            pol, r_emo_u = self.polish_to_natural_english(
+                                                ollama_url,
+                                                polish_model,
+                                                detected_lang or source_lang or "",
+                                                r_raw,
+                                                target_sec=seg_dur,
+                                                iso_sync=iso_sync,
+                                                emotion_info=r_emo,
+                                            )
+                                            if pol:
+                                                r_en = pol
+                                            if r_emo_u is not None:
+                                                r_emo = r_emo_u
+                                        except Exception:
+                                            pass
                                     # Pick a distinct on-screen character voice (prefer non-narrator locked speaker or alternate Kokoro voice)
                                     char_voice = FEMALE_VOICES[0] if sp_voice in MALE_VOICES else MALE_VOICES[0]
                                     char_sp_id = "On-Screen Speaker"
+                                    char_gender = "female" if char_voice in FEMALE_VOICES else "male"
                                     for cand in self.tracker.speakers:
                                         if cand.get("role") != "narrator" and cand.get("id") != sp_id:
                                             char_voice = cand.get("locked_voice") or cand.get("voice") or char_voice
                                             char_sp_id = cand.get("id") or char_sp_id
+                                            char_gender = cand.get("gender") or char_gender
                                             break
                                     restored_entry = {
                                         "start": round(float(seg.start), 2),
@@ -2080,16 +2230,32 @@ class SpeechWorker:
                                         "speaker_changed": True,
                                         "pitch_hz": 0.0,
                                     }
+                                    if r_emo:
+                                        restored_entry["emotion"] = r_emo.get("emotion", "neutral")
+                                        restored_entry["emotion_emoji"] = r_emo.get("emoji", "💬")
+                                        restored_entry["emotion_label"] = r_emo.get("label", "Neutral")
+                                        restored_entry["emotion_intensity"] = r_emo.get("intensity", 0.25)
                                     if do_tts and overlap_mix_mode in ("sequence", "dual_duck"):
                                         try:
                                             self.ensure_kokoro()
                                             sv, ps = self.resolve_voice_style_and_pitch(char_voice)
-                                            r_tts, r_sr = self.create_voice_samples(r_en, sv, speed=speed, pitch_semitones=ps)
+                                            r_spd = speed
+                                            r_gain = 1.0
+                                            r_act = None
+                                            if em_mod is not None and r_emo:
+                                                r_act = em_mod.compute_acting_params(r_emo, gender=char_gender, base_speed=r_spd, base_pitch=ps)
+                                                r_spd = r_act["speed"]
+                                                ps = r_act["pitch_semitones"]
+                                                r_gain = r_act["gain_mult"]
+                                                sv = self.blend_style_with_emotion(sv, r_act["style_nudge_voice"], r_act["style_nudge_weight"])
+                                            r_tts, r_sr = self.create_voice_samples(r_en, sv, speed=r_spd, pitch_semitones=ps)
+                                            if em_mod is not None and r_act is not None:
+                                                r_tts = em_mod.apply_emotional_acting_dsp(r_tts, r_sr, r_act, macro_envelope=r_emo.get("macro_envelope"))
                                             if iso_sync:
                                                 r_tts = apply_tempo_fit_samples(r_tts, r_sr, max(0.8, seg_dur))
                                             if do_scrub:
                                                 place_t = float(seg.end) + 0.08 if overlap_mix_mode == "sequence" else float(seg.start) + 0.12
-                                                overlay_segments.append((place_t, r_tts.astype(np.float32), r_sr, restored_wave))
+                                                overlay_segments.append((place_t, r_tts.astype(np.float32), r_sr, restored_wave, r_gain))
                                         except Exception:
                                             pass
                                     out_segments.append(restored_entry)
@@ -2292,11 +2458,14 @@ class SpeechWorker:
                 if vec is None:
                     continue
                 dryness = nar_mod.compute_studio_dryness(seg_wave, 16000) if nar_mod is not None else 0.5
+                seg_rms = float(np.sqrt(np.mean(seg_wave.astype(np.float32) ** 2)) + 1e-8)
+                seg_rms_db = float(20.0 * math.log10(max(1e-6, seg_rms)))
                 utterances.append({
                     "vec": vec,
                     "f0": float(f0),
                     "brightness": float(brightness),
                     "f0_spread": float(f0_spread),
+                    "rms_db": round(seg_rms_db, 2),
                     "dryness": float(dryness),
                     "start": round(w_start + float(seg.start), 2),
                     "end": round(w_start + float(seg.end), 2),
@@ -2319,6 +2488,7 @@ class SpeechWorker:
             f0_med = float(np.median([x["f0"] for x in items]))
             br_med = float(np.median([x["brightness"] for x in items]))
             sp_med = float(np.median([x["f0_spread"] for x in items]))
+            rms_db_med = round(float(np.median([x.get("rms_db", -22.0) for x in items])), 2)
             speech_sec = round(float(cl.get("speech_sec", 0.0)), 1)
             total_speech_sec += speech_sec
 
@@ -2412,6 +2582,7 @@ class SpeechWorker:
                 "pitch_hz": round(f0_med, 1),
                 "brightness_hz": round(br_med, 1),
                 "f0_spread": round(sp_med, 2),
+                "baseline_rms_db": rms_db_med,
                 "pitch_semitones": float(voice_entry.get("pitch_semitones", 0.0) or 0.0),
                 "speed": float(voice_entry.get("speed", 1.04) or 1.04),
                 "utterance_count": len(items),

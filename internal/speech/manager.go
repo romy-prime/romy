@@ -30,6 +30,9 @@ var embeddedLipSyncPy []byte
 //go:embed narrator.py
 var embeddedNarratorPy []byte
 
+//go:embed emotion.py
+var embeddedEmotionPy []byte
+
 const (
 	KokoroModelURL  = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx"
 	KokoroVoicesURL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
@@ -95,6 +98,7 @@ type DubRequest struct {
 	SeparateOverlaps  bool    `json:"separate_overlaps,omitempty"`
 	OverlapMixMode    string  `json:"overlap_mix_mode,omitempty"` // "sequence", "dual_duck", "subtitles_only"
 	LipReadAssist     bool    `json:"lip_read_assist,omitempty"`
+	EmotionActing     *bool   `json:"emotion_acting,omitempty"`   // direct acoustic+LLM emotional delivery inference & expressive acting (default true)
 	OllamaURL         string  `json:"ollama_url,omitempty"`
 	PolishModel       string  `json:"polish_model,omitempty"`
 }
@@ -169,6 +173,7 @@ type CastMember struct {
 	PitchHz        float64   `json:"pitch_hz,omitempty"`
 	BrightnessHz   float64   `json:"brightness_hz,omitempty"`
 	F0Spread       float64   `json:"f0_spread,omitempty"`
+	BaselineRMSDB  float64   `json:"baseline_rms_db,omitempty"`
 	PitchSemitones float64   `json:"pitch_semitones,omitempty"`
 	Speed          float64   `json:"speed,omitempty"`
 	UtteranceCount int       `json:"utterance_count"`
@@ -230,6 +235,10 @@ type DubSegment struct {
 	OverlapSeparator    string  `json:"overlap_separator,omitempty"`
 	SpeakerChanged      bool    `json:"speaker_changed"`
 	PitchHz             float64 `json:"pitch_hz,omitempty"`
+	Emotion             string  `json:"emotion,omitempty"`           // angry, hateful, excited, happy, sad, fearful, sarcastic, whisper, serious, neutral
+	EmotionEmoji        string  `json:"emotion_emoji,omitempty"`
+	EmotionLabel        string  `json:"emotion_label,omitempty"`
+	EmotionIntensity    float64 `json:"emotion_intensity,omitempty"` // 0.0..1.0
 	TTSError            string  `json:"tts_error,omitempty"`
 }
 
@@ -312,6 +321,10 @@ func (m *Manager) lipSyncScriptPath() string {
 
 func (m *Manager) narratorScriptPath() string {
 	return filepath.Join(m.runtimesRoot, "speech", "narrator.py")
+}
+
+func (m *Manager) emotionScriptPath() string {
+	return filepath.Join(m.runtimesRoot, "speech", "emotion.py")
 }
 
 func (m *Manager) installMarkerPath() string {
@@ -463,6 +476,9 @@ func (m *Manager) Install(ctx context.Context, onProgress func(pct float64, msg 
 	}
 	if err := os.WriteFile(m.narratorScriptPath(), embeddedNarratorPy, 0o750); err != nil {
 		return fmt.Errorf("write narrator helper script: %w", err)
+	}
+	if err := os.WriteFile(m.emotionScriptPath(), embeddedEmotionPy, 0o750); err != nil {
+		return fmt.Errorf("write emotion acting helper script: %w", err)
 	}
 
 	if _, err := os.Stat(m.venvPython()); err != nil {
@@ -817,6 +833,10 @@ func (m *Manager) Dub(ctx context.Context, req DubRequest) (DubResponse, error) 
 	if req.CinemaDSP != nil {
 		cinemaDSP = *req.CinemaDSP
 	}
+	emotionActing := true
+	if req.EmotionActing != nil {
+		emotionActing = *req.EmotionActing
+	}
 	payload := map[string]any{
 		"action":           "dub",
 		"audio_base64":     base64.StdEncoding.EncodeToString(req.AudioBytes),
@@ -843,6 +863,7 @@ func (m *Manager) Dub(ctx context.Context, req DubRequest) (DubResponse, error) 
 		"separate_overlaps":  req.SeparateOverlaps,
 		"overlap_mix_mode":   nonEmptyStr(req.OverlapMixMode, "sequence"),
 		"lip_read_assist":    req.LipReadAssist,
+		"emotion_acting":     emotionActing,
 		"ollama_url":         strings.TrimSpace(req.OllamaURL),
 		"polish_model":     strings.TrimSpace(req.PolishModel),
 	}
@@ -1215,6 +1236,9 @@ func (m *Manager) ensureWorkerLocked(ctx context.Context) error {
 	}
 	if err := os.WriteFile(m.narratorScriptPath(), embeddedNarratorPy, 0o750); err != nil {
 		return fmt.Errorf("write narrator helper script: %w", err)
+	}
+	if err := os.WriteFile(m.emotionScriptPath(), embeddedEmotionPy, 0o750); err != nil {
+		return fmt.Errorf("write emotion acting helper script: %w", err)
 	}
 
 	cmd := exec.Command(m.venvPython(), "-u", m.workerScriptPath(), m.modelsDir)

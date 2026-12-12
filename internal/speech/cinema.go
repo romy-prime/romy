@@ -53,6 +53,7 @@ type CinemaConfig struct {
 	SeparateOverlaps    *bool             `json:"separate_overlaps,omitempty"`     // Separate Narrator-over-Character overlaps & restore buried original-language speech (default true)
 	OverlapMixMode      string            `json:"overlap_mix_mode,omitempty"`      // "sequence" (default), "dual_duck", "subtitles_only"
 	LipReadAssist       bool              `json:"lip_read_assist,omitempty"`       // Optional AVSR visual lip-reading assist for muted close-ups
+	EmotionActing       *bool             `json:"emotion_acting,omitempty"`        // Direct acoustic+LLM emotional delivery inference & expressive acting (default true)
 	VoiceOverrides      map[string]string `json:"voice_overrides,omitempty"`       // Optional speaker_id -> custom:<slug> overrides
 	OllamaURL         string            `json:"-"`                             // populated by app.Service
 	PolishModel       string            `json:"-"`                             // populated by app.Service
@@ -276,6 +277,9 @@ func normalizeCinemaConfig(cfg CinemaConfig) CinemaConfig {
 	}
 	if cfg.ActiveSpeakerOnly == nil {
 		cfg.ActiveSpeakerOnly = &t
+	}
+	if cfg.EmotionActing == nil {
+		cfg.EmotionActing = &t
 	}
 	return cfg
 }
@@ -1478,6 +1482,7 @@ func (m *Manager) dubAndMuxCinemaChunk(sess *cinemaSession, rawPath string, idx 
 				SeparateOverlaps:  boolDefault(sess.cfg.SeparateOverlaps, true),
 				OverlapMixMode:    nonEmptyStr(sess.cfg.OverlapMixMode, "sequence"),
 				LipReadAssist:     sess.cfg.LipReadAssist,
+				EmotionActing:     sess.cfg.EmotionActing,
 				OllamaURL:         sess.cfg.OllamaURL,
 				PolishModel:       sess.cfg.PolishModel,
 			}
