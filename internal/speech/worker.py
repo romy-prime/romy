@@ -1040,11 +1040,25 @@ class SpeechWorker:
 
 
 def main():
+    # Isolate the JSON-RPC protocol channel onto a private duplicated file
+    # descriptor and redirect OS fd 1 (and Python sys.stdout) to stderr.
+    # This guarantees native C++ runtimes (onnxruntime-gpu, ctranslate2, CUDA)
+    # and Python libraries (audio-separator, tqdm, huggingface_hub) can NEVER
+    # corrupt the JSON-lines stream with stray stdout banners like
+    # "*************** EP Error ***************".
+    proto_fd = os.dup(1)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    proto_out = os.fdopen(proto_fd, "w", encoding="utf-8", buffering=1)
+
+    def emit(obj: dict):
+        proto_out.write(json.dumps(obj) + "\n")
+        proto_out.flush()
+
     models_dir = sys.argv[1] if len(sys.argv) > 1 else "/tmp/romy-speech-models"
     worker = SpeechWorker(models_dir)
     # Signal readiness immediately.
-    sys.stdout.write(json.dumps({"ok": True, "ready": True, "voices": ALL_VOICES}) + "\n")
-    sys.stdout.flush()
+    emit({"ok": True, "ready": True, "voices": ALL_VOICES})
 
     for line in sys.stdin:
         line = line.strip()
@@ -1055,8 +1069,7 @@ def main():
             resp = worker.handle(req)
         except Exception as exc:
             resp = {"ok": False, "error": str(exc), "trace": traceback.format_exc(limit=3)}
-        sys.stdout.write(json.dumps(resp) + "\n")
-        sys.stdout.flush()
+        emit(resp)
 
 
 if __name__ == "__main__":

@@ -267,9 +267,6 @@ func (m *Manager) StartCinema(cfg CinemaConfig) (CinemaSnapshot, error) {
 		doneCh:    make(chan struct{}),
 	}
 
-	// Reset speaker voice fingerprints for a fresh film/stream.
-	_ = m.ResetSpeakers(context.Background())
-
 	m.cinemaMu.Lock()
 	if m.cinemaSessions == nil {
 		m.cinemaSessions = make(map[string]*cinemaSession)
@@ -341,8 +338,6 @@ func (m *Manager) StartCinemaUpload(r io.Reader, filename string, cfg CinemaConf
 		ingestCh:  make(chan string, 64),
 		doneCh:    make(chan struct{}),
 	}
-
-	_ = m.ResetSpeakers(context.Background())
 
 	m.cinemaMu.Lock()
 	if m.cinemaSessions == nil {
@@ -654,6 +649,9 @@ func (m *Manager) snapshotCinema(sess *cinemaSession) CinemaSnapshot {
 
 func (m *Manager) runCinemaCaptureWorker(sess *cinemaSession) {
 	defer close(sess.doneCh)
+	resetCtx, resetCancel := context.WithTimeout(sess.ctx, 3*time.Second)
+	_ = m.ResetSpeakers(resetCtx)
+	resetCancel()
 	idx := 0
 	for rawPath := range sess.ingestCh {
 		if sess.ctx.Err() != nil {
@@ -687,6 +685,10 @@ func (m *Manager) runCinemaFileOrURL(sess *cinemaSession) {
 	defer close(sess.doneCh)
 	ctx := sess.ctx
 
+	resetCtx, resetCancel := context.WithTimeout(ctx, 3*time.Second)
+	_ = m.ResetSpeakers(resetCtx)
+	resetCancel()
+
 	if sess.cfg.SourceType == "file" {
 		if dur := probeMediaDuration(ctx, sess.cfg.Source); dur > 0 {
 			sess.mu.Lock()
@@ -701,7 +703,7 @@ func (m *Manager) runCinemaFileOrURL(sess *cinemaSession) {
 
 	var ytdlpCmd *exec.Cmd
 	var ffCmd *exec.Cmd
-	var stderrBuf strings.Builder
+	stderrCap := &cappedWriter{max: 4096}
 
 	useYTDLP := sess.cfg.SourceType == "url" && !isDirectMediaURL(sess.cfg.Source)
 	if useYTDLP {
@@ -709,49 +711,121 @@ func (m *Manager) runCinemaFileOrURL(sess *cinemaSession) {
 			m.failCinemaSession(sess, "yt-dlp is not installed; install yt-dlp or paste a direct .mp4/.mkv/.m3u8 URL")
 			return
 		}
-		ytdlpCmd = exec.CommandContext(ctx, "yt-dlp",
-			"--no-playlist",
-			"--no-part",
-			"-f", "b[ext=mp4][height<=1080]/bv*[vcodec^=avc1][height<=1080]+ba/b[height<=1080]/bv*[height<=1080]+ba/b",
-			"--merge-output-format", "mkv",
-			"-o", "-",
-			sess.cfg.Source,
-		)
-		ytOut, err := ytdlpCmd.StdoutPipe()
-		if err != nil {
-			m.failCinemaSession(sess, "yt-dlp stdout pipe: "+err.Error())
+		sess.mu.Lock()
+		sess.note = "Resolving HD video & audio tracks with yt-dlp…"
+		sess.updatedAt = time.Now().UTC()
+		sess.mu.Unlock()
+
+		resolvedTitle, resolvedDur, streamURLs, resolveErr := resolveYTDLPStreams(ctx, sess.cfg.Source)
+		if ctx.Err() != nil {
 			return
 		}
-		ytdlpCmd.Stderr = &cappedWriter{b: &stderrBuf, max: 4096}
-
-		ffCmd = exec.CommandContext(ctx, "ffmpeg",
-			"-nostdin", "-hide_banner", "-loglevel", "error",
-			"-i", "pipe:0",
-			"-map", "0:v:0", "-map", "0:a:0?",
-			"-c", "copy",
-			"-f", "segment",
-			"-segment_time", segTimeStr,
-			"-reset_timestamps", "1",
-			"-segment_list", rawList,
-			"-segment_list_type", "flat",
-			rawPattern,
-		)
-		ffCmd.Stdin = ytOut
-		ffCmd.Stderr = &cappedWriter{b: &stderrBuf, max: 4096}
-
-		if err := ytdlpCmd.Start(); err != nil {
-			m.failCinemaSession(sess, "start yt-dlp: "+err.Error())
-			return
+		if resolvedTitle != "" || resolvedDur > 0 {
+			sess.mu.Lock()
+			if resolvedTitle != "" && (sess.cfg.Title == "" || strings.HasPrefix(strings.ToLower(sess.cfg.Title), "http://") || strings.HasPrefix(strings.ToLower(sess.cfg.Title), "https://")) {
+				sess.cfg.Title = resolvedTitle
+			}
+			if resolvedDur > 0 {
+				sess.totalDurationSec = resolvedDur
+			}
+			sess.note = fmt.Sprintf("Streaming %s — filling %.0fs time-shifted buffer…", sess.cfg.Title, sess.cfg.BufferTargetSec)
+			sess.updatedAt = time.Now().UTC()
+			sess.mu.Unlock()
 		}
-		if err := ffCmd.Start(); err != nil {
-			_ = ytdlpCmd.Process.Kill()
-			_ = ytdlpCmd.Wait()
-			m.failCinemaSession(sess, "start ffmpeg segmenter: "+err.Error())
-			return
+
+		if len(streamURLs) >= 2 {
+			// Optimal YouTube / DASH path: feed separate 1080p H.264 video + audio URLs directly to ffmpeg.
+			ffCmd = exec.CommandContext(ctx, "ffmpeg",
+				"-nostdin", "-hide_banner", "-loglevel", "error",
+				"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+				"-i", streamURLs[0],
+				"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+				"-i", streamURLs[1],
+				"-map", "0:v:0", "-map", "1:a:0",
+				"-c", "copy",
+				"-f", "segment",
+				"-segment_time", segTimeStr,
+				"-reset_timestamps", "1",
+				"-segment_list", rawList,
+				"-segment_list_type", "flat",
+				rawPattern,
+			)
+			ffCmd.Stderr = stderrCap
+			if err := ffCmd.Start(); err != nil {
+				m.failCinemaSession(sess, "start ffmpeg dual-stream segmenter: "+err.Error())
+				return
+			}
+		} else if len(streamURLs) == 1 {
+			ffCmd = exec.CommandContext(ctx, "ffmpeg",
+				"-nostdin", "-hide_banner", "-loglevel", "error",
+				"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+				"-i", streamURLs[0],
+				"-map", "0:v:0", "-map", "0:a:0?",
+				"-c", "copy",
+				"-f", "segment",
+				"-segment_time", segTimeStr,
+				"-reset_timestamps", "1",
+				"-segment_list", rawList,
+				"-segment_list_type", "flat",
+				rawPattern,
+			)
+			ffCmd.Stderr = stderrCap
+			if err := ffCmd.Start(); err != nil {
+				m.failCinemaSession(sess, "start ffmpeg stream segmenter: "+err.Error())
+				return
+			}
+		} else {
+			// Fallback pipe path for sites needing cookies/headers: strictly pick single-stream
+			// formats ("b") because yt-dlp cannot merge separate bv+ba streams when writing to stdout ("-o -").
+			if resolveErr != nil {
+				_, _ = stderrCap.Write([]byte("yt-dlp resolve fallback: " + resolveErr.Error() + "\n"))
+			}
+			ytdlpCmd = exec.CommandContext(ctx, "yt-dlp",
+				"--no-playlist",
+				"--no-part",
+				"-f", "b[height<=1080]/b",
+				"-o", "-",
+				sess.cfg.Source,
+			)
+			ytOut, err := ytdlpCmd.StdoutPipe()
+			if err != nil {
+				m.failCinemaSession(sess, "yt-dlp stdout pipe: "+err.Error())
+				return
+			}
+			ytdlpCmd.Stderr = stderrCap
+
+			ffCmd = exec.CommandContext(ctx, "ffmpeg",
+				"-nostdin", "-hide_banner", "-loglevel", "error",
+				"-i", "pipe:0",
+				"-map", "0:v:0", "-map", "0:a:0?",
+				"-c", "copy",
+				"-f", "segment",
+				"-segment_time", segTimeStr,
+				"-reset_timestamps", "1",
+				"-segment_list", rawList,
+				"-segment_list_type", "flat",
+				rawPattern,
+			)
+			ffCmd.Stdin = ytOut
+			ffCmd.Stderr = stderrCap
+
+			if err := ytdlpCmd.Start(); err != nil {
+				m.failCinemaSession(sess, "start yt-dlp: "+err.Error())
+				return
+			}
+			if err := ffCmd.Start(); err != nil {
+				_ = ytdlpCmd.Process.Kill()
+				_ = ytdlpCmd.Wait()
+				m.failCinemaSession(sess, "start ffmpeg segmenter: "+err.Error())
+				return
+			}
 		}
 	} else {
-		ffCmd = exec.CommandContext(ctx, "ffmpeg",
-			"-nostdin", "-hide_banner", "-loglevel", "error",
+		ffArgs := []string{"-nostdin", "-hide_banner", "-loglevel", "error"}
+		if sess.cfg.SourceType == "url" {
+			ffArgs = append(ffArgs, "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5")
+		}
+		ffArgs = append(ffArgs,
 			"-i", sess.cfg.Source,
 			"-map", "0:v:0", "-map", "0:a:0?",
 			"-c", "copy",
@@ -762,7 +836,8 @@ func (m *Manager) runCinemaFileOrURL(sess *cinemaSession) {
 			"-segment_list_type", "flat",
 			rawPattern,
 		)
-		ffCmd.Stderr = &cappedWriter{b: &stderrBuf, max: 4096}
+		ffCmd = exec.CommandContext(ctx, "ffmpeg", ffArgs...)
+		ffCmd.Stderr = stderrCap
 		if err := ffCmd.Start(); err != nil {
 			m.failCinemaSession(sess, "start ffmpeg segmenter: "+err.Error())
 			return
@@ -903,7 +978,7 @@ func (m *Manager) runCinemaFileOrURL(sess *cinemaSession) {
 	}
 	if len(sess.segments) == 0 {
 		msg := "no playable video segments produced"
-		if errTxt := strings.TrimSpace(stderrBuf.String()); errTxt != "" {
+		if errTxt := strings.TrimSpace(stderrCap.String()); errTxt != "" {
 			msg = errTxt
 		} else if segErr != nil {
 			msg = segErr.Error()
@@ -1167,12 +1242,60 @@ func round2(v float64) float64 {
 	return float64(int(v*100+0.5)) / 100.0
 }
 
+func resolveYTDLPStreams(ctx context.Context, pageURL string) (title string, duration float64, urls []string, err error) {
+	rCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(rCtx, "yt-dlp",
+		"--no-playlist",
+		"--no-warnings",
+		"--print", "%(title)s",
+		"--print", "%(duration)s",
+		"--print", "%(urls)s",
+		"-f", "bv*[vcodec^=avc1][height<=1080][protocol^=http]+ba[protocol^=http]/bv*[height<=1080][protocol^=http]+ba[protocol^=http]/b[height<=1080]",
+		pageURL,
+	)
+	out, runErr := cmd.CombinedOutput()
+	if runErr != nil {
+		return "", 0, nil, fmt.Errorf("yt-dlp metadata resolve: %s", tailLines(string(out), 3))
+	}
+	rawLines := strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n")
+	var clean []string
+	for _, l := range rawLines {
+		l = strings.TrimSpace(l)
+		if l != "" {
+			clean = append(clean, l)
+		}
+	}
+	if len(clean) < 3 {
+		return "", 0, nil, errors.New("yt-dlp returned incomplete stream info")
+	}
+	if clean[0] != "NA" && !strings.HasPrefix(strings.ToLower(clean[0]), "http") {
+		title = clean[0]
+	}
+	if d, pErr := strconv.ParseFloat(clean[1], 64); pErr == nil && d > 0 {
+		duration = d
+	}
+	for _, cand := range clean[2:] {
+		low := strings.ToLower(cand)
+		if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
+			urls = append(urls, cand)
+		}
+	}
+	if len(urls) == 0 {
+		return title, duration, nil, errors.New("yt-dlp did not return direct HTTP stream URLs")
+	}
+	return title, duration, urls, nil
+}
+
 type cappedWriter struct {
-	b   *strings.Builder
+	mu  sync.Mutex
+	b   strings.Builder
 	max int
 }
 
 func (w *cappedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.b.Len() < w.max {
 		rem := w.max - w.b.Len()
 		if len(p) > rem {
@@ -1182,4 +1305,10 @@ func (w *cappedWriter) Write(p []byte) (int, error) {
 		}
 	}
 	return len(p), nil
+}
+
+func (w *cappedWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.String()
 }

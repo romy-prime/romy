@@ -2,6 +2,7 @@ package speech
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/base64"
@@ -15,6 +16,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -149,10 +152,12 @@ type Manager struct {
 	runtimesRoot string
 	modelsDir    string
 
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	scanner   *bufio.Scanner
-	idleTimer *time.Timer
+	workerRunning atomic.Bool
+	cmd           *exec.Cmd
+	stdin         io.WriteCloser
+	scanner       *bufio.Scanner
+	stderrTail    *ringTailWriter
+	idleTimer     *time.Timer
 
 	cinemaMu       sync.Mutex
 	cinemaSessions map[string]*cinemaSession
@@ -196,9 +201,7 @@ func (m *Manager) hasKokoroModelFiles() bool {
 
 // Status inspects installation state without starting the worker.
 func (m *Manager) Status() Status {
-	m.mu.Lock()
-	running := m.cmd != nil && m.cmd.Process != nil
-	m.mu.Unlock()
+	running := m.workerRunning.Load()
 
 	_, ffmpegErr := exec.LookPath("ffmpeg")
 	_, espeakErr := exec.LookPath("espeak-ng")
@@ -516,10 +519,7 @@ func (m *Manager) AnalyzeSeedVoice(ctx context.Context, audioBytes []byte, filen
 
 // ResetSpeakers clears tracked speaker voice fingerprints (e.g. starting a new film).
 func (m *Manager) ResetSpeakers(ctx context.Context) error {
-	m.mu.Lock()
-	running := m.cmd != nil && m.cmd.Process != nil
-	m.mu.Unlock()
-	if !running {
+	if !m.workerRunning.Load() {
 		return nil
 	}
 	_, err := m.callWorker(ctx, map[string]any{"action": "reset_speakers"})
@@ -551,44 +551,87 @@ func (m *Manager) callWorker(ctx context.Context, payload map[string]any) ([]byt
 		return nil, err
 	}
 	line = append(line, '\n')
-	if _, err := m.stdin.Write(line); err != nil {
-		m.stopLocked()
-		return nil, fmt.Errorf("write to speech worker: %w", err)
-	}
+
+	// Capture handles locally before launching async write & read goroutines so
+	// large (>64 KiB) base64 WAV payloads can never deadlock stdin/stdout pipes
+	// and ctx.Done() can always tear down the worker immediately.
+	stdin := m.stdin
+	scanner := m.scanner
+	stderrTail := m.stderrTail
+
+	writeErrCh := make(chan error, 1)
+	go func() {
+		_, wErr := stdin.Write(line)
+		writeErrCh <- wErr
+	}()
 
 	type readRes struct {
 		data []byte
 		err  error
 	}
-	ch := make(chan readRes, 1)
+	readCh := make(chan readRes, 1)
 	go func() {
-		if !m.scanner.Scan() {
-			sErr := m.scanner.Err()
+		if !scanner.Scan() {
+			sErr := scanner.Err()
 			if sErr == nil {
 				sErr = errors.New("speech worker exited unexpectedly")
 			}
-			ch <- readRes{err: sErr}
+			readCh <- readRes{err: sErr}
 			return
 		}
-		cp := append([]byte(nil), m.scanner.Bytes()...)
-		ch <- readRes{data: cp}
+		cp := append([]byte(nil), scanner.Bytes()...)
+		readCh <- readRes{data: cp}
 	}()
 
-	select {
-	case <-ctx.Done():
-		m.stopLocked()
-		return nil, ctx.Err()
-	case r := <-ch:
-		if r.err != nil {
+	writeDone := false
+	for {
+		select {
+		case <-ctx.Done():
 			m.stopLocked()
-			return nil, r.err
+			return nil, ctx.Err()
+		case wErr := <-writeErrCh:
+			writeDone = true
+			if wErr != nil {
+				m.stopLocked()
+				return nil, fmt.Errorf("write to speech worker: %w", wErr)
+			}
+			writeErrCh = nil // don't re-select on nil channel
+		case r := <-readCh:
+			if !writeDone {
+				// Worker responded/exited before write finished; check for write completion briefly.
+				select {
+				case <-writeErrCh:
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
+			if r.err != nil {
+				detail := ""
+				if stderrTail != nil {
+					detail = tailLines(stderrTail.String(), 4)
+				}
+				m.stopLocked()
+				if detail != "" {
+					return nil, fmt.Errorf("%w (%s)", r.err, detail)
+				}
+				return nil, r.err
+			}
+			trimmed := bytes.TrimSpace(r.data)
+			if len(trimmed) == 0 || trimmed[0] != '{' {
+				// Guard against protocol desync: recycle worker so next request starts clean.
+				m.stopLocked()
+				preview := string(trimmed)
+				if len(preview) > 120 {
+					preview = preview[:120] + "…"
+				}
+				return nil, fmt.Errorf("speech worker emitted non-JSON protocol line (%q); worker recycled", preview)
+			}
+			m.idleTimer = time.AfterFunc(workerIdleTTL, func() {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				m.stopLocked()
+			})
+			return trimmed, nil
 		}
-		m.idleTimer = time.AfterFunc(workerIdleTTL, func() {
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			m.stopLocked()
-		})
-		return r.data, nil
 	}
 }
 
@@ -608,12 +651,15 @@ func (m *Manager) ensureWorkerLocked(ctx context.Context) error {
 	}
 
 	cmd := exec.Command(m.venvPython(), "-u", m.workerScriptPath(), m.modelsDir)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	env := append([]string(nil), os.Environ()...)
 	env = append(env, "PYTHONUNBUFFERED=1")
 	if ldPath := m.buildCUDALibraryPath(); ldPath != "" {
 		env = setEnvVar(env, "LD_LIBRARY_PATH", ldPath)
 	}
 	cmd.Env = env
+	stderrTail := newRingTailWriter(4096)
+	cmd.Stderr = stderrTail
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -651,30 +697,41 @@ func (m *Manager) ensureWorkerLocked(ctx context.Context) error {
 		readyCh <- nil
 	}()
 
+	killStartup := func() {
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	}
+
 	select {
 	case <-ctx.Done():
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		killStartup()
 		return ctx.Err()
 	case err := <-readyCh:
 		if err != nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
+			killStartup()
+			if detail := tailLines(stderrTail.String(), 4); detail != "" {
+				return fmt.Errorf("%w (%s)", err, detail)
+			}
 			return err
 		}
 	case <-time.After(15 * time.Second):
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		killStartup()
 		return errors.New("timed out waiting for speech worker startup")
 	}
 
 	m.cmd = cmd
 	m.stdin = stdin
 	m.scanner = scanner
+	m.stderrTail = stderrTail
+	m.workerRunning.Store(true)
 	return nil
 }
 
 func (m *Manager) stopLocked() {
+	m.workerRunning.Store(false)
 	if m.idleTimer != nil {
 		m.idleTimer.Stop()
 		m.idleTimer = nil
@@ -685,12 +742,14 @@ func (m *Manager) stopLocked() {
 	}
 	if m.cmd != nil {
 		if m.cmd.Process != nil {
+			_ = syscall.Kill(-m.cmd.Process.Pid, syscall.SIGKILL)
 			_ = m.cmd.Process.Kill()
 		}
 		_ = m.cmd.Wait()
 		m.cmd = nil
 	}
 	m.scanner = nil
+	m.stderrTail = nil
 }
 
 func downloadFileAtomic(ctx context.Context, rawURL, dest string) error {
@@ -796,4 +855,38 @@ func tailLines(s string, max int) string {
 		return strings.TrimSpace(s)
 	}
 	return strings.Join(lines[len(lines)-max:], "\n")
+}
+
+// ringTailWriter keeps the most recent max bytes written to it safely across goroutines.
+type ringTailWriter struct {
+	mu  sync.Mutex
+	buf []byte
+	max int
+}
+
+func newRingTailWriter(max int) *ringTailWriter {
+	if max <= 0 {
+		max = 4096
+	}
+	return &ringTailWriter{max: max}
+}
+
+func (w *ringTailWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(p) >= w.max {
+		w.buf = append(w.buf[:0], p[len(p)-w.max:]...)
+		return len(p), nil
+	}
+	w.buf = append(w.buf, p...)
+	if len(w.buf) > w.max {
+		w.buf = append(w.buf[:0], w.buf[len(w.buf)-w.max:]...)
+	}
+	return len(p), nil
+}
+
+func (w *ringTailWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return string(w.buf)
 }
