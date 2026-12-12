@@ -117,10 +117,18 @@ const state = {
   webCrawlJobs: [],
   /** @type {any} */
   webPreview: null,
+  /** @type {any} */
+  intakeCaps: null,
+  /** @type {File[]} */
+  intakeQueuedFiles: [],
+  /** @type {any[]} */
+  visionJobs: [],
 };
 
 /** @type {number | undefined} */
 let webCrawlPollTimer;
+/** @type {number | undefined} */
+let visionJobsPollTimer;
 
 /** @param {string} id @returns {HTMLElement} */
 function byId(id) {
@@ -2175,6 +2183,180 @@ function bindEvents() {
     }
   });
 
+  /* ---- Universal Vivid File Dropzone Events ---- */
+  const renderIntakeQueuedFiles = () => {
+    const wrap = byId("kb-intake-queued");
+    const uploadBtn = /** @type {HTMLButtonElement} */ (byId("kbcc-intake-upload-btn"));
+    const clearBtn = byId("kb-intake-clear-btn");
+    if (state.intakeQueuedFiles.length === 0) {
+      wrap.classList.add("hidden");
+      clearBtn.classList.add("hidden");
+      uploadBtn.disabled = true;
+      uploadBtn.textContent = "Process & Ingest Files";
+      replaceChildren(wrap);
+      return;
+    }
+    wrap.classList.remove("hidden");
+    clearBtn.classList.remove("hidden");
+    uploadBtn.disabled = false;
+    uploadBtn.textContent = `Process & Ingest ${state.intakeQueuedFiles.length} File${state.intakeQueuedFiles.length === 1 ? "" : "s"}`;
+    replaceChildren(
+      wrap,
+      ...state.intakeQueuedFiles.map((f, idx) =>
+        el(
+          "span",
+          { className: "pill pill-info", style: "gap:6px;" },
+          `${f.name} (${formatBytes(f.size)})`,
+          el(
+            "button",
+            {
+              type: "button",
+              className: "session-icon-btn",
+              style: "padding:0 3px;color:inherit;",
+              title: "Remove from batch",
+              onClick: () => {
+                state.intakeQueuedFiles.splice(idx, 1);
+                renderIntakeQueuedFiles();
+              },
+            },
+            "×"
+          )
+        )
+      )
+    );
+  };
+
+  /** @param {FileList | File[]} fileList */
+  const enqueueIntakeFiles = (fileList) => {
+    for (const f of Array.from(fileList || [])) {
+      if (state.intakeQueuedFiles.length >= 20) {
+        showToast("Maximum 20 files per upload batch.", "info");
+        break;
+      }
+      if (!state.intakeQueuedFiles.some((q) => q.name === f.name && q.size === f.size)) {
+        state.intakeQueuedFiles.push(f);
+      }
+    }
+    renderIntakeQueuedFiles();
+  };
+
+  const kbDropzone = byId("kb-file-dropzone");
+  const kbFilesInput = /** @type {HTMLInputElement} */ (byId("kbcc-intake-files"));
+  kbDropzone.addEventListener("click", () => kbFilesInput.click());
+  kbDropzone.addEventListener("keydown", (e) => {
+    const ke = /** @type {KeyboardEvent} */ (e);
+    if (ke.key === "Enter" || ke.key === " ") {
+      ke.preventDefault();
+      kbFilesInput.click();
+    }
+  });
+  kbDropzone.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    kbDropzone.classList.add("dragover");
+  });
+  kbDropzone.addEventListener("dragleave", () => kbDropzone.classList.remove("dragover"));
+  kbDropzone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    kbDropzone.classList.remove("dragover");
+    const de = /** @type {DragEvent} */ (e);
+    if (de.dataTransfer?.files) {
+      enqueueIntakeFiles(de.dataTransfer.files);
+    }
+  });
+  kbFilesInput.addEventListener("change", () => {
+    if (kbFilesInput.files) {
+      enqueueIntakeFiles(kbFilesInput.files);
+      kbFilesInput.value = "";
+    }
+  });
+  byId("kb-intake-clear-btn").addEventListener("click", () => {
+    state.intakeQueuedFiles = [];
+    renderIntakeQueuedFiles();
+  });
+
+  byId("kbcc-intake-upload-btn").addEventListener("click", async () => {
+    if (state.intakeQueuedFiles.length === 0) return;
+    const btn = /** @type {HTMLButtonElement} */ (byId("kbcc-intake-upload-btn"));
+    const colEl = /** @type {HTMLInputElement} */ (byId("kbcc-intake-collection"));
+    const polEl = /** @type {HTMLSelectElement} */ (byId("kbcc-intake-policy"));
+    const visEl = /** @type {HTMLInputElement} */ (byId("kbcc-intake-vision"));
+    const resWrap = byId("kbcc-intake-results");
+
+    const fd = new FormData();
+    fd.append("collection", colEl.value.trim() || state.kbActiveTopic || "general");
+    fd.append("storage_policy", polEl.value || "auto");
+    fd.append("vision_pass", visEl.checked ? "true" : "false");
+    for (const f of state.intakeQueuedFiles) {
+      fd.append("files", f, f.name);
+    }
+
+    btn.disabled = true;
+    btn.textContent = "Processing files…";
+    try {
+      const resp = await api.uploadKnowledgeFiles(fd);
+      const reports = resp.reports || [];
+      state.intakeQueuedFiles = [];
+      renderIntakeQueuedFiles();
+      resWrap.classList.remove("hidden");
+      replaceChildren(
+        resWrap,
+        ...reports.map((/** @type {any} */ r) => {
+          if (r.error) {
+            return el("div", { className: "msg msg-error small" }, `${r.filename}: ${r.error}`);
+          }
+          const sizeMeta =
+            r.storage_mode === "reduced" && r.original_bytes > 0
+              ? `${formatBytes(r.original_bytes)} → ${formatBytes(r.reduced_bytes)} Markdown (reduced via ${r.extractor})`
+              : `${formatBytes(r.original_bytes)} preserved vivid (${r.extractor})`;
+          return el(
+            "div",
+            { className: "memory-record-card", style: "margin-bottom:0;" },
+            r.preview_url
+              ? el("img", { className: "memory-record-thumb", src: r.preview_url, alt: r.title || r.filename })
+              : null,
+            el(
+              "div",
+              { style: "flex:1;min-width:0;" },
+              el(
+                "div",
+                { className: "status-row", style: "flex-wrap:wrap;gap:6px;" },
+                el("strong", null, r.title || r.filename),
+                el(
+                  "div",
+                  { className: "connector-pills" },
+                  pill(r.storage_mode || "reduced", r.storage_mode === "vivid" ? "purple" : "ok"),
+                  pill(r.category || "text", "info"),
+                  r.vision_job_id ? pill(`vision pass: ${r.vision_model || "queued"}`, "warn") : null
+                )
+              ),
+              el("div", { className: "muted small", style: "margin-top:3px;" }, sizeMeta),
+              ...(r.notes || []).map((/** @type {string} */ n) => el("div", { className: "muted small" }, n)),
+              r.asset_url
+                ? el(
+                    "div",
+                    { style: "margin-top:6px;" },
+                    el("a", { href: r.asset_url, target: "_blank", rel: "noreferrer", className: "btn btn-secondary btn-sm" }, "Open Vivid Original")
+                  )
+                : null
+            )
+          );
+        })
+      );
+      const okCount = reports.filter((r) => !r.error).length;
+      const visionCount = reports.filter((r) => r.vision_job_id).length;
+      showToast(
+        visionCount > 0
+          ? `Ingested ${okCount} file(s) — Vision 2nd pass queued for ${visionCount} item(s)!`
+          : `Ingested ${okCount} file(s) into "${colEl.value.trim() || state.kbActiveTopic || "general"}".`,
+        "ok"
+      );
+      await loadKBControlCenterData();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "File upload failed", "err");
+      renderIntakeQueuedFiles();
+    }
+  });
+
   byId("kbcc-docs-filter").addEventListener("input", (e) => {
     state.kbDocsFilter = /** @type {HTMLInputElement} */ (e.target).value;
     renderKBCCDocs();
@@ -2356,18 +2538,22 @@ function scheduleWebCrawlPollIfNeeded() {
 
 async function loadKBControlCenterData() {
   try {
-    const [colRes, docsRes, credRes, jobsRes, wgRes] = await Promise.all([
+    const [colRes, docsRes, credRes, jobsRes, wgRes, capsRes, visRes] = await Promise.all([
       api.knowledgeCollections(),
       api.knowledgeDocuments(state.kbActiveTopic),
       api.listCredentials(),
       api.listWebCrawlJobs(),
       api.wireguardStatus().catch(() => ({ wireguard: null })),
+      api.intakeCapabilities().catch(() => ({ capabilities: null })),
+      api.listVisionIntakeJobs().catch(() => ({ jobs: [] })),
     ]);
     state.kbCollections = colRes.collections || [];
     state.kbDocs = docsRes.documents || [];
     state.credentials = credRes.credentials || [];
     state.webCrawlJobs = jobsRes.jobs || [];
     state.wireguard = wgRes?.wireguard || null;
+    state.intakeCaps = capsRes?.capabilities || null;
+    state.visionJobs = visRes?.jobs || [];
 
     if (state.kbActiveTopic && !state.kbCollections.some((c) => c.name === state.kbActiveTopic)) {
       state.kbActiveTopic = "";
@@ -2375,10 +2561,40 @@ async function loadKBControlCenterData() {
     renderStudioKBTopicSelector();
     updateTopbarCrawlPill();
     scheduleWebCrawlPollIfNeeded();
+    scheduleVisionJobsPollIfNeeded();
     renderKBControlCenter();
   } catch (err) {
     showToast(err instanceof Error ? err.message : "Failed to load Knowledge Base Control Center", "err");
   }
+}
+
+function scheduleVisionJobsPollIfNeeded() {
+  const active = state.visionJobs.some((j) => j.status === "queued" || j.status === "running");
+  if (!active) {
+    if (visionJobsPollTimer) {
+      window.clearTimeout(visionJobsPollTimer);
+      visionJobsPollTimer = undefined;
+    }
+    return;
+  }
+  if (visionJobsPollTimer) return;
+  visionJobsPollTimer = window.setTimeout(async () => {
+    visionJobsPollTimer = undefined;
+    try {
+      const res = await api.listVisionIntakeJobs();
+      const prevActive = state.visionJobs.some((j) => j.status === "queued" || j.status === "running");
+      state.visionJobs = res.jobs || [];
+      renderKBIntakeCapabilitiesAndVisionJobs();
+      const stillActive = state.visionJobs.some((j) => j.status === "queued" || j.status === "running");
+      if (prevActive && !stillActive) {
+        await loadKBControlCenterData();
+      } else if (stillActive) {
+        scheduleVisionJobsPollIfNeeded();
+      }
+    } catch {
+      scheduleVisionJobsPollIfNeeded();
+    }
+  }, 2500);
 }
 
 function renderKBControlCenter() {
@@ -2386,8 +2602,64 @@ function renderKBControlCenter() {
   renderKBCCCredentials();
   renderKBWebPreview();
   renderKBWebJobs();
+  renderKBIntakeCapabilitiesAndVisionJobs();
   renderKBSearchResults();
   renderKBCCDocs();
+}
+
+function renderKBIntakeCapabilitiesAndVisionJobs() {
+  const capsWrap = byId("kbcc-intake-caps");
+  const c = state.intakeCaps;
+  if (c) {
+    const items = [];
+    if (c.pandoc) items.push(pill("pandoc ✓", "ok"));
+    if (c.pdftotext) items.push(pill("PDF text+figs ✓", "ok"));
+    if (c.mutool) items.push(pill("MuPDF (EPUB/MOBI) ✓", "ok"));
+    if (c.libreoffice) items.push(pill("LibreOffice (.doc) ✓", "ok"));
+    if (c.stl_builtin) items.push(pill("3D STL render ✓", "ok"));
+    if (c.vision_available && c.vision_model) {
+      items.push(pill(`Vision 2nd pass: ${c.vision_model}`, "purple"));
+      byId("kbcc-intake-vision-label").textContent = `Run Vision Model 2nd Pass with ${c.vision_model} on images, PDF figures & 3D STL renders`;
+    } else {
+      items.push(pill("Vision model: none installed", "warn"));
+    }
+    replaceChildren(capsWrap, ...items);
+  }
+
+  const jobsWrap = byId("kbcc-vision-jobs-list");
+  byId("kbcc-vision-jobs-count").textContent = `${state.visionJobs.length} job(s)`;
+  const activeCnt = state.visionJobs.filter((j) => j.status === "queued" || j.status === "running").length;
+  const subVis = document.getElementById("kb-subtab-vision-count");
+  if (subVis) {
+    if (activeCnt > 0) {
+      subVis.textContent = `${activeCnt} vision`;
+      subVis.classList.remove("hidden");
+    } else {
+      subVis.classList.add("hidden");
+    }
+  }
+
+  if (state.visionJobs.length === 0) {
+    replaceChildren(jobsWrap, el("div", { className: "muted small" }, "No Vision 2nd-pass jobs yet. Drop an image, PDF, or 3D .stl file above."));
+    return;
+  }
+  replaceChildren(
+    jobsWrap,
+    ...state.visionJobs.slice(0, 8).map((/** @type {any} */ j) => {
+      const sv = j.status === "succeeded" ? "ok" : j.status === "failed" ? "err" : j.status === "cancelled" ? "warn" : "info";
+      return el(
+        "div",
+        { className: "profile-item" },
+        el(
+          "div",
+          { className: "status-row" },
+          el("strong", { className: "small" }, j.name || "Vision 2nd Pass"),
+          pill(j.status || "unknown", sv)
+        ),
+        el("div", { className: "muted small", style: "margin-top:3px;" }, j.error ? `Error: ${j.error}` : j.message || "")
+      );
+    })
+  );
 }
 
 function renderKBCCTopics() {
@@ -2465,6 +2737,7 @@ function renderKBCCTopics() {
           /** @type {HTMLInputElement} */ (byId("kbcc-web-collection")).value = c.name;
           /** @type {HTMLInputElement} */ (byId("kbcc-note-collection")).value = c.name;
           /** @type {HTMLInputElement} */ (byId("kbcc-folder-collection")).value = c.name;
+          /** @type {HTMLInputElement} */ (byId("kbcc-intake-collection")).value = c.name;
           void loadKBControlCenterData();
         },
       },
@@ -3033,6 +3306,7 @@ function renderKBCCDocs() {
         "tbody",
         null,
         ...visible.map((/** @type {any} */ d) => {
+          const isVividAsset = typeof d.source_ref === "string" && d.source_ref.startsWith("/api/v1/knowledge/assets/");
           const sourceNode =
             d.source_type === "web" && d.source_ref
               ? el(
@@ -3048,6 +3322,18 @@ function renderKBCCDocs() {
                     },
                     d.source_ref
                   )
+                )
+              : isVividAsset
+              ? el(
+                  "div",
+                  { style: "display:flex;align-items:center;gap:8px;margin-top:4px;" },
+                  el("img", {
+                    src: d.source_ref.includes("?") ? d.source_ref : `${d.source_ref}?variant=preview`,
+                    alt: d.title,
+                    style: "width:42px;height:42px;object-fit:cover;border-radius:6px;border:1px solid var(--border);",
+                    onError: (e) => { /** @type {HTMLElement} */ (e.currentTarget).style.display = "none"; },
+                  }),
+                  el("a", { href: d.source_ref.split("?")[0], target: "_blank", rel: "noreferrer", className: "md-link small" }, "Open Vivid File")
                 )
               : el("div", { className: "muted small" }, d.source_ref || d.source_type || "note");
 

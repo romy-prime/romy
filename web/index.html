@@ -234,7 +234,8 @@
             <span class="ws-tab-count" id="kb-subtab-jobs-count">0</span>
           </button>
           <button type="button" class="kb-subtab" data-kb-tab="add" role="tab" aria-selected="false">
-            ✎ Add Note / Import Folder
+            ✎ Drop Files / Add Note
+            <span class="ws-tab-count hidden" id="kb-subtab-vision-count">0</span>
           </button>
         </div>
 
@@ -363,9 +364,67 @@
           </div>
         </div>
 
-        <!-- KB SUB-PAGE 3: ADD MANUAL NOTE OR IMPORT LOCAL FOLDER -->
+        <!-- KB SUB-PAGE 3: UNIVERSAL VIVID FILE DROPZONE, MANUAL NOTE & LOCAL FOLDER -->
         <div class="kb-tab-panel" id="kb-panel-add">
           <div class="conn-grid">
+            <div class="kb-cc-col">
+              <!-- Universal Vivid Multi-Format File Dropzone -->
+              <div class="card">
+                <div class="card-header">
+                  <h3>Drop Files ("Vivid" &amp; Reduced Intake)</h3>
+                  <span class="pill pill-purple">PDF · EPUB · MOBI · DOCX · STL · Images · MD</span>
+                </div>
+                <p class="muted small" style="margin:0 0 10px 0;">
+                  Drop Markdown clips, PDFs, e-books (<code>.epub</code>/<code>.mobi</code>), Word docs (<code>.docx</code>/<code>.doc</code>/<code>.odt</code>), images, or 3D <code>.stl</code> meshes. Text-heavy docs reduce cleanly to searchable Markdown; images, PDFs, and 3D STLs stay <strong>vivid</strong> with WebP/3D previews and an automatic <strong>Vision Model 2nd Pass</strong>.
+                </p>
+
+                <div id="kbcc-intake-caps" class="connector-pills" style="margin-bottom:10px;"></div>
+
+                <div id="kb-file-dropzone" class="wg-dropzone" tabindex="0" role="button" aria-label="Drop files here or click to select">
+                  <strong>Drop up to 20 files here (MD, PDF, EPUB, MOBI, DOCX, DOC, STL, PNG/JPG/WebP)</strong>
+                  <span class="muted small">or click to browse and multi-select from Downloads or anywhere</span>
+                  <input id="kbcc-intake-files" type="file" multiple class="hidden" accept=".md,.markdown,.txt,.rst,.html,.htm,.pdf,.epub,.mobi,.azw3,.docx,.doc,.odt,.rtf,.stl,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.svg,.csv,.json,.yaml,.yml,.go,.py,.cpp,.c,.h,.rs,.js,.ts,.sh,.ebuild" />
+                </div>
+
+                <div id="kb-intake-queued" class="wg-queued-list hidden"></div>
+
+                <div class="inline-field" style="margin-top:12px;">
+                  <div class="field">
+                    <label for="kbcc-intake-collection">Target Topic KB</label>
+                    <input id="kbcc-intake-collection" list="kbcc-collections-datalist" type="text" value="general" placeholder="e.g. gentoo-handbook, 3d-parts" />
+                  </div>
+                  <div class="field">
+                    <label for="kbcc-intake-policy">Storage Policy</label>
+                    <select id="kbcc-intake-policy">
+                      <option value="auto" selected>Auto (reduce text docs, keep vivid media/PDF/STL)</option>
+                      <option value="vivid">Vivid (always preserve original files + previews)</option>
+                      <option value="reduced">Reduced (compact searchable Markdown only)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <label class="checkbox-label" style="margin-bottom:12px;">
+                  <input type="checkbox" id="kbcc-intake-vision" checked />
+                  <span id="kbcc-intake-vision-label">Run Vision Model 2nd Pass on images, PDF figures &amp; 3D STL renders</span>
+                </label>
+
+                <div class="form-actions">
+                  <button type="button" class="btn btn-secondary btn-sm hidden" id="kb-intake-clear-btn">Clear Selection</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="kbcc-intake-upload-btn" disabled>Process &amp; Ingest Files</button>
+                </div>
+
+                <div id="kbcc-intake-results" class="kb-search-results hidden"></div>
+
+                <div class="kb-subsection" id="kbcc-vision-jobs-wrap">
+                  <div class="status-row" style="margin-bottom:6px;">
+                    <strong class="small">Vision 2nd-Pass Queue</strong>
+                    <span class="muted small" id="kbcc-vision-jobs-count">0 jobs</span>
+                  </div>
+                  <div id="kbcc-vision-jobs-list"></div>
+                </div>
+              </div>
+            </div>
+
             <div class="kb-cc-col">
               <div class="card">
                 <div class="card-header">
@@ -388,7 +447,7 @@
                   </div>
                   <div class="field">
                     <label for="kbcc-note-content">Content</label>
-                    <textarea id="kbcc-note-content" rows="10" placeholder="Paste documentation, command output, or curated reference text…" required></textarea>
+                    <textarea id="kbcc-note-content" rows="7" placeholder="Paste documentation, command output, or curated reference text…" required></textarea>
                   </div>
                   <div class="form-actions">
                     <span class="muted small">Line- &amp; heading-aware indexed automatically in <code>romy-know</code>.</span>
@@ -396,21 +455,16 @@
                   </div>
                 </form>
               </div>
-            </div>
 
-            <div class="kb-cc-col">
-              <div class="card">
-                <div class="card-header">
-                  <h3>Import Local Folder of Docs</h3>
-                  <span class="pill pill-purple">.md · .txt · .html · code</span>
-                </div>
-                <p class="muted small" style="margin:0 0 12px 0;">
-                  Point Romy at any readable local directory (e.g. saved Gentoo Handbook HTML/markdown files or project docs) to batch-ingest all supported text files into a Topic Knowledge Base.
-                </p>
-                <form id="kbcc-folder-form">
+              <details class="card kb-collapsible">
+                <summary class="kb-collapsible-summary">
+                  <strong>Import Local Server Folder of Docs</strong>
+                  <span class="muted small">Batch-scan a readable directory on disk</span>
+                </summary>
+                <form id="kbcc-folder-form" style="margin-top:12px;">
                   <div class="field">
                     <label for="kbcc-folder-path">Local Folder Path</label>
-                    <input id="kbcc-folder-path" type="text" placeholder="/home/h3x/Documents/gentoo-handbook" required />
+                    <input id="kbcc-folder-path" type="text" placeholder="/home/ai_ssd/kb-imports/gentoo-handbook" required />
                   </div>
                   <div class="field">
                     <label for="kbcc-folder-collection">Target Topic KB</label>
@@ -426,7 +480,7 @@
                   </div>
                 </form>
                 <div id="kbcc-folder-result" class="kb-preview-box hidden"></div>
-              </div>
+              </details>
             </div>
           </div>
         </div>

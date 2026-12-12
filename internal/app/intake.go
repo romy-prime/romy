@@ -1,0 +1,560 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"romy/internal/intake"
+	"romy/internal/jobs"
+	"romy/internal/memory"
+)
+
+// VividAssetMeta stores non-secret metadata for one preserved vivid file
+// (original STL, PDF, or image + optional fast WebP/PNG preview).
+type VividAssetMeta struct {
+	ID            string    `json:"id"`
+	Filename      string    `json:"filename"`
+	MIMEType      string    `json:"mime_type"`
+	PreviewMIME   string    `json:"preview_mime,omitempty"`
+	HasOriginal   bool      `json:"has_original"`
+	HasPreview    bool      `json:"has_preview"`
+	DocumentID    string    `json:"document_id,omitempty"`
+	Collection    string    `json:"collection,omitempty"`
+	Category      string    `json:"category"`
+	StorageMode   string    `json:"storage_mode"`
+	OriginalBytes int64     `json:"original_bytes"`
+	PreviewBytes  int64     `json:"preview_bytes,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// IntakeUploadFile represents one raw uploaded file passed to KnowledgeIntakeUpload.
+type IntakeUploadFile struct {
+	Filename string
+	Data     []byte
+}
+
+// IntakeFileReport describes the outcome of processing one uploaded file.
+type IntakeFileReport struct {
+	Filename      string   `json:"filename"`
+	DocumentID    string   `json:"document_id,omitempty"`
+	Title         string   `json:"title"`
+	Collection    string   `json:"collection"`
+	Category      string   `json:"category"`
+	StorageMode   string   `json:"storage_mode"` // vivid, reduced
+	Extractor     string   `json:"extractor"`
+	OriginalBytes int64    `json:"original_bytes"`
+	ReducedBytes  int64    `json:"reduced_bytes"`
+	Changed       bool     `json:"changed"`
+	AssetID       string   `json:"asset_id,omitempty"`
+	AssetURL      string   `json:"asset_url,omitempty"`
+	PreviewURL    string   `json:"preview_url,omitempty"`
+	VisualCount   int      `json:"visual_count"`
+	VisionJobID   string   `json:"vision_job_id,omitempty"`
+	VisionModel   string   `json:"vision_model,omitempty"`
+	Notes         []string `json:"notes,omitempty"`
+	Error         string   `json:"error,omitempty"`
+}
+
+func (s *Service) knowledgeAssetsDir() string {
+	if s == nil || strings.TrimSpace(s.stateDir) == "" {
+		return ""
+	}
+	return filepath.Join(s.stateDir, "knowledge-assets")
+}
+
+// IntakeCapabilities reports available document/e-book/PDF/3D converters AND
+// the best locally installed Ollama vision model for Romy's Vision 2nd Pass.
+func (s *Service) IntakeCapabilities(ctx context.Context) intake.ToolCapabilities {
+	caps := intake.DetectCapabilities()
+	if backendID, _, model, ok := s.findVisionModel(ctx); ok {
+		caps.VisionAvailable = true
+		caps.VisionModel = model
+		caps.VisionBackendID = backendID
+	}
+	return caps
+}
+
+func (s *Service) findVisionModel(ctx context.Context) (backendID, endpoint, model string, ok bool) {
+	if s == nil {
+		return "", "", "", false
+	}
+	cat := s.ModelCatalogue(ctx)
+	backendsByID := map[string]struct {
+		endpoint string
+		target   string
+		enabled  bool
+	}{}
+	for _, b := range s.Backends() {
+		if b.Provider == "ollama" && b.Enabled && s.IsManagedBackend(b.ID) {
+			backendsByID[b.ID] = struct {
+				endpoint string
+				target   string
+				enabled  bool
+			}{endpoint: strings.TrimRight(b.BaseURL, "/"), target: strings.ToLower(b.ExecutionTarget), enabled: true}
+		}
+	}
+
+	bestScore := -1
+	for _, entry := range cat.Entries {
+		for _, art := range entry.Artifacts {
+			for _, inst := range art.Installations {
+				if inst.Provider != "ollama" {
+					continue
+				}
+				bInfo, found := backendsByID[inst.BackendID]
+				if !found || !bInfo.enabled || bInfo.endpoint == "" {
+					continue
+				}
+				score := visionModelScore(inst.ModelID, bInfo.target)
+				if score > bestScore {
+					bestScore = score
+					backendID = inst.BackendID
+					endpoint = bInfo.endpoint
+					model = inst.ModelID
+					ok = true
+				}
+			}
+		}
+	}
+	return backendID, endpoint, model, ok
+}
+
+func visionModelScore(modelID, execTarget string) int {
+	low := strings.ToLower(strings.TrimSpace(modelID))
+	score := -1
+	switch {
+	case strings.Contains(low, "granite3.2-vision"):
+		score = 100
+	case strings.Contains(low, "qwen2.5vl") || strings.Contains(low, "qwen2-vl") || strings.Contains(low, "llama3.2-vision"):
+		score = 95
+	case strings.Contains(low, "minicpm-v") || strings.Contains(low, "llava") || strings.Contains(low, "bakllava") || strings.Contains(low, "pixtral") || strings.Contains(low, "moondream"):
+		score = 85
+	case strings.Contains(low, "vision") || strings.Contains(low, "-vl"):
+		score = 80
+	case strings.HasPrefix(low, "gemma3:") && !strings.Contains(low, ":1b"):
+		score = 70
+	default:
+		return -1
+	}
+	if strings.Contains(execTarget, "cuda") || strings.Contains(execTarget, "gpu") {
+		score += 10
+	}
+	return score
+}
+
+func newAssetID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return "kasset-" + hex.EncodeToString(b[:])
+}
+
+func (s *Service) saveVividAsset(ctx context.Context, processed intake.ProcessedFile, rawOriginal []byte, docID, collection string) (VividAssetMeta, error) {
+	dir := s.knowledgeAssetsDir()
+	if dir == "" {
+		return VividAssetMeta{}, errors.New("asset directory unavailable")
+	}
+	id := newAssetID()
+	assetDir := filepath.Join(dir, id)
+	if err := os.MkdirAll(assetDir, 0o700); err != nil {
+		return VividAssetMeta{}, err
+	}
+
+	meta := VividAssetMeta{
+		ID:            id,
+		Filename:      processed.Filename,
+		MIMEType:      guessAssetMIME(processed.Ext),
+		DocumentID:    docID,
+		Collection:    collection,
+		Category:      processed.Category,
+		StorageMode:   processed.StorageMode,
+		OriginalBytes: int64(len(rawOriginal)),
+		CreatedAt:     time.Now().UTC(),
+	}
+
+	if processed.KeepOriginal && len(rawOriginal) > 0 {
+		if err := os.WriteFile(filepath.Join(assetDir, "original"), rawOriginal, 0o600); err != nil {
+			return VividAssetMeta{}, err
+		}
+		meta.HasOriginal = true
+	}
+
+	if len(processed.Visuals) > 0 && len(processed.Visuals[0].Data) > 0 {
+		previewBytes, previewMIME := intake.ConvertToWebP(ctx, processed.Visuals[0].Data, processed.Visuals[0].MIMEType)
+		if err := os.WriteFile(filepath.Join(assetDir, "preview"), previewBytes, 0o600); err == nil {
+			meta.HasPreview = true
+			meta.PreviewMIME = previewMIME
+			meta.PreviewBytes = int64(len(previewBytes))
+		}
+	}
+
+	rawMeta, _ := json.MarshalIndent(meta, "", "  ")
+	if err := os.WriteFile(filepath.Join(assetDir, "meta.json"), rawMeta, 0o600); err != nil {
+		return VividAssetMeta{}, err
+	}
+	return meta, nil
+}
+
+// OpenKnowledgeAsset locates a stored vivid asset (original or WebP/PNG preview).
+func (s *Service) OpenKnowledgeAsset(assetID, variant string) (meta VividAssetMeta, filePath, contentType string, err error) {
+	assetID = strings.TrimSpace(assetID)
+	if !strings.HasPrefix(assetID, "kasset-") || strings.ContainsAny(assetID, `/\..`) {
+		return meta, "", "", errors.New("invalid asset id")
+	}
+	dir := s.knowledgeAssetsDir()
+	if dir == "" {
+		return meta, "", "", errors.New("asset directory unavailable")
+	}
+	assetDir := filepath.Join(dir, assetID)
+	rawMeta, err := os.ReadFile(filepath.Join(assetDir, "meta.json"))
+	if err != nil {
+		return meta, "", "", errors.New("knowledge asset not found")
+	}
+	if err := json.Unmarshal(rawMeta, &meta); err != nil {
+		return meta, "", "", errors.New("corrupt knowledge asset metadata")
+	}
+	if strings.EqualFold(strings.TrimSpace(variant), "preview") && meta.HasPreview {
+		ct := meta.PreviewMIME
+		if ct == "" {
+			ct = "image/webp"
+		}
+		return meta, filepath.Join(assetDir, "preview"), ct, nil
+	}
+	if meta.HasOriginal {
+		ct := meta.MIMEType
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
+		return meta, filepath.Join(assetDir, "original"), ct, nil
+	}
+	if meta.HasPreview {
+		return meta, filepath.Join(assetDir, "preview"), meta.PreviewMIME, nil
+	}
+	return meta, "", "", errors.New("knowledge asset file missing")
+}
+
+func guessAssetMIME(ext string) string {
+	switch strings.ToLower(ext) {
+	case ".pdf":
+		return "application/pdf"
+	case ".stl":
+		return "model/stl"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	case ".svg":
+		return "image/svg+xml"
+	case ".epub":
+		return "application/epub+zip"
+	case ".docx":
+		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	case ".md", ".txt":
+		return "text/plain; charset=utf-8"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+// KnowledgeIntakeUpload processes 1..20 dropped files of any supported format
+// (Markdown, HTML, PDF, EPUB, MOBI, DOCX, DOC, ODT, RTF, images, STL 3D meshes),
+// applies the vivid-vs-reduced storage policy, indexes Pass 1 immediately into
+// romy-know, and kicks off an async Vision Model 2nd Pass when visual frames
+// are present and a local vision model is installed.
+func (s *Service) KnowledgeIntakeUpload(ctx context.Context, collection, storagePolicy string, visionPass bool, files []IntakeUploadFile) ([]IntakeFileReport, error) {
+	eng := s.memoryEngine()
+	if eng == nil || eng.Know() == nil {
+		return nil, errors.New("knowledge subsystem is not initialized")
+	}
+	if len(files) == 0 {
+		return nil, errors.New("no files uploaded")
+	}
+	col := strings.TrimSpace(collection)
+	if col == "" {
+		col = "general"
+	}
+	if createdCol, err := eng.Know().UpsertCollection(memory.KnowledgeCollectionInput{
+		Name:        col,
+		DisplayName: col,
+	}); err == nil && createdCol.Name != "" {
+		col = createdCol.Name
+	}
+
+	visionBackendID, visionEndpoint, visionModel, hasVision := "", "", "", false
+	if visionPass {
+		visionBackendID, visionEndpoint, visionModel, hasVision = s.findVisionModel(ctx)
+	}
+
+	reports := make([]IntakeFileReport, 0, len(files))
+	for _, f := range files {
+		rep := IntakeFileReport{
+			Filename:      f.Filename,
+			Collection:    col,
+			OriginalBytes: int64(len(f.Data)),
+		}
+		processed, err := intake.Process(ctx, f.Filename, f.Data, storagePolicy, visionPass)
+		if err != nil {
+			rep.Error = err.Error()
+			reports = append(reports, rep)
+			continue
+		}
+
+		rep.Title = processed.Title
+		rep.Category = processed.Category
+		rep.StorageMode = processed.StorageMode
+		rep.Extractor = processed.Extractor
+		rep.ReducedBytes = processed.ReducedBytes
+		rep.VisualCount = len(processed.Visuals)
+		rep.Notes = append(rep.Notes, processed.Notes...)
+
+		// Save vivid original and/or fast preview thumbnail when applicable.
+		var assetMeta VividAssetMeta
+		if processed.KeepOriginal || len(processed.Visuals) > 0 {
+			if saved, aErr := s.saveVividAsset(ctx, processed, f.Data, "", col); aErr == nil {
+				assetMeta = saved
+				rep.AssetID = saved.ID
+				if saved.HasOriginal {
+					rep.AssetURL = "/api/v1/knowledge/assets/" + saved.ID
+				}
+				if saved.HasPreview {
+					rep.PreviewURL = "/api/v1/knowledge/assets/" + saved.ID + "?variant=preview"
+				}
+			}
+		}
+
+		sourceType := processed.StorageMode + ":" + processed.Category
+		sourceRef := processed.Filename
+		if rep.AssetURL != "" {
+			sourceRef = rep.AssetURL
+		} else if rep.PreviewURL != "" {
+			sourceRef = rep.PreviewURL
+		}
+
+		tags := []string{processed.Category, processed.StorageMode, strings.TrimPrefix(processed.Ext, ".")}
+		doc, changed, iErr := eng.Know().Ingest(memory.KnowledgeIngestInput{
+			Collection: col,
+			Title:      processed.Title,
+			Content:    processed.Markdown,
+			SourceType: sourceType,
+			SourceRef:  sourceRef,
+			Tags:       tags,
+			ChangeNote: fmt.Sprintf("Intake via %s (%s mode)", processed.Extractor, processed.StorageMode),
+			Provenance: "intake:" + processed.Extractor,
+		})
+		if iErr != nil {
+			rep.Error = iErr.Error()
+			reports = append(reports, rep)
+			continue
+		}
+		rep.DocumentID = doc.ID
+		rep.Changed = changed
+
+		// Trigger async Vision Model 2nd Pass if visual frames exist & vision model is ready.
+		if visionPass && len(processed.Visuals) > 0 {
+			if hasVision && s.Jobs != nil {
+				job, jErr := s.startVisionEnrichmentJob(doc.ID, col, processed, visionBackendID, visionEndpoint, visionModel)
+				if jErr == nil {
+					rep.VisionJobID = job.ID
+					rep.VisionModel = visionModel
+					rep.Notes = append(rep.Notes, fmt.Sprintf("Vision 2nd pass queued on %s (%d visual frame(s)).", visionModel, len(processed.Visuals)))
+				}
+			} else {
+				rep.Notes = append(rep.Notes, "No local vision model detected for 2nd-pass visual captioning (install granite3.2-vision or llava in Romy Manager).")
+			}
+		}
+
+		_ = assetMeta
+		reports = append(reports, rep)
+	}
+	return reports, nil
+}
+
+func (s *Service) startVisionEnrichmentJob(docID, collection string, processed intake.ProcessedFile, backendID, endpoint, model string) (jobs.Job, error) {
+	job, err := s.Jobs.Create(jobs.Job{
+		Type:      "knowledge.vision",
+		Name:      fmt.Sprintf("Vision 2nd Pass: %s", processed.Title),
+		BackendID: backendID,
+		Model:     model,
+		Status:    "queued",
+		Message:   fmt.Sprintf("Queued %d visual frame(s) for %s", len(processed.Visuals), model),
+	})
+	if err != nil {
+		return jobs.Job{}, err
+	}
+
+	frames := append([]intake.VisualFrame(nil), processed.Visuals...)
+	baseMarkdown := processed.Markdown
+	category := processed.Category
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		s.pullsMu.Lock()
+		s.pullCancels[job.ID] = cancel
+		s.pullsMu.Unlock()
+		defer func() {
+			cancel()
+			s.pullsMu.Lock()
+			delete(s.pullCancels, job.ID)
+			s.pullsMu.Unlock()
+		}()
+
+		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+			j.Status = "running"
+			j.StartedAt = time.Now().UTC()
+		})
+
+		prompt := visionPromptForCategory(category)
+		var section strings.Builder
+		section.WriteString(fmt.Sprintf("\n\n## Visual Context (Vision 2nd Pass — %s)\n", model))
+		described := 0
+		var errs []string
+
+		for idx, fr := range frames {
+			if ctx.Err() != nil {
+				break
+			}
+			_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+				j.Progress = float64(idx) / float64(len(frames)) * 100.0
+				j.Message = fmt.Sprintf("Analyzing %s (%d/%d) with %s…", fr.Label, idx+1, len(frames), model)
+			})
+			caption, vErr := callOllamaVision(ctx, endpoint, model, prompt, fr.Data)
+			if vErr != nil {
+				errs = append(errs, fmt.Sprintf("%s: %v", fr.Label, vErr))
+				continue
+			}
+			described++
+			section.WriteString(fmt.Sprintf("\n### %s\n%s\n", fr.Label, strings.TrimSpace(caption)))
+		}
+
+		if described > 0 {
+			if eng := s.memoryEngine(); eng != nil && eng.Know() != nil {
+				enriched := baseMarkdown + section.String()
+				_, _ = eng.Know().UpdateDocument(docID, memory.KnowledgeDocumentUpdateInput{
+					Content:    &enriched,
+					ChangeNote: fmt.Sprintf("Vision 2nd pass (%s: %d visual frame(s))", model, described),
+				})
+			}
+		}
+
+		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+			if ctx.Err() != nil {
+				j.Status = "cancelled"
+				j.Message = fmt.Sprintf("Vision pass cancelled (%d/%d frames enriched)", described, len(frames))
+			} else if described == 0 && len(errs) > 0 {
+				j.Status = "failed"
+				j.Error = strings.Join(errs, "; ")
+				j.Message = "Vision 2nd pass failed"
+			} else {
+				j.Status = "succeeded"
+				j.Progress = 100
+				j.Message = fmt.Sprintf("Enriched %d/%d visual frame(s) in %s via %s", described, len(frames), collection, model)
+			}
+			j.FinishedAt = time.Now().UTC()
+		})
+	}()
+
+	return job, nil
+}
+
+func visionPromptForCategory(category string) string {
+	switch category {
+	case "mesh3d":
+		return "You are analyzing a 3D isometric CAD render of an STL mesh for a personal engineering knowledge base. Concisely describe its overall 3D geometry, visible mounting holes, flanges, brackets, ribs, symmetry, and likely mechanical purpose. Be factual and do not invent measurements."
+	case "pdf":
+		return "You are analyzing an extracted figure or page from a technical PDF for a personal knowledge base. Concisely describe diagrams, schematics, tables, charts, or visual layouts, and transcribe any key labels, commands, or technical captions visible."
+	default:
+		return "You are indexing a visual reference image for a personal knowledge base. Provide a concise, factual description of what is shown, including any visible text, labels, components, diagrams, or notable visual details."
+	}
+}
+
+func callOllamaVision(ctx context.Context, endpoint, model, prompt string, imgBytes []byte) (string, error) {
+	reqPayload := map[string]any{
+		"model":  model,
+		"stream": false,
+		"messages": []map[string]any{
+			{
+				"role":    "user",
+				"content": prompt,
+				"images":  []string{base64.StdEncoding.EncodeToString(imgBytes)},
+			},
+		},
+		"options": map[string]any{
+			"temperature": 0.1,
+			"num_predict": 320,
+		},
+	}
+	raw, err := json.Marshal(reqPayload)
+	if err != nil {
+		return "", err
+	}
+	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	httpReq, err := http.NewRequestWithContext(cctx, http.MethodPost, strings.TrimRight(endpoint, "/")+"/api/chat", bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 95 * time.Second}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("ollama vision HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var parsed struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", err
+	}
+	text := strings.TrimSpace(parsed.Message.Content)
+	if text == "" {
+		return "", errors.New("vision model returned empty description")
+	}
+	return text, nil
+}
+
+// ListVisionIntakeJobs returns recent knowledge.vision 2nd-pass jobs.
+func (s *Service) ListVisionIntakeJobs(limit int) []jobs.Job {
+	if s == nil || s.Jobs == nil {
+		return []jobs.Job{}
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	all := s.Jobs.List("", 0)
+	out := make([]jobs.Job, 0, limit)
+	for _, j := range all {
+		if j.Type != "knowledge.vision" {
+			continue
+		}
+		out = append(out, j)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}

@@ -343,6 +343,39 @@ export class RomyCoreClient {
     return this.request("POST", "/knowledge/ingest/folder", payload);
   }
 
+  /** @returns {Promise<{ ok: boolean, capabilities: any }>} */
+  intakeCapabilities() {
+    return this.request("GET", "/knowledge/intake/capabilities");
+  }
+
+  /** @returns {Promise<{ ok: boolean, jobs: any[] }>} */
+  listVisionIntakeJobs() {
+    return this.request("GET", "/knowledge/intake/jobs");
+  }
+
+  /**
+   * Multipart upload of 1..20 files (MD, PDF, EPUB, MOBI, DOCX, DOC, STL, Images).
+   * @param {FormData} formData
+   * @returns {Promise<{ ok: boolean, reports: any[] }>}
+   */
+  async uploadKnowledgeFiles(formData) {
+    const response = await fetch(this.basePath + "/knowledge/intake/upload", {
+      method: "POST",
+      headers: { Accept: "application/json" },
+      body: formData,
+    });
+    const text = await response.text();
+    let payload = null;
+    if (text.trim().length > 0) {
+      try { payload = JSON.parse(text); } catch { payload = null; }
+    }
+    if (!response.ok) {
+      const msg = (payload && typeof payload.error === "string" && payload.error) || text.trim() || `HTTP ${response.status}`;
+      throw new Error(msg);
+    }
+    return payload;
+  }
+
   /**
    * @param {string} query
    * @param {string} [collection]
