@@ -459,3 +459,43 @@ Bus 003 Device 002: ID 8087:0032 Intel Corp. AX210 Bluetooth`
 		}
 	}
 }
+
+func TestMSP3526PinoutQueryBeatsBoilerplateAndHandlesTypo(t *testing.T) {
+	root := t.TempDir()
+	eng, err := OpenEngine(Options{
+		WarmDir:      filepath.Join(root, "warm"),
+		KnowledgeDir: filepath.Join(root, "kb"),
+		Policy:       config.DefaultMemoryTierSettings(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	// Ingest vendor SDK boilerplate header with MSP3526 in the path.
+	if _, _, err := eng.Know().Ingest(KnowledgeIngestInput{
+		Collection: "general",
+		Title:      "3.5inch_SPI_Module_ST7796_MSP3525_MSP3526_V1.0/1-Demo/Demo_CH32/CH32F10x_FWLib/CORE/core_cm3",
+		SourceType: "reduced:text",
+		Content:    "/* Encode the priority for an interrupt with the given priority group __NVIC_PRIO_BITS */\nuint32_t NVIC_EncodePriority(uint32_t a, uint32_t b) { return a + b; }\n",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Ingest the actual PDF instruction manual containing the pinout table!
+	if _, _, err := eng.Know().Ingest(KnowledgeIngestInput{
+		Collection: "general",
+		Title:      "3.5inch_SPI_Module_ST7796_MSP3525_MSP3526_V1.0/1-Demo/Demo_CH32/3.5inch_SPI_MSP3525_MSP3526_CH32_Demo_Instructions_EN",
+		SourceType: "vivid:pdf",
+		Content:    "3.5inch SPI Module ST7796 MSP3525 MSP3526 Hardware Connection\nPin 1: VCC (3.3V/5V)\nPin 2: GND\nPin 3: LCD_CS\nPin 4: LCD_RST\nPin 5: LCD_RS/DC\nPin 6: SDI(MOSI)\nPin 7: SCK\nPin 8: LED\nPin 9: SDO(MISO)\n",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hits, err := eng.Know().Search(context.Background(), "hey romy can you give me teh opinout for teh MSP3526 3.5 inch module", "general", 4)
+	if err != nil || len(hits) == 0 {
+		t.Fatalf("search failed: err=%v hits=%+v", err, hits)
+	}
+	if !strings.Contains(hits[0].Title, "Demo_Instructions_EN") || !strings.Contains(hits[0].Excerpt, "LCD_CS") {
+		t.Fatalf("expected #1 hit to be the MSP3526 Demo Instructions pinout, got title=%q excerpt=%q", hits[0].Title, hits[0].Excerpt)
+	}
+}

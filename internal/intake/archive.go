@@ -14,14 +14,15 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
 
 const (
-	MaxArchiveFiles      = 150
+	MaxArchiveFiles      = 300
 	MaxArchiveMemberSize = 32 * 1024 * 1024  // 32 MiB per member
-	MaxArchiveTotalSize  = 128 * 1024 * 1024 // 128 MiB total uncompressed
+	MaxArchiveTotalSize  = 192 * 1024 * 1024 // 192 MiB total uncompressed
 )
 
 // ArchiveMember is one safe, supported file unpacked from an archive bundle.
@@ -143,15 +144,41 @@ func ExtractArchive(ctx context.Context, filename string, raw []byte) ([]Archive
 	}
 }
 
+func archiveMemberPriority(relPath string) int {
+	low := strings.ToLower(relPath)
+	ext := strings.ToLower(path.Ext(low))
+	// Tier 0: Datasheets, schematics, user manuals, instructions, pinouts, PDFs, docs, STLs, READMEs!
+	if ext == ".pdf" || ext == ".md" || ext == ".markdown" || ext == ".docx" || ext == ".doc" ||
+		ext == ".epub" || ext == ".mobi" || ext == ".stl" || ext == ".scad" || ext == ".kicad_sch" {
+		return 0
+	}
+	for _, kw := range []string{"datasheet", "schematic", "manual", "pinout", "spec", "instruction", "readme"} {
+		if strings.Contains(low, kw) {
+			return 0
+		}
+	}
+	// Tier 2: Vendor MCU SDK boilerplate (always deprioritized behind real docs & app code).
+	for _, boiler := range []string{"fwlib/", "/fwlib", "cmsis/", "/cmsis", "/core/core_cm", "stdperiph", "hal_driver", "drivers/stm32"} {
+		if strings.Contains(low, boiler) {
+			return 2
+		}
+	}
+	// Tier 1: Images & primary project source files.
+	return 1
+}
+
 func extractZIP(raw []byte) ([]ArchiveMember, int, error) {
 	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
 		return nil, 0, fmt.Errorf("open zip archive: %w", err)
 	}
-	var out []ArchiveMember
+	type cand struct {
+		f        *zip.File
+		rel      string
+		priority int
+	}
+	var cands []cand
 	skipped := 0
-	var totalBytes int64
-
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() || f.Mode()&os.ModeSymlink != 0 {
 			continue
@@ -161,15 +188,29 @@ func extractZIP(raw []byte) ([]ArchiveMember, int, error) {
 			skipped++
 			continue
 		}
+		cands = append(cands, cand{f: f, rel: rel, priority: archiveMemberPriority(rel)})
+	}
+	// Sort so datasheets, schematics, PDFs, STLs, and READMEs are ALWAYS unpacked
+	// before vendor MCU SDK boilerplate!
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].priority != cands[j].priority {
+			return cands[i].priority < cands[j].priority
+		}
+		return cands[i].rel < cands[j].rel
+	})
+
+	var out []ArchiveMember
+	var totalBytes int64
+	for _, c := range cands {
 		if len(out) >= MaxArchiveFiles {
 			skipped++
 			continue
 		}
-		if f.UncompressedSize64 > MaxArchiveMemberSize || totalBytes+int64(f.UncompressedSize64) > MaxArchiveTotalSize {
+		if c.f.UncompressedSize64 > MaxArchiveMemberSize || totalBytes+int64(c.f.UncompressedSize64) > MaxArchiveTotalSize {
 			skipped++
 			continue
 		}
-		rc, err := f.Open()
+		rc, err := c.f.Open()
 		if err != nil {
 			skipped++
 			continue
@@ -185,7 +226,7 @@ func extractZIP(raw []byte) ([]ArchiveMember, int, error) {
 			skipped++
 			break
 		}
-		out = append(out, ArchiveMember{RelPath: rel, Data: data})
+		out = append(out, ArchiveMember{RelPath: c.rel, Data: data})
 	}
 	return out, skipped, nil
 }
@@ -286,14 +327,18 @@ func extractVia7z(ctx context.Context, raw []byte) ([]ArchiveMember, int, error)
 }
 
 func collectExtractedDir(outDir string) ([]ArchiveMember, int, error) {
-	var out []ArchiveMember
+	type cand struct {
+		full     string
+		rel      string
+		size     int64
+		priority int
+	}
+	var cands []cand
 	skipped := 0
-	var totalBytes int64
 	_ = filepath.WalkDir(outDir, func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}
-		// Never follow symlinks inside untrusted archives!
 		if d.Type()&os.ModeSymlink != 0 {
 			skipped++
 			return nil
@@ -308,23 +353,34 @@ func collectExtractedDir(outDir string) ([]ArchiveMember, int, error) {
 			skipped++
 			return nil
 		}
-		if len(out) >= MaxArchiveFiles {
-			skipped++
-			return nil
-		}
 		info, iErr := d.Info()
-		if iErr != nil || info.Size() <= 0 || info.Size() > MaxArchiveMemberSize || totalBytes+info.Size() > MaxArchiveTotalSize {
+		if iErr != nil || info.Size() <= 0 || info.Size() > MaxArchiveMemberSize {
 			skipped++
 			return nil
 		}
-		data, readErr := os.ReadFile(p)
-		if readErr != nil || len(data) == 0 {
-			skipped++
-			return nil
-		}
-		totalBytes += int64(len(data))
-		out = append(out, ArchiveMember{RelPath: cleanRel, Data: data})
+		cands = append(cands, cand{full: p, rel: cleanRel, size: info.Size(), priority: archiveMemberPriority(cleanRel)})
 		return nil
 	})
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].priority != cands[j].priority {
+			return cands[i].priority < cands[j].priority
+		}
+		return cands[i].rel < cands[j].rel
+	})
+	var out []ArchiveMember
+	var totalBytes int64
+	for _, c := range cands {
+		if len(out) >= MaxArchiveFiles || totalBytes+c.size > MaxArchiveTotalSize {
+			skipped++
+			continue
+		}
+		data, readErr := os.ReadFile(c.full)
+		if readErr != nil || len(data) == 0 {
+			skipped++
+			continue
+		}
+		totalBytes += int64(len(data))
+		out = append(out, ArchiveMember{RelPath: c.rel, Data: data})
+	}
 	return out, skipped, nil
 }

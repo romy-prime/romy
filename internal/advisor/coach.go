@@ -204,7 +204,10 @@ func RecommendForTask(task string, pipes []LivePipe, coachBackendID, coachModel 
 			}
 
 			// Model specialization fit
-			if pipelineID == "code.assist" && isCodeModel(modelID) {
+			if isVisionOnlyModel(modelID) && (pipelineID == "chat.general" || pipelineID == "code.assist" || pipelineID == "text.proofread") {
+				score -= 45
+				reasons = append(reasons, "vision-specialized model (reserved for visual analysis)")
+			} else if pipelineID == "code.assist" && isCodeModel(modelID) {
 				score += 35
 				reasons = append(reasons, "code-specialized model")
 			} else if pipelineID == "chat.general" && isCodeModel(modelID) {
@@ -265,6 +268,16 @@ func supportsPipeline(supported []string, pipelineID string) bool {
 func containsFold(items []string, needle string) bool {
 	for _, s := range items {
 		if strings.EqualFold(strings.TrimSpace(s), strings.TrimSpace(needle)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isVisionOnlyModel(modelID string) bool {
+	l := strings.ToLower(modelID)
+	for _, m := range []string{"-vision", "llava", "bakllava", "moondream", "minicpm-v", "pixtral", "qwen2-vl", "qwen2.5vl"} {
+		if strings.Contains(l, m) {
 			return true
 		}
 	}

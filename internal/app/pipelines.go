@@ -624,8 +624,18 @@ func looksLikeCodeModel(modelID string) bool {
 	return false
 }
 
+func looksLikeVisionOnlyModel(modelID string) bool {
+	lower := strings.ToLower(modelID)
+	for _, marker := range []string{"-vision", "llava", "bakllava", "moondream", "minicpm-v", "pixtral", "qwen2-vl", "qwen2.5vl"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func looksLikeGeneralChatModel(modelID string) bool {
-	if looksLikeCodeModel(modelID) || looksLikeEmbeddingOnlyModel(modelID) {
+	if looksLikeCodeModel(modelID) || looksLikeEmbeddingOnlyModel(modelID) || looksLikeVisionOnlyModel(modelID) {
 		return false
 	}
 	lower := strings.ToLower(modelID)
@@ -674,7 +684,10 @@ func scoreCandidate(
 		score += 5
 		reasons = append(reasons, strings.ToLower(backend.ExecutionTarget)+" target")
 	}
-	if pipeline.PrefersCode && looksLikeCodeModel(modelID) {
+	if looksLikeVisionOnlyModel(modelID) && pipeline.Modality == "text" {
+		score -= 35
+		reasons = append(reasons, "vision-specialized model")
+	} else if pipeline.PrefersCode && looksLikeCodeModel(modelID) {
 		score += 40
 		reasons = append(reasons, "code-specialized model")
 	} else if !pipeline.PrefersCode && pipeline.Modality == "text" {

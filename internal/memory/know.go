@@ -1189,12 +1189,12 @@ func (a *LocalKnowledgeAdapter) Search(_ context.Context, query, collection stri
 		return []KnowledgeSearchHit{}, nil
 	}
 
-	candLimit := limit * 6
-	if candLimit < 24 {
-		candLimit = 24
+	candLimit := limit * 20
+	if candLimit < 80 {
+		candLimit = 80
 	}
 	var args []any
-	sqlStr := `SELECT c.document_id, d.collection, d.title, c.version, c.chunk_index, c.section_label, c.content, d.source_ref, bm25(kb_chunks_fts)
+	sqlStr := `SELECT c.document_id, d.collection, d.title, c.version, c.chunk_index, c.section_label, c.content, d.source_ref, bm25(kb_chunks_fts), d.source_type
 	           FROM kb_chunks_fts f
 	           JOIN kb_chunks c ON c.id = f.chunk_id
 	           JOIN kb_documents d ON d.id = c.document_id
@@ -1229,11 +1229,18 @@ func (a *LocalKnowledgeAdapter) Search(_ context.Context, query, collection stri
 		cIdx := int(asInt(r[4]))
 		secLabel := asStr(r[5])
 		chunkText := asStr(r[6])
+		sourceType := asStr(r[9])
 		citation := fmt.Sprintf("kb:%s/%s (v%d, %s)", col, title, ver, secLabel)
 
-		covScore, matchedConcepts := scoreChunkConcepts(title+"\n"+chunkText, concepts)
-		// Combine distinct concept coverage (primary) with FTS5 BM25 ordering (tiebreaker).
-		finalScore := covScore + (0.25 / (1.0 + float64(i)*0.2))
+		// Score body content primarily (with title as secondary) so boilerplate SDK
+		// files that merely contain the product name in their folder path don't tie
+		// with actual documentation chunks matching the user's question!
+		bodyCov, bodyMatched := scoreChunkConcepts(chunkText, concepts)
+		allCov, allMatched := scoreChunkConcepts(title+"\n"+chunkText, concepts)
+		covScore := bodyCov*0.75 + allCov*0.25
+		docBias := knowledgeDocumentQualityBias(title, sourceType)
+		// Combine distinct concept coverage (primary), doc-type quality bias, and BM25 tiebreaker.
+		finalScore := covScore + docBias + (0.25 / (1.0 + float64(i)*0.15))
 		scored = append(scored, scoredHit{
 			hit: KnowledgeSearchHit{
 				AdapterID:  a.ID(),
@@ -1247,7 +1254,7 @@ func (a *LocalKnowledgeAdapter) Search(_ context.Context, query, collection stri
 				SourceRef:  asStr(r[7]),
 				Score:      finalScore,
 			},
-			coverage: float64(matchedConcepts),
+			coverage: float64(max(bodyMatched, allMatched)),
 			bm25Rank: i,
 		})
 	}
@@ -1259,12 +1266,30 @@ func (a *LocalKnowledgeAdapter) Search(_ context.Context, query, collection stri
 		return scored[i].bm25Rank < scored[j].bm25Rank
 	})
 
-	if len(scored) > limit {
-		scored = scored[:limit]
-	}
-	out := make([]KnowledgeSearchHit, 0, len(scored))
+	// Per-document diversity: pick top chunk per distinct document first so one
+	// 350-chunk header file can never crowd out datasheets, manuals, or guides!
+	out := make([]KnowledgeSearchHit, 0, limit)
+	seenDocs := map[string]int{}
+	var overflow []scoredHit
 	for _, s := range scored {
-		out = append(out, s.hit)
+		if seenDocs[s.hit.DocumentID] == 0 {
+			seenDocs[s.hit.DocumentID]++
+			out = append(out, s.hit)
+			if len(out) >= limit {
+				break
+			}
+		} else {
+			overflow = append(overflow, s)
+		}
+	}
+	for _, s := range overflow {
+		if len(out) >= limit {
+			break
+		}
+		if seenDocs[s.hit.DocumentID] < 2 {
+			seenDocs[s.hit.DocumentID]++
+			out = append(out, s.hit)
+		}
 	}
 	return out, nil
 }
@@ -1457,15 +1482,98 @@ var domainSynonyms = map[string][]string{
 	"disk":      {"disk", "nvme", "sata", "ssd", "hdd"},
 	"audio":     {"audio", "sound", "hda"},
 	"sound":     {"sound", "audio", "hda"},
-	"bluetooth": {"bluetooth", "bt", "ax210"},
-	"adapter":   {"adapter", "controller", "card", "receiver", "device"},
-	"card":      {"card", "controller", "adapter", "device"},
+	"bluetooth":   {"bluetooth", "bt", "ax210"},
+	"adapter":     {"adapter", "controller", "card", "receiver", "device"},
+	"card":        {"card", "controller", "adapter", "device"},
+	"pinout":      {"pinout", "pin", "pins", "wiring", "vcc", "gnd", "mosi", "miso", "sck", "sclk", "cs", "dc", "rst", "led", "interface", "connector"},
+	"pin":         {"pin", "pins", "pinout", "wiring", "vcc", "gnd", "mosi", "sck", "cs", "dc", "rst"},
+	"pins":        {"pins", "pin", "pinout", "wiring", "vcc", "gnd", "mosi", "sck", "cs", "dc", "rst"},
+	"wiring":      {"wiring", "pinout", "pin", "pins", "connection", "vcc", "gnd", "mosi", "sck"},
+	"schematic":   {"schematic", "pinout", "circuit", "wiring", "diagram", "pin"},
+	"datasheet":   {"datasheet", "specification", "spec", "pinout", "manual", "instructions"},
+	"display":     {"display", "lcd", "tft", "screen", "spi", "st7796"},
+	"touch":       {"touch", "ft6336", "ctp", "touchscreen", "i2c", "sda", "scl"},
 }
 
 var genericQueryTokens = map[string]bool{
 	"tell": true, "device": true, "adapter": true, "card": true, "show": true,
 	"list": true, "find": true, "which": true, "what": true, "machine": true,
 	"system": true, "computer": true, "specs": true, "hardware": true, "teh": true,
+	"hey": true, "romy": true, "give": true, "inch": true, "module": true, "please": true,
+}
+
+func knowledgeDocumentQualityBias(title, sourceType string) float64 {
+	lowTitle := strings.ToLower(title)
+	lowSrc := strings.ToLower(sourceType)
+	bias := 0.0
+	if strings.Contains(lowSrc, "pdf") || strings.Contains(lowSrc, "document") || strings.Contains(lowSrc, "ebook") || strings.Contains(lowSrc, "mesh3d") || lowSrc == "note" {
+		bias += 0.30
+	}
+	for _, good := range []string{"instruction", "manual", "datasheet", "schematic", "pinout", "readme", "spec", "_en"} {
+		if strings.Contains(lowTitle, good) {
+			bias += 0.25
+			break
+		}
+	}
+	for _, boiler := range []string{"fwlib/", "/fwlib", "core_cm", "cmsis", "stdperiph", "hal_driver"} {
+		if strings.Contains(lowTitle, boiler) {
+			bias -= 0.45
+			break
+		}
+	}
+	return bias
+}
+
+// matchFuzzySynonym repairs 1-character typing slips (e.g. "opinout" -> "pinout",
+// "schematc" -> "schematic") against known domainSynonyms keys cleanly.
+func matchFuzzySynonym(tok string) ([]string, bool) {
+	if syns, ok := domainSynonyms[tok]; ok {
+		return syns, true
+	}
+	if len(tok) < 5 {
+		return nil, false
+	}
+	for key, syns := range domainSynonyms {
+		if len(key) < 5 {
+			continue
+		}
+		if editDistanceAtMostOne(tok, key) {
+			return syns, true
+		}
+	}
+	return nil, false
+}
+
+func editDistanceAtMostOne(a, b string) bool {
+	la, lb := len(a), len(b)
+	diff := la - lb
+	if diff < -1 || diff > 1 {
+		return false
+	}
+	i, j, edits := 0, 0, 0
+	for i < la && j < lb {
+		if a[i] == b[j] {
+			i++
+			j++
+			continue
+		}
+		edits++
+		if edits > 1 {
+			return false
+		}
+		if la > lb {
+			i++
+		} else if lb > la {
+			j++
+		} else {
+			i++
+			j++
+		}
+	}
+	if i < la || j < lb {
+		edits++
+	}
+	return edits <= 1
 }
 
 func expandQueryConcepts(raw string) []queryConcept {
@@ -1478,11 +1586,11 @@ func expandQueryConcepts(raw string) []queryConcept {
 	}
 	concepts := make([]queryConcept, 0, len(tokens))
 	for _, tok := range tokens {
-		if tok == "tell" || tok == "teh" {
+		if tok == "tell" || tok == "teh" || tok == "hey" || tok == "romy" || tok == "give" || tok == "please" {
 			continue
 		}
 		terms := []string{tok}
-		if syns, ok := domainSynonyms[tok]; ok {
+		if syns, ok := matchFuzzySynonym(tok); ok {
 			terms = append([]string(nil), syns...)
 		}
 		weight := 1.0
