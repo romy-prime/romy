@@ -6,6 +6,7 @@ import {
   connectivityVariant,
   declaredVariant,
   el,
+  escapeHtml,
   formatBytes,
   formatTime,
   observedVariant,
@@ -2041,7 +2042,8 @@ function bindEvents() {
       try {
         const res = await api.translateKnowledgeDocument(doc.id);
         showToast(`Queued English translation (${res.detected_language} → EN) on ${res.job?.model || "CUDA"}.`, "ok");
-        void loadIntakeJobsAndCaps();
+        void loadKBControlCenterData();
+        void loadUnifiedJobs(true);
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Could not queue translation", "err");
       }
@@ -3965,7 +3967,8 @@ function renderKBCCDocs() {
                     try {
                       const res = await api.translateKnowledgeDocument(d.id);
                       showToast(`Queued English translation (${res.detected_language} → EN) on ${res.job?.model || "CUDA"}.`, "ok");
-                      void loadIntakeJobsAndCaps();
+                      void loadKBControlCenterData();
+        void loadUnifiedJobs(true);
                     } catch (err) {
                       showToast(err instanceof Error ? err.message : "Could not queue translation", "err");
                     }
