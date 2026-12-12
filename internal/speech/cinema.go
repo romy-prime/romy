@@ -1490,8 +1490,8 @@ func (m *Manager) applyCastOverrides(cast []CastMember, ov CastRenderOverrides) 
 							_ = os.WriteFile(filepath.Join(m.modelsDir, "custom-voices", cv.Slug+".json"), raw, 0o640)
 						}
 					}
-				} else if _, hasExplicitVoice := ov.VoiceOverrides[spID]; !hasExplicitVoice {
-					// If built-in Kokoro preset was wrong gender, switch to matching built-in voice
+				} else if _, hasExplicitVoice := ov.VoiceOverrides[spID]; !hasExplicitVoice && cast[i].TwinRefPath == "" {
+					// Only swap built-in Kokoro preset if this speaker does NOT have a real Qwen3-TTS Neural Twin!
 					if g == "male" && (strings.HasPrefix(cast[i].VoiceID, "af_") || strings.HasPrefix(cast[i].VoiceID, "bf_")) {
 						cast[i].VoiceID = maleFallback[i%len(maleFallback)]
 						cast[i].VoiceName = cast[i].VoiceID

@@ -1499,7 +1499,32 @@ class SpeechWorker:
             os.environ["HUGGINGFACE_HUB_CACHE"] = str(hf_cache / "hub")
 
             import torch
+
+            # Compatibility shim for transformers >= 4.58 / 5.x where check_model_inputs
+            # changed from a decorator factory (@check_model_inputs()) to a direct decorator
+            # (@check_model_inputs(func)), which otherwise crashes qwen_tts on import!
+            try:
+                import transformers.utils.generic as _tf_gen
+                _orig_cmi = getattr(_tf_gen, "check_model_inputs", None)
+                if callable(_orig_cmi) and not getattr(_orig_cmi, "_romy_compat", False):
+                    def _compat_check_model_inputs(func=None, *args, **kwargs):
+                        if func is None:
+                            return lambda fn: fn
+                        return _orig_cmi(func)
+                    _compat_check_model_inputs._romy_compat = True
+                    _tf_gen.check_model_inputs = _compat_check_model_inputs
+            except Exception:
+                pass
+
             from qwen_tts import Qwen3TTSModel
+
+            # Guard pad_token_id attribute on Qwen3TTSTalkerConfig under transformers 5.x
+            try:
+                from qwen_tts.core.models.configuration_qwen3_tts import Qwen3TTSTalkerConfig
+                if not hasattr(Qwen3TTSTalkerConfig, "pad_token_id"):
+                    Qwen3TTSTalkerConfig.pad_token_id = None
+            except Exception:
+                pass
 
             model_ref = self._resolve_local_qwen_tts_path()
             self.qwen_tts_error = ""

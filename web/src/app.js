@@ -6863,6 +6863,11 @@ function renderCinemaCastReviewBoard(sess) {
                 const sample = `Hello, I am the voice profile assigned to ${cm.speaker_id} for this video.`;
                 try {
                   const r = await api.synthesizeSpeech({ text: sample, voice: vid, speed: cm.speed || 1.04 });
+                  if (r.qwen_tts_error && r.voice_engine !== "qwen3-tts-twin") {
+                    showToast(`Qwen3-TTS error (fallback Kokoro): ${r.qwen_tts_error}`, "err");
+                  } else if (r.voice_engine === "qwen3-tts-twin") {
+                    showToast(`🧬 Playing real Qwen3-TTS Neural Voice Twin (${cm.voice_name || cm.speaker_id})`, "ok");
+                  }
                   if (r.audio_wav_base64) {
                     const audio = new Audio(`data:audio/wav;base64,${r.audio_wav_base64}`);
                     void audio.play();
