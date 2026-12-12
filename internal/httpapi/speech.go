@@ -265,6 +265,35 @@ func (s *Server) saveSpeechVoice(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) saveSpeechVoiceProfile(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		VoiceID  string `json:"voice_id"`
+		Slug     string `json:"slug"`
+		Name     string `json:"name"`
+		Gender   string `json:"gender"`
+		AgeGroup string `json:"age_group"`
+		Role     string `json:"role"`
+	}
+	if err := decodeBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	target := strings.TrimSpace(body.VoiceID)
+	if target == "" {
+		target = strings.TrimSpace(body.Slug)
+	}
+	saved, err := s.app.RenameAndSaveCustomVoice(target, body.Name, body.Gender, body.AgeGroup, body.Role)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"voice":         saved,
+		"custom_voices": s.app.ListCustomVoices(),
+	})
+}
+
 func (s *Server) deleteSpeechVoice(w http.ResponseWriter, r *http.Request) {
 	if err := s.app.DeleteCustomVoice(r.PathValue("slug")); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

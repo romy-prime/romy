@@ -124,6 +124,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/speech/speakers/reset", s.resetSpeechSpeakers)
 	s.mux.HandleFunc("GET /api/v1/speech/voices", s.listSpeechVoices)
 	s.mux.HandleFunc("POST /api/v1/speech/voices", s.saveSpeechVoice)
+	s.mux.HandleFunc("POST /api/v1/speech/voices/save-profile", s.saveSpeechVoiceProfile)
 	s.mux.HandleFunc("DELETE /api/v1/speech/voices/{slug}", s.deleteSpeechVoice)
 	s.mux.HandleFunc("POST /api/v1/speech/voices/analyze-seed", s.analyzeSeedVoice)
 	s.mux.HandleFunc("GET /api/v1/speech/pipewire/status", s.pipewireBridgeStatus)

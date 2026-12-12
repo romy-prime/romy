@@ -5840,16 +5840,17 @@ function renderSavedCustomVoicesList() {
         .map((p) => `${Math.round((p.weight || 0) * 100)}% ${p.voice}`)
         .join(" + ");
       const isNeuralTwin = cv.engine === "qwen3_twin" || Boolean(cv.twin_ref_path);
+      const isSavedProfile = Boolean(cv.saved_profile) || cv.origin === "saved_profile" || cv.origin === "manual";
       const tagPills = [];
+      if (isSavedProfile) tagPills.push(pill("⭐ Saved Profile", "ok"));
       tagPills.push(isNeuralTwin ? pill("🧬 Neural Twin (Qwen3-TTS)", "purple") : pill("Kokoro TTS", "muted"));
       if (cv.gender) tagPills.push(pill(cv.gender, cv.gender === "female" ? "purple" : cv.gender === "male" ? "info" : "muted"));
       if (cv.age_group) tagPills.push(pill(cv.age_group, "ok"));
       if (cv.timbre) tagPills.push(pill(cv.timbre, "muted"));
-      if (cv.origin === "auto_cast") tagPills.push(pill("auto-cast", "info"));
-      if (!isNeuralTwin) tagPills.push(pill("synthetic", "ok"));
+      if (!isSavedProfile && cv.origin === "auto_cast") tagPills.push(pill("session-cast", "muted"));
       for (const t of Array.isArray(cv.tags) ? cv.tags : []) {
         const tl = String(t).toLowerCase();
-        if (tl && tl !== cv.gender && tl !== cv.age_group && tl !== cv.timbre && tl !== "auto-cast" && tl !== "synthetic" && tl !== "neural-twin") {
+        if (tl && tl !== cv.gender && tl !== cv.age_group && tl !== cv.timbre && tl !== "auto-cast" && tl !== "synthetic" && tl !== "neural-twin" && tl !== "saved-profile") {
           tagPills.push(pill(tl, "muted"));
         }
       }
@@ -6801,6 +6802,63 @@ function renderCinemaCastReviewBoard(sess) {
       );
       roleSel.value = effRole === "narrator" ? "narrator" : "character";
 
+      const nameInput = /** @type {HTMLInputElement} */ (
+        el("input", {
+          type: "text",
+          value: cm.voice_name || `Voice-${cm.speaker_id?.replace(/\D+/g, "") || "1"}`,
+          placeholder: "Name this voice profile…",
+          style: "flex:1;min-width:130px;padding:4px 8px;font-size:12px;",
+        })
+      );
+      const saveProfileBtn = /** @type {HTMLButtonElement} */ (
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-sm",
+            title: "Set this name and save the voice profile permanently to your Voice Profiles stack for reuse",
+            onClick: async () => {
+              const chosenName = (nameInput.value || "").trim();
+              if (!chosenName) {
+                showToast("Enter a name for this voice profile first.", "err");
+                return;
+              }
+              const targetId = cinemaUI.castOverrides[cm.speaker_id] || cm.voice_id;
+              if (!String(targetId || "").startsWith("custom:")) {
+                showToast("Select a Neural Twin / custom voice profile to save.", "err");
+                return;
+              }
+              saveProfileBtn.disabled = true;
+              const prevTxt = saveProfileBtn.textContent;
+              saveProfileBtn.textContent = "Saving…";
+              try {
+                const res = await api.saveSpeechVoiceProfile({
+                  voice_id: targetId,
+                  name: chosenName,
+                  gender: effGender,
+                  age_group: cm.age_group || "average",
+                  role: effRole,
+                });
+                if (Array.isArray(res?.custom_voices)) {
+                  voiceCreatorUI.customVoices = res.custom_voices;
+                  renderSavedCustomVoicesList();
+                }
+                cm.voice_name = chosenName;
+                cinemaUI.renderedCastKey = "";
+                renderCinemaCastReviewBoard(sess);
+                showToast(`💾 Saved "${chosenName}" to your Voice Profiles stack!`, "ok");
+              } catch (e) {
+                showToast(e instanceof Error ? e.message : "Failed to save voice profile", "err");
+              } finally {
+                saveProfileBtn.disabled = false;
+                saveProfileBtn.textContent = prevTxt || "💾 Save Profile";
+              }
+            },
+          },
+          "💾 Save Profile"
+        )
+      );
+
       return el(
         "div",
         { className: "cinema-cast-card" },
@@ -6822,7 +6880,7 @@ function renderCinemaCastReviewBoard(sess) {
           pill(effGender, effGender === "female" ? "purple" : effGender === "male" ? "info" : "muted"),
           pill(cm.age_group || "average", "ok"),
           cm.timbre ? pill(cm.timbre, "muted") : null,
-          cm.reused_existing ? pill("♻ Reused Library Voice", "info") : pill("✦ New Voice Twin", "purple"),
+          cm.reused_existing ? pill("♻ Reused Saved Profile", "info") : pill("✦ Fresh Voice Twin", "purple"),
           cm.pitch_hz ? el("span", { className: "muted small" }, `${Math.round(cm.pitch_hz)} Hz · first @ ${formatCinemaClock(cm.first_seen_sec || 0)}`) : null
         ),
         isReview
@@ -6843,6 +6901,14 @@ function renderCinemaCastReviewBoard(sess) {
                     `👀 @ ${formatCinemaClock(cm.first_seen_sec || 0)}`
                   )
                 : null
+            )
+          : null,
+        String(selectedVoice || "").startsWith("custom:")
+          ? el(
+              "div",
+              { style: "display:flex;gap:6px;align-items:center;margin:2px 0;" },
+              nameInput,
+              saveProfileBtn
             )
           : null,
         cm.role_reason ? el("div", { className: "muted small" }, `Role: ${cm.role_reason}`) : null,

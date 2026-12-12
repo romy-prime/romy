@@ -351,16 +351,15 @@ def build_tagged_synthetic_voice(
 
     pitch_semi = round(max(-2.6, min(2.6, base_pitch + pitch_bias)), 2)
 
-    pool = _SYNTH_NAMES.get((gender, age_group)) or _SYNTH_NAMES[("neutral", "average")]
-    base_name = pool[speaker_slot % len(pool)]
-    uid = uuid.uuid4().hex[:4].upper()
-    slug = f"cast-{base_name.lower()}-{uid.lower()}"
+    voice_num = int(speaker_slot) + 1
+    uid = uuid.uuid4().hex[:4].lower()
+    slug = f"voice-{voice_num}-{uid}"
     while slug in existing_slugs:
-        uid = uuid.uuid4().hex[:4].upper()
-        slug = f"cast-{base_name.lower()}-{uid.lower()}"
+        uid = uuid.uuid4().hex[:4].lower()
+        slug = f"voice-{voice_num}-{uid}"
 
-    display_name = f"{base_name}-{uid}"
-    tags = [gender, age_group, timbre, "auto-cast", "synthetic"]
+    display_name = f"Voice-{voice_num}"
+    tags = [gender, age_group, timbre, "auto-cast"]
     clean_title = "".join(c if (c.isalnum() or c in " -_") else "" for c in (title_hint or "")).strip()
     if clean_title:
         short_tag = "-".join(clean_title.lower().split()[:3])[:24].strip("-")
@@ -379,11 +378,12 @@ def build_tagged_synthetic_voice(
         "timbre": timbre,
         "tags": tags,
         "origin": "auto_cast",
+        "saved_profile": False,
         "source_title": clean_title[:80],
         "synthetic_only": True,
         "pitch_hz": round(f0, 1),
         "brightness_hz": round(brightness_hz, 1),
-        "notes": f"Synthetic Kokoro voice ({gender}, {age_group}, {timbre}) generated from whole-title acoustic profiling.",
+        "notes": f"Voice-{voice_num} ({gender}, {age_group}, {timbre}) profiled from whole-title audio.",
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     return entry
@@ -424,6 +424,11 @@ def match_existing_synthetic_voice(
     for cv in existing_voices:
         vid = str(cv.get("id") or "")
         if not vid or vid in used_voice_ids:
+            continue
+        # Only auto-reuse voices the user explicitly saved/named to their Voice Profiles stack
+        # so new videos always harvest fresh Voice-1 / Voice-2 / Voice-3 character voices!
+        is_saved = bool(cv.get("saved_profile")) or str(cv.get("origin") or "") in ("saved_profile", "manual")
+        if not is_saved:
             continue
         ref_p = str(cv.get("twin_ref_path") or "").strip()
         has_twin = bool(ref_p and os.path.exists(ref_p))

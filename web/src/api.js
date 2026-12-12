@@ -600,6 +600,11 @@ export class RomyCoreClient {
     return this.request("POST", "/speech/install-overlap", {});
   }
 
+  /** @param {{ voice_id?: string, slug?: string, name: string, gender?: string, age_group?: string, role?: string }} payload */
+  saveSpeechVoiceProfile(payload) {
+    return this.request("POST", "/speech/voices/save-profile", payload);
+  }
+
   /** @param {object} payload @returns {Promise<{ ok: boolean, session: any }>} */
   startCinema(payload) {
     return this.request("POST", "/speech/cinema/start", payload);

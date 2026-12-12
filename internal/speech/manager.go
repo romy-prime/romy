@@ -146,7 +146,8 @@ type CustomVoice struct {
 	AgeGroup       string           `json:"age_group,omitempty"`      // young, average, old
 	Timbre         string           `json:"timbre,omitempty"`         // deep, warm, balanced, bright, crisp
 	Tags           []string         `json:"tags,omitempty"`           // searchable tags (gender, age, timbre, title)
-	Origin         string           `json:"origin,omitempty"`         // auto_cast, manual
+	Origin         string           `json:"origin,omitempty"`         // auto_cast, saved_profile, manual
+	SavedProfile   bool             `json:"saved_profile,omitempty"`  // true once user explicitly names & saves to Voice Profiles stack
 	Engine         string           `json:"engine,omitempty"`         // "qwen3_twin" (neural voice twin) or "kokoro"
 	TwinRefPath    string           `json:"twin_ref_path,omitempty"`  // 24 kHz studio-clean whole-title vocal twin WAV for Qwen3-TTS
 	TwinRefSec     float64          `json:"twin_ref_sec,omitempty"`
@@ -942,7 +943,105 @@ func (m *Manager) ListCustomVoices() []CustomVoice {
 			out = append(out, cv)
 		}
 	}
-	return out
+	// Put user-saved Voice Profiles first, then auto-cast voices.
+	savedList := make([]CustomVoice, 0, len(out))
+	autoList := make([]CustomVoice, 0, len(out))
+	for _, v := range out {
+		if v.SavedProfile || v.Origin == "saved_profile" || v.Origin == "manual" {
+			savedList = append(savedList, v)
+		} else {
+			autoList = append(autoList, v)
+		}
+	}
+	return append(savedList, autoList...)
+}
+
+// RenameAndSaveCustomVoice renames a discovered cast voice (e.g. "Voice-1" -> "Broncano")
+// and promotes it to the permanent Saved Voice Profiles stack while preserving its
+// Qwen3-TTS Neural Voice Twin WAV reference and updating any live Cinema cast board.
+func (m *Manager) RenameAndSaveCustomVoice(idOrSlug, newName, gender, ageGroup, role string) (CustomVoice, error) {
+	clean := strings.TrimPrefix(strings.TrimSpace(idOrSlug), "custom:")
+	if clean == "" || strings.ContainsAny(clean, `/\..`) {
+		return CustomVoice{}, errors.New("invalid voice id/slug")
+	}
+	newName = strings.TrimSpace(newName)
+	if newName == "" {
+		return CustomVoice{}, errors.New("a voice profile name is required")
+	}
+	p := filepath.Join(m.modelsDir, "custom-voices", clean+".json")
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return CustomVoice{}, fmt.Errorf("voice profile %q not found", clean)
+	}
+	var cv CustomVoice
+	if err := json.Unmarshal(raw, &cv); err != nil {
+		return CustomVoice{}, fmt.Errorf("decode voice profile: %w", err)
+	}
+	cv.Name = newName
+	cv.Origin = "saved_profile"
+	cv.SavedProfile = true
+	if g := strings.ToLower(strings.TrimSpace(gender)); g == "male" || g == "female" || g == "neutral" {
+		cv.Gender = g
+	}
+	if a := strings.ToLower(strings.TrimSpace(ageGroup)); a == "young" || a == "average" || a == "old" {
+		cv.AgeGroup = a
+	}
+	// Refresh searchable tags cleanly
+	tagSet := map[string]bool{}
+	tags := make([]string, 0, len(cv.Tags)+4)
+	addTag := func(t string) {
+		t = strings.ToLower(strings.TrimSpace(t))
+		if t != "" && !tagSet[t] {
+			tagSet[t] = true
+			tags = append(tags, t)
+		}
+	}
+	addTag(cv.Gender)
+	addTag(cv.AgeGroup)
+	addTag(cv.Timbre)
+	if cv.TwinRefPath != "" || cv.Engine == "qwen3_twin" {
+		addTag("neural-twin")
+	}
+	if strings.EqualFold(strings.TrimSpace(role), "narrator") {
+		addTag("narrator")
+	}
+	addTag("saved-profile")
+	for _, t := range cv.Tags {
+		tl := strings.ToLower(strings.TrimSpace(t))
+		if tl == "male" || tl == "female" || tl == "neutral" || tl == "auto-cast" {
+			continue
+		}
+		addTag(tl)
+	}
+	cv.Tags = tags
+	outRaw, err := json.MarshalIndent(cv, "", "  ")
+	if err != nil {
+		return CustomVoice{}, err
+	}
+	if err := os.WriteFile(p, outRaw, 0o640); err != nil {
+		return CustomVoice{}, err
+	}
+
+	// Update any active cinema session's cast display name immediately
+	m.cinemaMu.Lock()
+	for _, sess := range m.cinemaSessions {
+		sess.mu.Lock()
+		for i := range sess.cast {
+			if sess.cast[i].VoiceID == cv.ID || sess.cast[i].VoiceSlug == cv.Slug {
+				sess.cast[i].VoiceName = cv.Name
+				if cv.Gender != "" {
+					sess.cast[i].Gender = cv.Gender
+				}
+				if cv.AgeGroup != "" {
+					sess.cast[i].AgeGroup = cv.AgeGroup
+				}
+			}
+		}
+		sess.mu.Unlock()
+	}
+	m.cinemaMu.Unlock()
+
+	return cv, nil
 }
 
 // SaveCustomVoice persists a blended & pitch-tuned custom voice profile.

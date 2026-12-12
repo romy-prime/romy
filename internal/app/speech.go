@@ -409,6 +409,14 @@ func (s *Service) SaveCustomVoice(in speech.CustomVoice) (speech.CustomVoice, er
 	return mgr.SaveCustomVoice(in)
 }
 
+func (s *Service) RenameAndSaveCustomVoice(idOrSlug, newName, gender, ageGroup, role string) (speech.CustomVoice, error) {
+	mgr := s.speechManager()
+	if mgr == nil {
+		return speech.CustomVoice{}, errors.New("speech manager is unavailable")
+	}
+	return mgr.RenameAndSaveCustomVoice(idOrSlug, newName, gender, ageGroup, role)
+}
+
 func (s *Service) DeleteCustomVoice(slug string) error {
 	mgr := s.speechManager()
 	if mgr == nil {
