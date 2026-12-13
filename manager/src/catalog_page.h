@@ -10,6 +10,7 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QSplitter;
 class QTableWidget;
 class QTimer;
 
@@ -48,6 +49,7 @@ private:
     QLabel *targetPipeLabel_ = nullptr;
     QComboBox *targetPipeCombo_ = nullptr;
     QTableWidget *catalogTable_ = nullptr;
+    QSplitter *splitter_ = nullptr;
     QPushButton *installCatalogButton_ = nullptr;
     QPushButton *cancelDownloadButton_ = nullptr;
     QPushButton *coachReviewButton_ = nullptr;

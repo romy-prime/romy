@@ -140,25 +140,27 @@ func classifyModelTier(model string) (tier string, qualityScore int) {
 	m := strings.ToLower(strings.TrimSpace(model))
 	score := 10
 	switch {
-	case strings.Contains(m, "qwen2.5-coder") || strings.Contains(m, "qwen3-coder"):
-		score += 65
+	case strings.Contains(m, "qwen3-coder") || strings.Contains(m, "qwen2.5-coder") || strings.Contains(m, "deepcoder") || strings.Contains(m, "devstral"):
+		score += 68
+	case strings.Contains(m, "rnj-1") || strings.Contains(m, "seed-coder"):
+		score += 62
 	case strings.Contains(m, "deepseek-coder") || strings.Contains(m, "deepseek-r1"):
 		score += 55
 	case strings.Contains(m, "dolphincoder"):
 		score += 40
 	case strings.Contains(m, "codellama"):
 		score += 22
-	case strings.Contains(m, "qwen2.5") || strings.Contains(m, "qwen3") || strings.Contains(m, "gemma"):
-		score += 32
+	case strings.Contains(m, "qwen3") || strings.Contains(m, "qwen2.5") || strings.Contains(m, "gemma"):
+		score += 36
 	}
 	switch {
 	case strings.Contains(m, "70b") || strings.Contains(m, "72b"):
 		return "heavy-70b", score + 38
-	case strings.Contains(m, "32b") || strings.Contains(m, "34b") || strings.Contains(m, "27b"):
+	case strings.Contains(m, "32b") || strings.Contains(m, "34b") || strings.Contains(m, "30b") || strings.Contains(m, "27b") || strings.Contains(m, "24b") || strings.HasPrefix(m, "qwen3-coder:") || m == "qwen3-coder" || strings.HasPrefix(m, "devstral:") || m == "devstral":
 		return "heavy-32b", score + 32
-	case strings.Contains(m, "14b") || strings.Contains(m, "16b") || strings.Contains(m, "22b"):
+	case strings.Contains(m, "14b") || strings.Contains(m, "16b") || strings.Contains(m, "22b") || strings.HasPrefix(m, "deepcoder:") || m == "deepcoder":
 		return "mid-14b", score + 22
-	case strings.Contains(m, "7b") || strings.Contains(m, "8b") || strings.Contains(m, "9b") || strings.Contains(m, ":latest"):
+	case strings.Contains(m, "7b") || strings.Contains(m, "8b") || strings.Contains(m, "9b") || strings.Contains(m, ":latest") || strings.HasPrefix(m, "rnj-1"):
 		return "fast-7b", score + 14
 	default:
 		return "small", score + 4

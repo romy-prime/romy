@@ -15,6 +15,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSplitter>
 #include <QTableWidget>
 #include <QTimer>
 #include <QUrl>
@@ -97,8 +98,25 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     controls->addWidget(refreshBtn);
     layout->addLayout(controls);
 
+    // Resizable vertical splitter between Curated Catalog (top) and Ollama Library Search (bottom)
+    splitter_ = new QSplitter(Qt::Vertical, this);
+    splitter_->setChildrenCollapsible(true);
+    splitter_->setHandleWidth(9);
+    splitter_->setStyleSheet(QStringLiteral(
+        "QSplitter::handle:vertical {"
+        "  background: #1e293b;"
+        "  border-top: 1px solid #334155;"
+        "  border-bottom: 1px solid #334155;"
+        "  border-radius: 3px;"
+        "  margin: 2px 32px;"
+        "}"
+        "QSplitter::handle:vertical:hover {"
+        "  background: #38bdf8;"
+        "  border-color: #7dd3fc;"
+        "}"));
+
     // Hardware-Gated Curated Sources Catalog
-    auto *catGroup = new QGroupBox(tr("Hardware-Gated Sources Catalog (Models, Apps && Tools)"), this);
+    auto *catGroup = new QGroupBox(tr("Hardware-Gated Sources Catalog (Models, Apps && Tools)"), splitter_);
     auto *catLayout = new QVBoxLayout(catGroup);
 
     catalogTable_ = new QTableWidget(catGroup);
@@ -132,15 +150,14 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
 
     catLayout->addWidget(catalogTable_, 1);
     catLayout->addLayout(catActions);
-    layout->addWidget(catGroup, 2);
 
     // Live Ollama Library Search
-    auto *libGroup = new QGroupBox(tr("Search Ollama Library (Hardware-Gated Additional Models)"), this);
+    auto *libGroup = new QGroupBox(tr("Search Ollama Library (Hardware-Gated Additional Models)"), splitter_);
     auto *libLayout = new QVBoxLayout(libGroup);
     auto *searchRow = new QHBoxLayout;
     librarySearchEdit_ = new QLineEdit(libGroup);
     librarySearchEdit_->setClearButtonEnabled(true);
-    librarySearchEdit_->setPlaceholderText(tr("Search Ollama Library (e.g. qwen2.5, dolphin3, mistral, llama3.2, gemma2)…"));
+    librarySearchEdit_->setPlaceholderText(tr("Search Ollama Library (e.g. qwen3, qwen3-coder, deepcoder, devstral, rnj-1)…"));
     auto *searchBtn = new QPushButton(tr("Search"), libGroup);
     installLibraryButton_ = new QPushButton(tr("Download Selected Result…"), libGroup);
     installLibraryButton_->setEnabled(false);
@@ -156,9 +173,17 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     libraryTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
     libraryTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
     libraryTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
-    libraryTable_->setMaximumHeight(170);
-    libLayout->addWidget(libraryTable_);
-    layout->addWidget(libGroup, 1);
+    libLayout->addWidget(libraryTable_, 1);
+
+    splitter_->addWidget(catGroup);
+    splitter_->addWidget(libGroup);
+    splitter_->setStretchFactor(0, 3);
+    splitter_->setStretchFactor(1, 2);
+    splitter_->setSizes({420, 260});
+    if (auto *handle = splitter_->handle(1)) {
+        handle->setToolTip(tr("Drag up or down to resize or roll up either list"));
+    }
+    layout->addWidget(splitter_, 1);
 
     statusLabel_ = new QLabel(tr("Ready"), this);
     statusLabel_->setWordWrap(true);
@@ -913,6 +938,13 @@ void CatalogPage::searchOllamaLibrary()
     const QString query = librarySearchEdit_->text().trimmed();
     if (query.isEmpty()) {
         return;
+    }
+    if (splitter_) {
+        const QList<int> sizes = splitter_->sizes();
+        if (sizes.size() == 2 && sizes[1] < 200) {
+            const int total = sizes[0] + sizes[1];
+            splitter_->setSizes({total * 2 / 5, total * 3 / 5});
+        }
     }
     QUrlQuery q;
     q.addQueryItem(QStringLiteral("q"), query);
