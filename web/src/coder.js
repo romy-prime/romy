@@ -802,6 +802,34 @@ function appendSystemNotice(text) {
   host.scrollTop = host.scrollHeight;
 }
 
+async function loadKBCollections() {
+  const sel = $("coder-kb-focus");
+  const topSel = $("topbar-kb-focus");
+  try {
+    const res = await fetch("/api/v1/knowledge/collections");
+    const data = await res.json();
+    const cols = Array.isArray(data.collections) ? data.collections : [];
+    const currentVal = (sel && sel.value) || (topSel && topSel.value) || "";
+    if (sel) {
+      sel.innerHTML = "";
+      const optAll = document.createElement("option");
+      optAll.value = "";
+      optAll.textContent = "All Active KBs";
+      sel.appendChild(optAll);
+      for (const c of cols) {
+        if (c.enabled === false) continue;
+        const o = document.createElement("option");
+        o.value = c.name;
+        o.textContent = `${c.display_name || c.name} (${c.document_count || 0})`;
+        sel.appendChild(o);
+      }
+      if (currentVal && cols.some((c) => c.name === currentVal)) {
+        sel.value = currentVal;
+      }
+    }
+  } catch (_) {}
+}
+
 async function loadMessages() {
   try {
     const res = await reqJSON("/messages");
@@ -872,6 +900,10 @@ async function sendCoderPrompt() {
   const alreadyPolished = Boolean(coderState.lastPolishedPrompt && prompt === coderState.lastPolishedPrompt);
   coderState.lastUnpolishedPrompt = "";
   coderState.lastPolishedPrompt = "";
+  const architectMode = Boolean($("coder-architect-mode")?.checked);
+  const verifyCmd = ($("coder-verify-cmd")?.value || "").trim();
+  const kbFocus = ($("coder-kb-focus")?.value ?? $("topbar-kb-focus")?.value ?? "").trim();
+
   const logHost = $("coder-chat-log");
   if (logHost) {
     const u = document.createElement("div");
@@ -880,7 +912,10 @@ async function sendCoderPrompt() {
     logHost.appendChild(u);
     const th = document.createElement("div");
     th.className = "coder-msg coder-msg-assistant";
-    th.innerHTML = `<div class="coder-msg-role">Romy Code</div><div class="coder-msg-body muted">⏳ Routing through your local LLM pools…</div>`;
+    const thinkingText = architectMode
+      ? "🏗️ Architect Mode: ✨ Polish → ⚡ CUDA Spec Checklist → 🧠 Heavy Coder" + (verifyCmd ? " → 🧪 Test Self-Heal Gate…" : "…")
+      : "⏳ Routing through your local LLM pools" + (kbFocus ? ` + 📚 KB:${kbFocus}` : "") + "…";
+    th.innerHTML = `<div class="coder-msg-role">Romy Code</div><div class="coder-msg-body muted">${escapeHtml(thinkingText)}</div>`;
     logHost.appendChild(th);
     logHost.scrollTop = logHost.scrollHeight;
   }
@@ -899,7 +934,11 @@ async function sendCoderPrompt() {
   const autoCleanup = !alreadyPolished && Boolean($("coder-auto-cleanup")?.checked ?? true);
 
   try {
-    setBanner("Routing through Romy Orchestrator across local LLM pools…");
+    setBanner(
+      architectMode
+        ? "🏗️ Running Multi-Pipe Architect Mode (Polish → CUDA Spec → Heavy Coder)…"
+        : "Routing through Romy Orchestrator across local LLM pools…"
+    );
     const res = await reqJSON("/chat", {
       method: "POST",
       body: {
@@ -909,6 +948,9 @@ async function sendCoderPrompt() {
         web_mode: webMode,
         include_canvas: includeCanvas,
         auto_cleanup: autoCleanup,
+        knowledge_collection: kbFocus,
+        architect_mode: architectMode,
+        verify_command: architectMode ? verifyCmd : "",
       },
     });
     if (res.canvas) {
@@ -917,10 +959,16 @@ async function sendCoderPrompt() {
     }
     renderApprovals(res.pending_approvals || []);
     await loadMessages();
-    await Promise.all([loadFileTree(), refreshGitStatus()]);
+    await Promise.all([loadFileTree(), refreshGitStatus(), loadKBCollections()]);
     const routeTxt = res.model ? `${res.model} (${res.backend_id || "auto"})` : "Orchestrator";
-    const cleanTag = res.cleanup_used ? " · ✨ typos cleaned" : "";
-    setBanner(`Done via ${routeTxt}${res.web_bridge_used ? " + 🌐 WebBridge" : ""}${cleanTag}.`);
+    const cleanTag = res.cleanup_used ? " · ✨ polished" : "";
+    const kbTag = res.recalled_context && res.recalled_context.length
+      ? ` · 📚 ${res.recalled_context.length} KB hit(s)`
+      : "";
+    const archTag = res.architect_used && res.architect_stages && res.architect_stages.length
+      ? `🏗️ Architect (${res.architect_stages.map((s) => s.label).join(" → ")}) via `
+      : "Done via ";
+    setBanner(`${archTag}${routeTxt}${res.web_bridge_used ? " + 🌐 WebBridge" : ""}${kbTag}${cleanTag}.`);
   } catch (err) {
     setBanner(`Chat error: ${err.message}`, true);
     appendSystemNotice(`Error: ${err.message}`);
@@ -1047,6 +1095,23 @@ export function initCoderWorkspace() {
     if (e.key === "Enter") void runQuickCommand();
   });
 
+  $("coder-architect-mode")?.addEventListener("change", (e) => {
+    const on = Boolean(e.target.checked);
+    $("coder-architect-wrap")?.classList.toggle("hidden", !on);
+  });
+  $("coder-kb-focus")?.addEventListener("change", (e) => {
+    const topSel = $("topbar-kb-focus");
+    if (topSel && topSel.value !== e.target.value) {
+      topSel.value = e.target.value;
+      topSel.dispatchEvent(new Event("change"));
+    }
+  });
+  $("topbar-kb-focus")?.addEventListener("change", (e) => {
+    const cSel = $("coder-kb-focus");
+    if (cSel && cSel.value !== e.target.value) {
+      cSel.value = e.target.value;
+    }
+  });
   $("coder-polish-prompt-btn")?.addEventListener("click", () => void polishCoderPrompt());
   $("coder-polish-undo-btn")?.addEventListener("click", () => {
     const inp = $("coder-chat-input");
@@ -1074,7 +1139,7 @@ export function initCoderWorkspace() {
 export async function onCoderViewShown() {
   initCoderWorkspace();
   startCanvasPoll();
-  await Promise.all([loadPools(), refreshStatus(), loadMessages()]);
+  await Promise.all([loadPools(), refreshStatus(), loadMessages(), loadKBCollections()]);
   if (coderState.workspaceRoot) {
     await Promise.all([loadFileTree(), refreshGitStatus()]);
   }

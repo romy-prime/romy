@@ -8,9 +8,9 @@ function getApiBase() {
   return String(cfg.get("apiUrl") || "http://127.0.0.1:8092").replace(/\/+$/, "");
 }
 
-function apiRequest(endpoint, method = "GET", body = undefined) {
+function apiRootRequest(apiPath, method = "GET", body = undefined, timeoutMs = 600000) {
   return new Promise((resolve, reject) => {
-    const full = new URL(getApiBase() + "/api/v1/coder" + endpoint);
+    const full = new URL(getApiBase() + "/api/v1" + apiPath);
     const mod = full.protocol === "https:" ? https : http;
     const payload = body !== undefined ? JSON.stringify(body) : null;
     const req = mod.request(
@@ -21,7 +21,7 @@ function apiRequest(endpoint, method = "GET", body = undefined) {
           "Content-Type": "application/json",
           ...(payload ? { "Content-Length": Buffer.byteLength(payload) } : {}),
         },
-        timeout: 180000,
+        timeout: timeoutMs,
       },
       (res) => {
         let chunks = "";
@@ -46,6 +46,10 @@ function apiRequest(endpoint, method = "GET", body = undefined) {
     if (payload) req.write(payload);
     req.end();
   });
+}
+
+function apiRequest(endpoint, method = "GET", body = undefined) {
+  return apiRootRequest("/coder" + endpoint, method, body, 600000);
 }
 
 function getWorkspaceFolderPath() {
@@ -74,12 +78,19 @@ class RomySidebarProvider {
     webviewView.webview.onDidReceiveMessage(async (msg) => {
       try {
         if (msg.type === "init" || msg.type === "refresh") {
-          const [status, pools, messages] = await Promise.all([
+          const [status, pools, messages, kbRes] = await Promise.all([
             apiRequest("/status"),
             apiRequest("/pools"),
             apiRequest("/messages"),
+            apiRootRequest("/knowledge/collections", "GET", undefined, 15000).catch(() => ({ collections: [] })),
           ]);
-          this._post({ type: "state", status, pools, messages: messages.messages || [] });
+          this._post({
+            type: "state",
+            status,
+            pools,
+            messages: messages.messages || [],
+            collections: kbRes.collections || [],
+          });
         } else if (msg.type === "lockWorkspace") {
           const folder = getWorkspaceFolderPath();
           if (!folder) {
@@ -104,6 +115,9 @@ class RomySidebarProvider {
             backend_id: msg.backend_id || "",
             model: msg.model || "",
             web_mode: msg.web_mode || "auto",
+            knowledge_collection: msg.knowledge_collection || "",
+            architect_mode: Boolean(msg.architect_mode),
+            verify_command: msg.verify_command || "",
             include_canvas: true,
           });
           this._post({ type: "chatDone", res });
@@ -127,12 +141,19 @@ class RomySidebarProvider {
   async refresh() {
     if (!this._view) return;
     try {
-      const [status, pools, messages] = await Promise.all([
+      const [status, pools, messages, kbRes] = await Promise.all([
         apiRequest("/status"),
         apiRequest("/pools"),
         apiRequest("/messages"),
+        apiRootRequest("/knowledge/collections", "GET", undefined, 15000).catch(() => ({ collections: [] })),
       ]);
-      this._post({ type: "state", status, pools, messages: messages.messages || [] });
+      this._post({
+        type: "state",
+        status,
+        pools,
+        messages: messages.messages || [],
+        collections: kbRes.collections || [],
+      });
     } catch (err) {
       this._post({ type: "error", error: err.message });
     }
@@ -152,8 +173,14 @@ class RomySidebarProvider {
   .bar { display: flex; gap: 4px; flex-wrap: wrap; }
   button { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border: none; border-radius: 4px; padding: 4px 8px; cursor: pointer; font-size: 11px; }
   button.sec { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
-  select, textarea { background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border); border-radius: 4px; padding: 5px; font-size: 12px; width: 100%; box-sizing: border-box; }
+  select, textarea, input[type="text"] { background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border); border-radius: 4px; padding: 5px; font-size: 12px; width: 100%; box-sizing: border-box; }
   .meta { font-size: 11px; opacity: 0.8; }
+  .arch-row { display: flex; flex-direction: column; gap: 4px; padding: 5px 6px; border-radius: 4px; background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.3); font-size: 11px; }
+  .arch-row label { display: flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 600; color: #7dd3fc; }
+  .pill-row { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 4px; }
+  .pill { font-size: 10px; padding: 1px 5px; border-radius: 3px; background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.32); }
+  .pill.err { background: rgba(248, 113, 113, 0.15); border-color: rgba(248, 113, 113, 0.4); }
+  .hidden { display: none; }
   .log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; padding: 6px; }
   .msg { padding: 6px 8px; border-radius: 6px; font-size: 12px; white-space: pre-wrap; border: 1px solid var(--vscode-panel-border); }
   .msg.user { border-color: #38bdf8; }
@@ -176,6 +203,15 @@ class RomySidebarProvider {
     <option value="on">🌐 WebBridge: Always Search</option>
     <option value="off">🌐 WebBridge: Offline</option>
   </select>
+  <select id="sel-kb" title="Focus Romy Code's RAG recall on a specific Topic Knowledge Base">
+    <option value="">📚 KB Focus: All Active Knowledge Bases</option>
+  </select>
+  <div class="arch-row">
+    <label title="3-stage Multi-Pipe Architect: ✨ Polish → ⚡ CUDA Spec Checklist → 🧠 Heavy CPU Coder → 🧪 Executed Test Self-Heal Gate">
+      <input type="checkbox" id="chk-architect" /> 🏗️ Multi-Pipe Architect Mode
+    </label>
+    <input type="text" id="verify-cmd" class="hidden" placeholder="Optional test gate cmd (e.g. go test ./... or pytest)" />
+  </div>
   <div id="approvals"></div>
   <div class="log" id="log"></div>
   <div class="err" id="err"></div>
@@ -190,12 +226,18 @@ class RomySidebarProvider {
   $("btn-pull-c").onclick = () => vscode.postMessage({ type: "pullCanvas" });
   $("btn-git-push").onclick = () => vscode.postMessage({ type: "gitPush" });
   $("btn-ref").onclick = () => vscode.postMessage({ type: "refresh" });
+  $("chk-architect").onchange = () => {
+    $("verify-cmd").classList.toggle("hidden", !$("chk-architect").checked);
+  };
   function send() {
     const p = $("prompt").value.trim();
     if (!p) return;
+    const archOn = Boolean($("chk-architect").checked);
+    const verifyCmd = archOn ? ($("verify-cmd").value || "").trim() : "";
+    const kbFocus = $("sel-kb").value || "";
     $("err").textContent = "";
     $("btn-send").disabled = true;
-    $("btn-send").textContent = "⏳ Thinking…";
+    $("btn-send").textContent = archOn ? "🏗️ Architecting…" : "⏳ Thinking…";
     const log = $("log");
     const uDiv = document.createElement("div");
     uDiv.className = "msg user";
@@ -205,14 +247,25 @@ class RomySidebarProvider {
     tDiv.id = "thinking-msg";
     tDiv.className = "msg";
     tDiv.style.opacity = "0.75";
-    tDiv.textContent = "⏳ Romy Orchestrator is routing to your local LLM stack…";
+    tDiv.textContent = archOn
+      ? "🏗️ Architect Mode: ✨ Polish → ⚡ CUDA Spec → 🧠 Heavy CPU Coder" + (verifyCmd ? " → 🧪 Test Gate…" : "…")
+      : "⏳ Romy Orchestrator is routing to your local LLM stack" + (kbFocus ? " + 📚 KB:" + kbFocus : "") + "…";
     log.appendChild(tDiv);
     log.scrollTop = log.scrollHeight;
 
     const pick = $("sel-model").value || "";
     let backend_id = "", model = "";
     if (pick.includes("::")) [backend_id, model] = pick.split("::", 2);
-    vscode.postMessage({ type: "chat", prompt: p, backend_id, model, web_mode: $("sel-web").value });
+    vscode.postMessage({
+      type: "chat",
+      prompt: p,
+      backend_id,
+      model,
+      web_mode: $("sel-web").value,
+      knowledge_collection: kbFocus,
+      architect_mode: archOn,
+      verify_command: verifyCmd,
+    });
     $("prompt").value = "";
   }
   $("btn-polish").onclick = () => {
@@ -283,6 +336,22 @@ class RomySidebarProvider {
       }
       if (prev) sel.value = prev;
 
+      const kbSel = $("sel-kb");
+      const prevKb = kbSel.value;
+      kbSel.innerHTML = "";
+      const kbAll = document.createElement("option");
+      kbAll.value = "";
+      kbAll.textContent = "📚 KB Focus: All Active Knowledge Bases";
+      kbSel.appendChild(kbAll);
+      for (const col of msg.collections || []) {
+        if (col.enabled === false) continue;
+        const ko = document.createElement("option");
+        ko.value = col.name;
+        ko.textContent = "📚 " + (col.display_name || col.name) + " (" + (col.document_count || 0) + ")";
+        kbSel.appendChild(ko);
+      }
+      if (prevKb) kbSel.value = prevKb;
+
       const aprs = (st.pending_approvals || []).filter((a) => a.status === "pending");
       const aHost = $("approvals");
       aHost.innerHTML = "";
@@ -302,7 +371,21 @@ class RomySidebarProvider {
       for (const m of msg.messages || []) {
         const div = document.createElement("div");
         div.className = "msg " + m.role;
-        div.textContent = (m.role === "user" ? "You: " : "Romy: ") + (m.content || "");
+        if (m.tool_events && m.tool_events.length) {
+          const pr = document.createElement("div");
+          pr.className = "pill-row";
+          for (const te of m.tool_events) {
+            const sp = document.createElement("span");
+            sp.className = "pill" + (te.ok ? "" : " err");
+            sp.title = te.args || "";
+            sp.textContent = te.tool + ": " + te.summary;
+            pr.appendChild(sp);
+          }
+          div.appendChild(pr);
+        }
+        const txt = document.createElement("div");
+        txt.textContent = (m.role === "user" ? "You: " : "Romy: ") + (m.content || "");
+        div.appendChild(txt);
         log.appendChild(div);
       }
       log.scrollTop = log.scrollHeight;

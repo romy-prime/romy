@@ -1,0 +1,200 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"romy/internal/config"
+	"romy/internal/memory"
+	"romy/internal/providers"
+)
+
+func newCoderTestService(t *testing.T, serverURL string) *Service {
+	t.Helper()
+	root := t.TempDir()
+	cfgPath := filepath.Join(root, "config.json")
+	store, err := config.NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("config.NewStore: %v", err)
+	}
+	if err := store.Update(func(c *config.Config) error {
+		c.Backends = []config.Backend{
+			{ID: "ollama-cuda", Name: "Ollama CUDA", Provider: "ollama", BaseURL: serverURL, Enabled: true, ExecutionTarget: "cuda"},
+			{ID: "ollama-cpu", Name: "Ollama CPU", Provider: "ollama", BaseURL: serverURL, Enabled: true, ExecutionTarget: "cpu"},
+		}
+		c.Runtime.Providers = []config.ProviderRuntime{
+			{BackendID: "ollama-cuda", Management: "managed", Executable: "/usr/bin/ollama"},
+			{BackendID: "ollama-cpu", Management: "managed", Executable: "/usr/bin/ollama"},
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("store.Update: %v", err)
+	}
+	svc, err := NewServiceWithProviders(cfgPath, filepath.Join(root, "jobs.json"), providers.OllamaAdapter{})
+	if err != nil {
+		t.Fatalf("NewServiceWithProviders: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close(context.Background()) })
+	return svc
+}
+
+func TestCoderChatKBFocusRecallAndSaveKnowledgeTool(t *testing.T) {
+	var seenSystem string
+	var callNum int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"models": []map[string]any{
+					{"name": "devstral:latest", "model": "devstral:latest", "size": 14000000000},
+				},
+			})
+		case "/api/chat":
+			var body struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			for _, m := range body.Messages {
+				if m.Role == "system" && seenSystem == "" {
+					seenSystem = m.Content
+				}
+			}
+			n := atomic.AddInt32(&callNum, 1)
+			reply := "Done! Saved the CAN bus timing note into `esp32-canbus`."
+			if n == 1 {
+				reply = "Sure thing — saving that into a dedicated KB topic now.\n```romy_tool\n{\"tool\":\"save_knowledge\",\"collection\":\"esp32-canbus\",\"title\":\"TWAI Bitrate Notes\",\"content\":\"Use 500kbps TWAI timing on ESP32-S3 with 40MHz XTAL.\",\"tags\":[\"esp32\",\"can\"]}\n```"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"message": map[string]any{"role": "assistant", "content": reply},
+				"done":    true,
+			})
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"version":"0.6.0"}`))
+		}
+	}))
+	defer srv.Close()
+
+	s := newCoderTestService(t, srv.URL)
+	eng := s.memoryEngine()
+	if eng == nil || eng.Know() == nil {
+		t.Fatal("expected initialized memory engine & romy-know")
+	}
+	enabled := true
+	_, err := eng.Know().UpsertCollection(memory.KnowledgeCollectionInput{
+		Name:        "romy-self-knowledge",
+		DisplayName: "Romy Self-Knowledge",
+		Enabled:     &enabled,
+	})
+	if err != nil {
+		t.Fatalf("UpsertCollection: %v", err)
+	}
+	_, _, err = eng.Know().Ingest(memory.KnowledgeIngestInput{
+		Collection: "romy-self-knowledge",
+		Title:      "ZN2 CCD1 Tuning",
+		Content:    "ZN2 pins romy.service to AllowedCPUs=8-15 on CCD1 physical cores for 14.9 tok/s.",
+		SourceType: "benchmark",
+	})
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+
+	noCleanup := false
+	resp, err := s.CoderChat(context.Background(), CoderChatRequest{
+		Prompt:              "Check ZN2 CCD1 AllowedCPUs tuning and save our TWAI CAN note",
+		KnowledgeCollection: "romy-self-knowledge",
+		AutoCleanup:         &noCleanup,
+	})
+	if err != nil {
+		t.Fatalf("CoderChat failed: %v", err)
+	}
+	if len(resp.RecalledContext) == 0 {
+		t.Fatalf("expected recalled KB context hits from romy-self-knowledge, got 0")
+	}
+	if !strings.Contains(seenSystem, "AllowedCPUs=8-15") {
+		t.Fatalf("expected recalled KB content injected into system prompt, got:\n%s", seenSystem)
+	}
+
+	// Verify save_knowledge tool created the new esp32-canbus topic and ingested the doc
+	docs, err := eng.Know().ListDocuments("esp32-canbus", 10)
+	if err != nil {
+		t.Fatalf("ListDocuments(esp32-canbus): %v", err)
+	}
+	if len(docs) != 1 || docs[0].Title != "TWAI Bitrate Notes" {
+		t.Fatalf("expected saved KB document in esp32-canbus, got %+v", docs)
+	}
+}
+
+func TestCoderChatMultiPipeArchitectModeStages(t *testing.T) {
+	var seenSpecInCoder bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"models": []map[string]any{
+					{"name": "mathstral:latest", "model": "mathstral:latest", "size": 4100000000},
+					{"name": "devstral:latest", "model": "devstral:latest", "size": 14000000000},
+				},
+			})
+		case "/api/chat":
+			var body struct {
+				Model    string `json:"model"`
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			joined := ""
+			for _, m := range body.Messages {
+				joined += m.Content + "\n"
+			}
+			reply := "Implemented cleanly."
+			if strings.Contains(joined, "Extract a crisp 5-to-7 bullet technical specification") {
+				reply = "- Invariant 1: Handle empty dependency graph cleanly.\n- Invariant 2: Detect cycles and raise ValueError."
+			} else if strings.Contains(joined, "MULTI-PIPE ARCHITECT ENGINEERING CHECKLIST") {
+				seenSpecInCoder = true
+				reply = "Here is the complete dependency planner satisfying both checklist invariants."
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"message": map[string]any{"role": "assistant", "content": reply},
+				"done":    true,
+			})
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"version":"0.6.0"}`))
+		}
+	}))
+	defer srv.Close()
+
+	s := newCoderTestService(t, srv.URL)
+	noCleanup := false
+	resp, err := s.CoderChat(context.Background(), CoderChatRequest{
+		Prompt:        "Build a Python dependency planner with cycle detection",
+		ArchitectMode: true,
+		AutoCleanup:   &noCleanup,
+	})
+	if err != nil {
+		t.Fatalf("Architect CoderChat failed: %v", err)
+	}
+	if !resp.ArchitectUsed {
+		t.Fatalf("expected ArchitectUsed=true")
+	}
+	if len(resp.ArchitectStages) < 3 {
+		t.Fatalf("expected at least 3 architect stages (polish, spec, synthesize), got %+v", resp.ArchitectStages)
+	}
+	if !seenSpecInCoder {
+		t.Fatalf("expected Stage 2 spec checklist to be injected into Stage 3 heavy coder prompt")
+	}
+}

@@ -15,21 +15,40 @@ import (
 
 	"romy/internal/coder"
 	"romy/internal/connectors"
+	"romy/internal/memory"
 	"romy/internal/webacquire"
 )
 
 // CoderChatRequest drives one turn of Romy's orchestrated local Coding & Canvas Agent.
 type CoderChatRequest struct {
-	Prompt        string `json:"prompt"`
-	BackendID     string `json:"backend_id,omitempty"`
-	Model         string `json:"model,omitempty"`
-	WebMode       string `json:"web_mode,omitempty"` // "auto" | "on" | "off"
-	IncludeCanvas bool   `json:"include_canvas"`
-	AutoCleanup   *bool  `json:"auto_cleanup,omitempty"` // defaults to true: runs Romy's text.proofread / GRMR-V3 cleanup flow
+	Prompt              string `json:"prompt"`
+	BackendID           string `json:"backend_id,omitempty"`
+	Model               string `json:"model,omitempty"`
+	WebMode             string `json:"web_mode,omitempty"` // "auto" | "on" | "off"
+	IncludeCanvas       bool   `json:"include_canvas"`
+	AutoCleanup         *bool  `json:"auto_cleanup,omitempty"`         // defaults to true: runs Romy's text.proofread / GRMR-V3 cleanup flow
+	KnowledgeCollection string `json:"knowledge_collection,omitempty"` // "" = all active Topic KBs, or specific slug (e.g. "romy-self-knowledge")
+	DisableMemory       bool   `json:"disable_memory,omitempty"`       // opt-out of romy-know recall & romy-learn capture
+	SessionID           string `json:"session_id,omitempty"`           // optional session tag for romy-think / romy-learn
+	ArchitectMode       bool   `json:"architect_mode,omitempty"`       // 3-stage Multi-Pipe Architect: Polish -> CUDA Spec -> Heavy CPU Coder -> Test Self-Heal Gate
+	VerifyCommand       string `json:"verify_command,omitempty"`       // optional safe workspace test command for Stage 4 self-heal gate
+}
+
+// ArchitectStage captures telemetry for one stage of Romy's Multi-Pipe Architect pipeline.
+type ArchitectStage struct {
+	Stage      string `json:"stage"`                 // "polish" | "spec" | "synthesize" | "verify" | "self_heal"
+	Label      string `json:"label"`                 // human-readable label
+	BackendID  string `json:"backend_id,omitempty"`
+	Model      string `json:"model,omitempty"`
+	ComputeTag string `json:"compute_tag,omitempty"`
+	Summary    string `json:"summary,omitempty"`
+	Preview    string `json:"preview,omitempty"`
+	OK         bool   `json:"ok"`
+	LatencyMS  int64  `json:"latency_ms"`
 }
 
 // CoderChatResponse returns the agent reply, executed tools, queued risky approvals,
-// updated Canvas buffer, and which pool/model the Orchestrator selected.
+// updated Canvas buffer, recalled KB evidence, Architect stages, and routing metadata.
 type CoderChatResponse struct {
 	OK               bool                    `json:"ok"`
 	Message          coder.ChatMessage       `json:"message"`
@@ -41,6 +60,9 @@ type CoderChatResponse struct {
 	WebBridgeUsed    bool                    `json:"web_bridge_used"`
 	CleanupUsed      bool                    `json:"cleanup_used,omitempty"`
 	CleanedPrompt    string                  `json:"cleaned_prompt,omitempty"`
+	RecalledContext  []memory.RecallHit      `json:"recalled_context,omitempty"`
+	ArchitectUsed    bool                    `json:"architect_used,omitempty"`
+	ArchitectStages  []ArchitectStage        `json:"architect_stages,omitempty"`
 }
 
 // CoderPromptRewriteRequest asks Romy's fast cleanup + intent-clarifier pass to
@@ -507,16 +529,19 @@ func (s *Service) RunCoderSmokeTest(ctx context.Context, mode string) ([]ModelSm
 }
 
 type agentToolCall struct {
-	Tool    string   `json:"tool"`
-	Path    string   `json:"path,omitempty"`
-	Content string   `json:"content,omitempty"`
-	Query   string   `json:"query,omitempty"`
-	Command string   `json:"command,omitempty"`
-	Message string   `json:"message,omitempty"`
-	Remote  string   `json:"remote,omitempty"`
-	Branch  string   `json:"branch,omitempty"`
-	Paths   []string `json:"paths,omitempty"`
-	Save    bool     `json:"save,omitempty"`
+	Tool       string   `json:"tool"`
+	Path       string   `json:"path,omitempty"`
+	Content    string   `json:"content,omitempty"`
+	Query      string   `json:"query,omitempty"`
+	Command    string   `json:"command,omitempty"`
+	Message    string   `json:"message,omitempty"`
+	Remote     string   `json:"remote,omitempty"`
+	Branch     string   `json:"branch,omitempty"`
+	Paths      []string `json:"paths,omitempty"`
+	Save       bool     `json:"save,omitempty"`
+	Collection string   `json:"collection,omitempty"`
+	Title      string   `json:"title,omitempty"`
+	Tags       []string `json:"tags,omitempty"`
 }
 
 var (
@@ -677,20 +702,88 @@ func (s *Service) RewriteCoderPrompt(ctx context.Context, req CoderPromptRewrite
 	}, nil
 }
 
+// pickArchitectSpecTarget selects the fastest high-signal GPU (CUDA/Vulkan) model
+// for Stage 2 of Multi-Pipe Architect Mode (extracting a concise technical spec &
+// edge-case checklist before handing off to the heavy CPU synthesis coder).
+func (s *Service) pickArchitectSpecTarget(ctx context.Context, pools CoderPoolSummary, evals []PipelineEvaluation) (backendID, model, computeTag string) {
+	// Prefer proven fast CUDA planners (mathstral / gemma4) first
+	preferred := []string{"mathstral", "gemma4", "qwen2.5:14b"}
+	for _, want := range preferred {
+		for _, c := range pools.Candidates {
+			if !c.Suitable || c.Model == "" {
+				continue
+			}
+			if strings.EqualFold(c.ComputeTag, "CUDA") && strings.Contains(strings.ToLower(c.Model), want) {
+				return c.BackendID, c.Model, c.ComputeTag
+			}
+		}
+	}
+	if pools.FastBest != nil && pools.FastBest.Model != "" {
+		return pools.FastBest.BackendID, pools.FastBest.Model, pools.FastBest.ComputeTag
+	}
+	return s.pickPromptHelperTarget(evals)
+}
+
 // CoderChat runs an orchestrated multi-step coding & doc-collaboration turn using
-// Romy-Core's `code.assist` pipeline across the 6-connection LLM pool + WireGuard WebBridge.
+// Romy-Core's `code.assist` pipeline across the local LLM pool, romy-know KB Focus
+// RAG recall, optional Multi-Pipe Architect Mode, and WireGuard WebBridge.
 func (s *Service) CoderChat(ctx context.Context, req CoderChatRequest) (CoderChatResponse, error) {
 	prompt := strings.TrimSpace(req.Prompt)
 	if prompt == "" {
 		return CoderChatResponse{}, fmt.Errorf("prompt is required")
 	}
 
-	// Wire Romy's built-in AI typo & grammar cleanup flow (text.proofread / GRMR-V3) automatically!
+	cm := s.Coder()
+	root := cm.WorkspaceRoot()
+	canvas := cm.GetCanvas()
+	evals := s.EvaluatePipelines(ctx)
+	pools := s.CoderPools(ctx)
+
+	var allTools []coder.ToolEvent
+	var newApprovals []coder.PendingApproval
+	var architectStages []ArchitectStage
+
+	// Stage 1 / Cleanup: In Architect Mode run full two-stage Polish (grammar + intent clarification);
+	// otherwise run Romy's lightweight text.proofread / GRMR-V3 typo cleanup pass.
 	cleanupUsed := false
 	cleanedPrompt := ""
 	wantCleanup := req.AutoCleanup == nil || *req.AutoCleanup
-	if wantCleanup {
-		evals := s.EvaluatePipelines(ctx)
+	if req.ArchitectMode {
+		t0 := time.Now()
+		if wantCleanup {
+			if rw, err := s.RewriteCoderPrompt(ctx, CoderPromptRewriteRequest{Prompt: prompt, Mode: "clarify"}); err == nil && strings.TrimSpace(rw.Rewritten) != "" {
+				cleanedPrompt = strings.TrimSpace(rw.Rewritten)
+				if cleanedPrompt != prompt {
+					cleanupUsed = true
+				}
+				prompt = cleanedPrompt
+				architectStages = append(architectStages, ArchitectStage{
+					Stage:      "polish",
+					Label:      "Polish",
+					BackendID:  rw.BackendID,
+					Model:      nonEmptyCoder(rw.Model, "text.proofread"),
+					ComputeTag: rw.ComputeTag,
+					Summary:    fmt.Sprintf("Clarified request (%.1fs)", float64(time.Since(t0).Milliseconds())/1000.0),
+					Preview:    truncateStr(prompt, 240),
+					OK:         true,
+					LatencyMS:  time.Since(t0).Milliseconds(),
+				})
+				allTools = append(allTools, coder.ToolEvent{
+					Tool:    "architect_polish",
+					Args:    nonEmptyCoder(rw.Model, "text.proofread"),
+					Summary: fmt.Sprintf("Clarified prompt in %.1fs", float64(time.Since(t0).Milliseconds())/1000.0),
+					OK:      true,
+				})
+			}
+		} else {
+			architectStages = append(architectStages, ArchitectStage{
+				Stage:   "polish",
+				Label:   "Polish",
+				Summary: "Using pre-polished prompt",
+				OK:      true,
+			})
+		}
+	} else if wantCleanup {
 		if gClean, ok := s.cleanInputWithGrammarModel(ctx, prompt, evals); ok && strings.TrimSpace(gClean) != "" && strings.TrimSpace(gClean) != prompt {
 			cleanedPrompt = strings.TrimSpace(gClean)
 			prompt = cleanedPrompt
@@ -698,18 +791,123 @@ func (s *Service) CoderChat(ctx context.Context, req CoderChatRequest) (CoderCha
 		}
 	}
 
-	cm := s.Coder()
 	cm.AppendMessage(coder.ChatMessage{Role: "user", Content: prompt})
 
-	root := cm.WorkspaceRoot()
-	canvas := cm.GetCanvas()
+	// Shared KB Focus (romy-know) RAG Recall — gives coding models & CUDA Spec Planner
+	// direct access to all curated Knowledge Bases (including romy-self-knowledge & Docs KBs).
+	sessionID := strings.TrimSpace(req.SessionID)
+	if sessionID == "" {
+		if root != "" {
+			sessionID = "coder:" + filepath.Base(root)
+		} else {
+			sessionID = "coder:default"
+		}
+	}
+	var recalledHits []memory.RecallHit
+	recalledBlock := ""
+	eng := s.memoryEngine()
+	if eng != nil && !req.DisableMemory {
+		recall := eng.RecallWithCollection(ctx, prompt, sessionID, strings.TrimSpace(req.KnowledgeCollection), 5)
+		if len(recall.Hits) > 0 && strings.TrimSpace(recall.ContextBlock) != "" {
+			recalledHits = recall.Hits
+			recalledBlock = recall.ContextBlock
+			scopeLabel := strings.TrimSpace(req.KnowledgeCollection)
+			if scopeLabel == "" {
+				scopeLabel = "all active KBs"
+			}
+			titles := make([]string, 0, len(recalledHits))
+			for _, h := range recalledHits {
+				if strings.TrimSpace(h.Title) != "" {
+					titles = append(titles, h.Title)
+				}
+			}
+			allTools = append(allTools, coder.ToolEvent{
+				Tool:    "kb_recall",
+				Args:    strings.Join(titles, " · "),
+				Summary: fmt.Sprintf("Recalled %d item(s) [%s]", len(recalledHits), scopeLabel),
+				OK:      true,
+			})
+		}
+	}
+
+	// Stage 2 (Architect Mode): Fast CUDA Spec & Edge-Case Checklist before Heavy CPU Synthesis
+	architectSpec := ""
+	if req.ArchitectMode {
+		specBackend, specModel, specTag := s.pickArchitectSpecTarget(ctx, pools, evals)
+		if specBackend != "" && specModel != "" {
+			t0 := time.Now()
+			specCtx, specCancel := context.WithTimeout(ctx, 90*time.Second)
+			var specPrompt strings.Builder
+			specPrompt.WriteString("Extract a crisp 5-to-7 bullet technical specification & edge-case checklist (NO full code) for the senior engineer implementing this request.\n")
+			specPrompt.WriteString("Focus on contracts, data structures, failure/edge cases, concurrency/safety invariants, and concrete verification tests.\n\n")
+			if recalledBlock != "" {
+				specPrompt.WriteString("RELEVANT KNOWLEDGE BASE CONTEXT:\n")
+				specPrompt.WriteString(truncateStr(recalledBlock, 2200))
+				specPrompt.WriteString("\n\n")
+			}
+			if req.IncludeCanvas && strings.TrimSpace(canvas.Content) != "" {
+				specPrompt.WriteString(fmt.Sprintf("ACTIVE CANVAS (%s):\n%s\n\n", nonEmptyCoder(canvas.Path, canvas.Title), truncateStr(canvas.Content, 1800)))
+			}
+			specPrompt.WriteString("USER REQUEST:\n")
+			specPrompt.WriteString(prompt)
+
+			temp := 0.1
+			maxTok := 900
+			specResp, specErr := s.GenerateChat(specCtx, specBackend, connectors.ChatRequest{
+				Model:       specModel,
+				Temperature: &temp,
+				MaxTokens:   &maxTok,
+				KeepAlive:   "15s",
+				Messages: []connectors.ChatMessage{
+					{Role: "user", Content: specPrompt.String()},
+				},
+			})
+			specCancel()
+			dtMS := time.Since(t0).Milliseconds()
+			if specErr == nil {
+				cleanedSpec := strings.TrimSpace(thinkTagRe.ReplaceAllString(specResp.Message.Content, ""))
+				if cleanedSpec != "" {
+					architectSpec = cleanedSpec
+					architectStages = append(architectStages, ArchitectStage{
+						Stage:      "spec",
+						Label:      "CUDA Spec",
+						BackendID:  specBackend,
+						Model:      specModel,
+						ComputeTag: specTag,
+						Summary:    fmt.Sprintf("%s [%s] (%.1fs)", specModel, nonEmptyCoder(specTag, "fast"), float64(dtMS)/1000.0),
+						Preview:    truncateStr(cleanedSpec, 360),
+						OK:         true,
+						LatencyMS:  dtMS,
+					})
+					allTools = append(allTools, coder.ToolEvent{
+						Tool:    "architect_spec",
+						Args:    truncateStr(cleanedSpec, 400),
+						Summary: fmt.Sprintf("%s [%s] spec checklist (%.1fs)", specModel, nonEmptyCoder(specTag, "fast"), float64(dtMS)/1000.0),
+						OK:      true,
+					})
+				}
+			} else {
+				architectStages = append(architectStages, ArchitectStage{
+					Stage:      "spec",
+					Label:      "CUDA Spec",
+					BackendID:  specBackend,
+					Model:      specModel,
+					ComputeTag: specTag,
+					Summary:    "Skipped (" + truncateStr(specErr.Error(), 90) + ")",
+					OK:         false,
+					LatencyMS:  dtMS,
+				})
+			}
+		}
+	}
+
 	wbStatus := s.WebBridgeStatus(ctx)
 	webMode := strings.ToLower(strings.TrimSpace(req.WebMode))
 	if webMode == "" {
 		webMode = "auto"
 	}
 
-	// Build concise workspace + canvas context for the local coding model
+	// Build concise workspace + canvas + KB + Architect spec context for the local coding model
 	var ctxB strings.Builder
 	ctxB.WriteString("You are Romy Code, a senior software engineer & technical writer running on the user's own local LLM stack inside Romy-Face + VS Code.\n")
 	ctxB.WriteString("Voice: Carry a warm, inviting, and personable tone in both how you receive requests and how you reply — steady and natural, never overly eager and never muted or clinical — while keeping technical work crisp, direct, and uninterrupted.\n")
@@ -722,21 +920,35 @@ func (s *Service) CoderChat(ctx context.Context, req CoderChatRequest) (CoderCha
 				gs.Branch, gs.Clean, gs.Ahead, gs.Behind, gs.RemoteURL, len(gs.Files)))
 		}
 		ctxB.WriteString(`
-TOOLS (ONLY emit a fenced block when you actually need to inspect/edit files, run git/tests, or search the web):
+TOOLS (ONLY emit a fenced block when you actually need to inspect/edit files, run git/tests, search the web, or bank durable notes into a Knowledge Base):
 ` + "```romy_tool" + `
 {"tool":"read_file","path":"README.md"}
 ` + "```" + `
-Available tools: list_files, read_file, search_code, write_file, update_canvas, git_status, git_diff, git_log, git_commit, git_push, git_pull, run_command, web_search.
+Available tools: list_files, read_file, search_code, write_file, update_canvas, git_status, git_diff, git_log, git_commit, git_push, git_pull, run_command, web_search, save_knowledge.
+For save_knowledge (creates or updates a Topic Knowledge Base in romy-know):
+{"tool":"save_knowledge","collection":"topic-slug","title":"Short Title","content":"Durable notes or reference","tags":["tag1"]}
 To edit the shared Canvas directly, you may also emit:
 <canvas_update path="relative/file" save="false">
 ...updated content...
 </canvas_update>
 `)
 	} else {
-		ctxB.WriteString("No source folder is locked yet. Reply naturally; if the user asks to edit files or use Git, remind them to click Lock Folder first.\n")
+		ctxB.WriteString("No source folder is locked yet. Reply naturally; if the user asks to edit files or use Git, remind them to click Lock Folder first. You can still use save_knowledge (inside ```romy_tool``` JSON) when asked to save durable notes into a Knowledge Base topic.\n")
 	}
 	if wbStatus.Ready && webMode != "off" {
 		ctxB.WriteString(fmt.Sprintf("WEB BRIDGE: ONLINE (%s) — emit {\"tool\":\"web_search\",\"query\":\"...\"} inside ```romy_tool``` only if live web lookup is needed.\n", wbStatus.Transport))
+	}
+	if recalledBlock != "" {
+		ctxB.WriteString("\n--- RECALLED ROMY KNOWLEDGE BASE & MEMORY CONTEXT ---\n")
+		ctxB.WriteString("Ground your answers, commands, architecture decisions, and code in these recalled Knowledge Base entries when relevant, and cite their title briefly when helpful.\n")
+		ctxB.WriteString(recalledBlock)
+		ctxB.WriteString("\n--- END RECALLED CONTEXT ---\n")
+	}
+	if architectSpec != "" {
+		ctxB.WriteString("\n--- MULTI-PIPE ARCHITECT ENGINEERING CHECKLIST (STAGE 2 CUDA PLANNER) ---\n")
+		ctxB.WriteString("Satisfy every applicable invariant and edge case below cleanly:\n")
+		ctxB.WriteString(architectSpec)
+		ctxB.WriteString("\n--- END ARCHITECT CHECKLIST ---\n")
 	}
 
 	if req.IncludeCanvas && strings.TrimSpace(canvas.Content) != "" {
@@ -756,7 +968,7 @@ To edit the shared Canvas directly, you may also emit:
 	if len(hist) > 10 {
 		hist = hist[len(hist)-10:]
 	}
-	msgs := make([]connectors.ChatMessage, 0, len(hist)+4)
+	msgs := make([]connectors.ChatMessage, 0, len(hist)+6)
 	for _, hm := range hist {
 		role := hm.Role
 		if role != "user" && role != "assistant" {
@@ -765,8 +977,6 @@ To edit the shared Canvas directly, you may also emit:
 		msgs = append(msgs, connectors.ChatMessage{Role: role, Content: hm.Content})
 	}
 
-	var allTools []coder.ToolEvent
-	var newApprovals []coder.PendingApproval
 	var finalReply string
 	var chosenBackend, chosenModel, routeLabel string
 	webUsed := false
@@ -794,13 +1004,14 @@ To edit the shared Canvas directly, you may also emit:
 		}
 	}
 
-	// Resolve smart auto model/pipe when user picked Auto / Heavy 32B / Fast orchestrator tier
+	// Resolve smart auto model/pipe when user picked Auto / Heavy / Fast orchestrator tier.
+	// In Architect Mode, default to HeavyBest (proven heavy CPU coder like devstral:latest)
+	// unless the user explicitly pinned a specific backend + model.
 	targetBackend := strings.TrimSpace(req.BackendID)
 	targetModel := strings.TrimSpace(req.Model)
 	if targetBackend == "" || targetBackend == "auto" || targetBackend == "auto-heavy" || targetBackend == "auto-fast" {
-		pools := s.CoderPools(ctx)
 		var pick *PipelineCandidate
-		if targetBackend == "auto-heavy" && pools.HeavyBest != nil {
+		if (req.ArchitectMode || targetBackend == "auto-heavy") && pools.HeavyBest != nil {
 			pick = pools.HeavyBest
 		} else if targetBackend == "auto-fast" && pools.FastBest != nil {
 			pick = pools.FastBest
@@ -815,23 +1026,23 @@ To edit the shared Canvas directly, you may also emit:
 		}
 	}
 
-	// Orchestrated agent loop (up to 4 tool steps across Romy's GPU + CPU connection pools!)
-	for step := 0; step < 4; step++ {
+	// Helper to run one synthesis pass (applies inline <canvas_update> blocks + returns reply)
+	runSynthesisStep := func(currentMsgs []connectors.ChatMessage) (string, error) {
 		execReq := PipelineExecuteRequest{
-			PipelineID: "code.assist",
-			BackendID:  targetBackend,
-			Model:      targetModel,
-			System:     ctxB.String(),
-			Messages:   msgs,
-			WebMode:    "off", // WebBridge handled directly via our explicit web_search tool above
+			PipelineID:    "code.assist",
+			BackendID:     targetBackend,
+			Model:         targetModel,
+			System:        ctxB.String(),
+			Messages:      currentMsgs,
+			WebMode:       "off",  // WebBridge handled directly via explicit web_search tool above
+			DisableMemory: true,   // KB Focus recall & romy-learn capture handled explicitly by CoderChat
 		}
 		resp, err := s.ExecutePipeline(ctx, execReq)
 		if err != nil {
-			// Fallback to chat.general if no code-specific candidate was matched
 			execReq.PipelineID = "chat.general"
 			resp, err = s.ExecutePipeline(ctx, execReq)
 			if err != nil {
-				return CoderChatResponse{}, fmt.Errorf("Romy orchestrator chat failed: %w", err)
+				return "", fmt.Errorf("Romy orchestrator chat failed: %w", err)
 			}
 		}
 		chosenBackend = resp.BackendID
@@ -841,9 +1052,6 @@ To edit the shared Canvas directly, you may also emit:
 		if reply == "" && resp.Message != nil {
 			reply = strings.TrimSpace(resp.Message.Content)
 		}
-		finalReply = reply
-
-		// Apply any inline <canvas_update> blocks directly to the shared Canvas
 		if matches := canvasBlockRe.FindAllStringSubmatch(reply, -1); len(matches) > 0 {
 			for _, m := range matches {
 				cPath := strings.TrimSpace(m[1])
@@ -858,6 +1066,17 @@ To edit the shared Canvas directly, you may also emit:
 				})
 			}
 		}
+		return reply, nil
+	}
+
+	// Stage 3: Orchestrated agent loop (up to 4 tool steps across Romy's GPU + CPU connection pools!)
+	synthStart := time.Now()
+	for step := 0; step < 4; step++ {
+		reply, err := runSynthesisStep(msgs)
+		if err != nil {
+			return CoderChatResponse{}, err
+		}
+		finalReply = reply
 
 		// Parse ```romy_tool { ... } ``` tool invocations
 		toolMatches := toolFenceRe.FindAllStringSubmatch(reply, -1)
@@ -891,6 +1110,141 @@ To edit the shared Canvas directly, you may also emit:
 			connectors.ChatMessage{Role: "user", Content: "Tool results:\n" + toolFeedback.String() + "\nNow summarize or continue with the next step cleanly."},
 		)
 	}
+	if req.ArchitectMode {
+		synthMS := time.Since(synthStart).Milliseconds()
+		synthTag := s.computeTagForBackend(chosenBackend)
+		architectStages = append(architectStages, ArchitectStage{
+			Stage:      "synthesize",
+			Label:      "Heavy Coder",
+			BackendID:  chosenBackend,
+			Model:      chosenModel,
+			ComputeTag: synthTag,
+			Summary:    fmt.Sprintf("%s [%s] (%.1fs)", chosenModel, nonEmptyCoder(synthTag, "CPU"), float64(synthMS)/1000.0),
+			OK:         true,
+			LatencyMS:  synthMS,
+		})
+	}
+
+	// Stage 4 (Architect Mode): Executed Test Self-Heal Gate when verify_command is provided
+	verifyCmd := strings.TrimSpace(req.VerifyCommand)
+	if req.ArchitectMode && verifyCmd != "" && root != "" {
+		vStart := time.Now()
+		execRes, apr, vErr := cm.RunShellCommand(verifyCmd)
+		vMS := time.Since(vStart).Milliseconds()
+		if vErr != nil {
+			architectStages = append(architectStages, ArchitectStage{
+				Stage:     "verify",
+				Label:     "Test Gate",
+				Summary:   "Error: " + truncateStr(vErr.Error(), 120),
+				OK:        false,
+				LatencyMS: vMS,
+			})
+			allTools = append(allTools, coder.ToolEvent{
+				Tool:    "architect_verify",
+				Args:    verifyCmd,
+				Summary: "Verify error: " + truncateStr(vErr.Error(), 80),
+				OK:      false,
+			})
+		} else if apr != nil {
+			newApprovals = append(newApprovals, *apr)
+			architectStages = append(architectStages, ArchitectStage{
+				Stage:     "verify",
+				Label:     "Test Gate",
+				Summary:   "Paused for user approval (" + apr.ID + ")",
+				OK:        true,
+				LatencyMS: vMS,
+			})
+			allTools = append(allTools, coder.ToolEvent{
+				Tool:    "architect_verify",
+				Args:    verifyCmd,
+				Summary: "Paused for approval (" + apr.ID + ")",
+				OK:      true,
+			})
+		} else if execRes.OK {
+			architectStages = append(architectStages, ArchitectStage{
+				Stage:     "verify",
+				Label:     "Test Gate",
+				Summary:   fmt.Sprintf("Passed (exit 0, %.1fs)", float64(vMS)/1000.0),
+				Preview:   truncateStr(execRes.Output, 240),
+				OK:        true,
+				LatencyMS: vMS,
+			})
+			allTools = append(allTools, coder.ToolEvent{
+				Tool:    "architect_verify",
+				Args:    verifyCmd,
+				Summary: fmt.Sprintf("Tests passed (exit 0, %.1fs)", float64(vMS)/1000.0),
+				OK:      true,
+			})
+		} else {
+			// Tests failed -> run 1 surgical self-heal pass through the Heavy Coder and re-verify!
+			allTools = append(allTools, coder.ToolEvent{
+				Tool:    "architect_verify",
+				Args:    verifyCmd,
+				Summary: fmt.Sprintf("Failed (exit %d) — triggering self-heal", execRes.ExitCode),
+				OK:      false,
+			})
+			hStart := time.Now()
+			healMsgs := append(append([]connectors.ChatMessage{}, msgs...),
+				connectors.ChatMessage{Role: "assistant", Content: finalReply},
+				connectors.ChatMessage{
+					Role: "user",
+					Content: fmt.Sprintf(
+						"TEST GATE FAILED (`%s`, exit %d):\n```\n%s\n```\nDiagnose and fix the failing code cleanly using write_file / <canvas_update> tools, then summarize the fix.",
+						verifyCmd, execRes.ExitCode, truncateStr(execRes.Output, 3200),
+					),
+				},
+			)
+			if healReply, hErr := runSynthesisStep(healMsgs); hErr == nil {
+				finalReply = healReply
+				for _, tm := range toolFenceRe.FindAllStringSubmatch(healReply, -1) {
+					var tc agentToolCall
+					if json.Unmarshal([]byte(tm[1]), &tc) != nil {
+						continue
+					}
+					ev, hapr, _, usedWeb := s.execCoderTool(ctx, cm, tc)
+					if usedWeb {
+						webUsed = true
+					}
+					allTools = append(allTools, ev)
+					if hapr != nil {
+						newApprovals = append(newApprovals, *hapr)
+					}
+				}
+				reRes, _, reErr := cm.RunShellCommand(verifyCmd)
+				hMS := time.Since(hStart).Milliseconds()
+				healed := reErr == nil && reRes.OK
+				summary := fmt.Sprintf("Self-heal fixed tests (exit 0, %.1fs)", float64(hMS)/1000.0)
+				if !healed {
+					summary = fmt.Sprintf("Self-heal attempted (exit %d, %.1fs)", reRes.ExitCode, float64(hMS)/1000.0)
+				}
+				architectStages = append(architectStages, ArchitectStage{
+					Stage:     "self_heal",
+					Label:     "Test Self-Heal",
+					BackendID: chosenBackend,
+					Model:     chosenModel,
+					Summary:   summary,
+					Preview:   truncateStr(reRes.Output, 240),
+					OK:        healed,
+					LatencyMS: hMS,
+				})
+				allTools = append(allTools, coder.ToolEvent{
+					Tool:    "architect_heal",
+					Args:    verifyCmd,
+					Summary: summary,
+					OK:      healed,
+				})
+			}
+		}
+	}
+
+	// Capture turn into Layer 1 Transient Context so romy-learn can distill durable
+	// project architecture, preferences, and new Topic Knowledge Bases automatically.
+	if eng != nil && !req.DisableMemory {
+		eng.RecordTurn(sessionID, "user", prompt, "code.assist")
+		if strings.TrimSpace(finalReply) != "" {
+			eng.RecordTurn(sessionID, "assistant", finalReply, chosenModel)
+		}
+	}
 
 	assistantMsg := cm.AppendMessage(coder.ChatMessage{
 		Role:       "assistant",
@@ -913,6 +1267,9 @@ To edit the shared Canvas directly, you may also emit:
 		WebBridgeUsed:    webUsed,
 		CleanupUsed:      cleanupUsed,
 		CleanedPrompt:    cleanedPrompt,
+		RecalledContext:  recalledHits,
+		ArchitectUsed:    req.ArchitectMode,
+		ArchitectStages:  architectStages,
 	}, nil
 }
 
@@ -1024,6 +1381,49 @@ func (s *Service) execCoderTool(ctx context.Context, cm *coder.Manager, tc agent
 		}
 		summary := formatWebBridgeHits(wbRes)
 		return coder.ToolEvent{Tool: tool, Args: tc.Query, Summary: fmt.Sprintf("WebBridge: %d result(s)", len(wbRes.Hits)), OK: true}, nil, summary, true
+
+	case "save_knowledge":
+		eng := s.memoryEngine()
+		if eng == nil || eng.Know() == nil {
+			return coder.ToolEvent{Tool: tool, Args: tc.Collection, Summary: "Knowledge store not initialized", OK: false}, nil, "romy-know is not initialized", false
+		}
+		col := strings.TrimSpace(tc.Collection)
+		if col == "" {
+			col = "learned"
+		}
+		title := strings.TrimSpace(tc.Title)
+		if title == "" {
+			title = "Romy Code Note"
+		}
+		content := strings.TrimSpace(tc.Content)
+		if content == "" {
+			return coder.ToolEvent{Tool: tool, Args: col, Summary: "content is required", OK: false}, nil, "save_knowledge requires non-empty content", false
+		}
+		enabled := true
+		_, _ = eng.Know().UpsertCollection(memory.KnowledgeCollectionInput{
+			Name:    col,
+			Tags:    tc.Tags,
+			Enabled: &enabled,
+		})
+		doc, changed, err := eng.Know().Ingest(memory.KnowledgeIngestInput{
+			Collection: col,
+			Title:      title,
+			Content:    content,
+			SourceType: "coder_note",
+			SourceRef:  nonEmptyCoder(cm.WorkspaceRoot(), "romy-code"),
+			Tags:       tc.Tags,
+			ChangeNote: "Saved by Romy Code workspace agent",
+			Provenance: "romy-code:save_knowledge",
+		})
+		if err != nil {
+			return coder.ToolEvent{Tool: tool, Args: col, Summary: err.Error(), OK: false}, nil, err.Error(), false
+		}
+		return coder.ToolEvent{
+			Tool:    tool,
+			Args:    col + " · " + title,
+			Summary: fmt.Sprintf("Saved to KB %q (%s, changed=%v)", col, doc.ID, changed),
+			OK:      true,
+		}, nil, fmt.Sprintf("Saved knowledge document %s in topic %q.", doc.ID, col), false
 
 	default:
 		return coder.ToolEvent{Tool: tool, Summary: "Unknown tool", OK: false}, nil, "Unknown tool: " + tool, false

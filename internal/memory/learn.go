@@ -264,8 +264,30 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 			}
 
 			// Promote high-confidence durable knowledge into romy-know (versioned, non-destructive).
+			// Supports romy-learn self-learning topic creation when a distinct project/domain slug is proposed.
 			if cand.PromoteKnowledge && cand.Confidence >= 0.85 && e.know != nil {
-				col := nonEmpty(cand.KnowledgeCol, "learned")
+				col, displayName := normalizeLearnedTopic(cand.KnowledgeCol)
+				if col != "learned" && col != "general" {
+					exists := false
+					if cols, cErr := e.know.Collections(); cErr == nil {
+						for _, existing := range cols {
+							if strings.EqualFold(existing.Name, col) {
+								exists = true
+								break
+							}
+						}
+					}
+					if !exists {
+						enabled := true
+						_, _ = e.know.UpsertCollection(KnowledgeCollectionInput{
+							Name:        col,
+							DisplayName: displayName,
+							Description: fmt.Sprintf("Self-learned Knowledge Base topic created automatically by romy-learn from session %s.", job.SessionID),
+							Tags:        []string{"auto-learned", col},
+							Enabled:     &enabled,
+						})
+					}
+				}
 				if _, changed, kErr := e.know.Ingest(KnowledgeIngestInput{
 					Collection: col,
 					Title:      cand.Title,
@@ -426,7 +448,7 @@ Analyze the conversation snippet and return ONE valid JSON object only (no markd
       "confidence": 0.0-1.0,
       "importance": 0.0-1.0,
       "promote_knowledge": true|false,
-      "knowledge_collection": "learned",
+      "knowledge_collection": "learned or concise lowercase-hyphen topic slug (e.g. gentoo, esp-idf, romy-architecture)",
       "related_to": "optional related concept/title",
       "relation_type": "relates_to"|"corrects"|"conflicts_with",
       "rationale": "brief reason"
@@ -435,6 +457,7 @@ Analyze the conversation snippet and return ONE valid JSON object only (no markd
 }
 Rules:
 - Extract ONLY durable preferences, project facts, decisions, lessons, or corrections worth remembering across sessions. Skip pleasantries and transient chatter.
+- When durable technical knowledge clearly belongs to a dedicated project or domain, set "knowledge_collection" to a clean lowercase-hyphen topic slug so romy-learn can organize or create that Topic Knowledge Base automatically; otherwise use "learned".
 - Mark uncertain claims as "tentative" with confidence < 0.7.
 - Never invent facts not present in the transcript. Output JSON only.`
 
@@ -604,4 +627,40 @@ func mergeConsolidationReport(dst *ConsolidationReport, src ConsolidationReport)
 		dst.UsedLLM = true
 	}
 	dst.Errors = append(dst.Errors, src.Errors...)
+}
+
+// normalizeLearnedTopic sanitizes a proposed romy-learn topic into a safe lowercase
+// hyphenated collection slug and a clean human-readable display name.
+func normalizeLearnedTopic(raw string) (slug, displayName string) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return "learned", "Learned"
+	}
+	var b strings.Builder
+	prevDash := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			prevDash = false
+		} else if r == '-' || r == '_' || r == ' ' || r == '/' {
+			if b.Len() > 0 && !prevDash {
+				b.WriteByte('-')
+				prevDash = true
+			}
+		}
+	}
+	slug = strings.Trim(b.String(), "-")
+	if slug == "" {
+		return "learned", "Learned"
+	}
+	if len(slug) > 48 {
+		slug = strings.Trim(slug[:48], "-")
+	}
+	parts := strings.Split(slug, "-")
+	for i, p := range parts {
+		if len(p) > 0 {
+			parts[i] = strings.ToUpper(p[:1]) + p[1:]
+		}
+	}
+	return slug, strings.Join(parts, " ")
 }

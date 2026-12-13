@@ -2921,7 +2921,28 @@ body:has(.view-coder.active) {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-wrap: wrap;
   color: #94a3b8;
+}
+.coder-architect-toggle {
+  color: #7dd3fc;
+  font-weight: 600;
+}
+.coder-architect-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+}
+.coder-architect-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: #7dd3fc;
+  white-space: nowrap;
 }
 .coder-chat-input-row {
   display: flex;

@@ -1968,16 +1968,28 @@
               <div class="coder-chat-composer-inner">
                 <div class="coder-chat-opts">
                   <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-                    <label class="small"><input type="checkbox" id="coder-include-canvas" checked /> 📎 Share Canvas context</label>
-                    <label class="small" title="Automatically runs Romy's built-in text.proofread / GRMR-V3 typo cleanup pass before sending"><input type="checkbox" id="coder-auto-cleanup" checked /> ✨ Auto-clean typos</label>
+                    <label class="small"><input type="checkbox" id="coder-include-canvas" checked /> 📎 Share Canvas</label>
+                    <label class="small" title="Automatically runs Romy's built-in text.proofread / GRMR-V3 typo cleanup pass before sending"><input type="checkbox" id="coder-auto-cleanup" checked /> ✨ Auto-clean</label>
+                    <label class="small coder-architect-toggle" title="Proven 3-stage Multi-Pipe Architect: ✨ Polish → Fast CUDA Spec Checklist → Heavy CPU Coder → Executed Test Self-Heal Gate"><input type="checkbox" id="coder-architect-mode" /> 🏗️ Architect Mode</label>
                   </div>
-                  <label class="small">🌐 Web:
-                    <select id="coder-web-mode" class="coder-select">
-                      <option value="auto">Auto (WG Pool)</option>
-                      <option value="on">Always Search</option>
-                      <option value="off">Offline</option>
-                    </select>
-                  </label>
+                  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                    <label class="small" title="Focus Romy Code's RAG recall on one Topic Knowledge Base (synced with topbar KB Focus)">📚 KB:
+                      <select id="coder-kb-focus" class="coder-select">
+                        <option value="">All Active KBs</option>
+                      </select>
+                    </label>
+                    <label class="small">🌐 Web:
+                      <select id="coder-web-mode" class="coder-select">
+                        <option value="auto">Auto (WG Pool)</option>
+                        <option value="on">Always Search</option>
+                        <option value="off">Offline</option>
+                      </select>
+                    </label>
+                  </div>
+                </div>
+                <div class="coder-architect-row hidden" id="coder-architect-wrap">
+                  <span class="coder-architect-badge">🏗️ ✨ Polish → ⚡ CUDA Spec → 🧠 Heavy Coder → 🧪 Test Gate</span>
+                  <input type="text" id="coder-verify-cmd" class="coder-input" placeholder="Optional Test Gate cmd (e.g. go test ./... or pytest) for auto self-heal…" style="flex:1;min-width:220px;" />
                 </div>
                 <div class="coder-chat-input-row">
                   <textarea id="coder-chat-input" class="coder-chat-textarea" rows="3" placeholder="Design, brainstorm, review architecture, ask Romy to inspect your project folder, draft a shared spec in Canvas, or commit &amp; push… (Enter to send, Shift+Enter for new line)"></textarea>
