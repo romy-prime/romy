@@ -785,8 +785,20 @@ function renderChatMessages(messages) {
         )
         .join("")}</div>`;
     }
-    const bodyHtml = m.role === "assistant" ? renderMarkdown(m.content || "") : escapeHtml(m.content || "");
-    bubble.innerHTML = `<div class="coder-msg-role">${m.role === "user" ? "You" : "Romy Code"}${meta}</div>${toolsHtml}<div class="coder-msg-body">${bodyHtml}</div>`;
+    bubble.innerHTML = `<div class="coder-msg-role">${m.role === "user" ? "You" : "Romy Code"}${meta}</div>${toolsHtml}`;
+    const bodyEl = document.createElement("div");
+    bodyEl.className = "coder-msg-body";
+    if (m.role === "assistant") {
+      const rendered = renderMarkdown(m.content || "");
+      if (rendered instanceof Node) {
+        bodyEl.appendChild(rendered);
+      } else {
+        bodyEl.innerHTML = String(rendered || "");
+      }
+    } else {
+      bodyEl.textContent = m.content || "";
+    }
+    bubble.appendChild(bodyEl);
     host.appendChild(bubble);
   }
   host.scrollTop = host.scrollHeight;
