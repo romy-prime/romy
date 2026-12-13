@@ -32,6 +32,7 @@ func (s *Service) speechManager() *speech.Manager {
 		modelsRoot = filepath.Join(s.stateDir, "models")
 	}
 	s.speechMgr = speech.NewManager(runtimesRoot, modelsRoot)
+	s.speechMgr.SetOutboundNetwork(s.OutboundHTTPClient, s.OutboundProxyEnv, s.OutboundProxyURL)
 	return s.speechMgr
 }
 

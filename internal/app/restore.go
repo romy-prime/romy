@@ -37,6 +37,7 @@ func (s *Service) restoreManager() *restore.Manager {
 		workRoot = filepath.Join(modelsRoot, "restore-work")
 	}
 	s.restoreMgr = restore.NewManager(runtimesRoot, modelsRoot, workRoot)
+	s.restoreMgr.SetOutboundNetwork(s.OutboundHTTPClient, s.OutboundProxyEnv)
 	return s.restoreMgr
 }
 

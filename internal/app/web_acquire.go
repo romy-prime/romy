@@ -346,7 +346,10 @@ func (s *Service) resolveWebRoute(req webacquire.CrawlRequest) (*credentials.Res
 		}, nil
 	}
 	id := strings.TrimSpace(req.CredentialID)
-	if id == "wg-pool:auto" {
+	if id == "" && webacquire.IsLocalOrLANURL(req.SeedURL) {
+		return nil, nil
+	}
+	if id == "" || id == "wg-pool:auto" {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		st := webacquire.DetectHostWireGuard(ctx)

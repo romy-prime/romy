@@ -80,11 +80,25 @@ type process struct {
 }
 
 type Manager struct {
-	store    *config.Store
-	mu       sync.Mutex
-	procs    map[string]*process
-	starting map[string]bool
-	client   *http.Client
+	store            *config.Store
+	mu               sync.Mutex
+	procs            map[string]*process
+	starting         map[string]bool
+	client           *http.Client
+	outboundProxyEnv func() map[string]string
+}
+
+// SetOutboundProxyEnv registers a callback returning proxy environment
+// variables (HTTP_PROXY, HTTPS_PROXY, NO_PROXY) injected into every
+// Romy-managed runtime process (Ollama pulls, ComfyUI, etc.) so outbound
+// internet calls traverse Romy Core's split-tunnel WireGuard pool.
+func (m *Manager) SetOutboundProxyEnv(fn func() map[string]string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.outboundProxyEnv = fn
+	m.mu.Unlock()
 }
 
 func NewManager(store *config.Store) *Manager {
@@ -403,6 +417,17 @@ func (m *Manager) Start(ctx context.Context, backendID string) (ProviderStatus, 
 	}
 	args := append([]string(nil), registration.Args...)
 	env := mergeEnvironment(os.Environ(), registration.Environment)
+	m.mu.Lock()
+	proxyEnvFn := m.outboundProxyEnv
+	m.mu.Unlock()
+	if proxyEnvFn != nil {
+		for k, v := range proxyEnvFn() {
+			// Apply WG pool proxy unless explicitly overridden by the runtime config.
+			if _, explicit := registration.Environment[k]; !explicit {
+				env[k] = v
+			}
+		}
+	}
 	startupTimeout := 20 * time.Second
 
 	switch strings.ToLower(strings.TrimSpace(backend.Provider)) {

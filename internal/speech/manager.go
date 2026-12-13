@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"romy/internal/webacquire"
 )
 
 //go:embed worker.py
@@ -305,6 +307,64 @@ type Manager struct {
 
 	cinemaMu       sync.Mutex
 	cinemaSessions map[string]*cinemaSession
+
+	netMu            sync.RWMutex
+	outboundHTTPFn   func(time.Duration) *http.Client
+	outboundEnvFn    func() map[string]string
+	outboundProxyURL func() string
+}
+
+// SetOutboundNetwork configures Romy Core's split-tunnel WireGuard pool HTTP
+// client and child-process proxy environment for all speech/cinema downloads.
+func (m *Manager) SetOutboundNetwork(
+	clientFn func(time.Duration) *http.Client,
+	proxyEnvFn func() map[string]string,
+	proxyURLFn func() string,
+) {
+	if m == nil {
+		return
+	}
+	m.netMu.Lock()
+	m.outboundHTTPFn = clientFn
+	m.outboundEnvFn = proxyEnvFn
+	m.outboundProxyURL = proxyURLFn
+	m.netMu.Unlock()
+}
+
+func (m *Manager) outboundHTTPClient(timeout time.Duration) *http.Client {
+	if m != nil {
+		m.netMu.RLock()
+		fn := m.outboundHTTPFn
+		m.netMu.RUnlock()
+		if fn != nil {
+			return fn(timeout)
+		}
+	}
+	return webacquire.NewWGPoolRouter(nil).HTTPClient(timeout)
+}
+
+func (m *Manager) outboundProxyEnv() map[string]string {
+	if m != nil {
+		m.netMu.RLock()
+		fn := m.outboundEnvFn
+		m.netMu.RUnlock()
+		if fn != nil {
+			return fn()
+		}
+	}
+	return nil
+}
+
+func (m *Manager) outboundProxyURLString() string {
+	if m != nil {
+		m.netMu.RLock()
+		fn := m.outboundProxyURL
+		m.netMu.RUnlock()
+		if fn != nil {
+			return fn()
+		}
+	}
+	return ""
 }
 
 func NewManager(runtimesRoot, modelsRoot string) *Manager {
@@ -513,6 +573,7 @@ func (m *Manager) Install(ctx context.Context, onProgress func(pct float64, msg 
 	}())
 	pipArgs := append([]string{"install", "--upgrade", "--prefer-binary"}, pkgs...)
 	pipCmd := exec.CommandContext(ctx, pipBin, pipArgs...)
+	webacquire.ApplyProxyEnv(pipCmd, m.outboundProxyEnv())
 	if out, err := pipCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("pip install speech packages: %w (%s)", err, tailLines(string(out), 8))
 	}
@@ -521,20 +582,21 @@ func (m *Manager) Install(ctx context.Context, onProgress func(pct float64, msg 
 	// original foreign dialogue while keeping movie music & SFX intact.
 	report(48, "Installing ONNX vocal scrubber (audio-separator for music/SFX preservation)…")
 	scrubCmd := exec.CommandContext(ctx, pipBin, "install", "--upgrade", "--prefer-binary", "audio-separator")
+	webacquire.ApplyProxyEnv(scrubCmd, m.outboundProxyEnv())
 	_, _ = scrubCmd.CombinedOutput()
 
 	// Download Kokoro-82M INT8 ONNX (~92 MB) + voices pack (~28 MB).
 	modelDest := filepath.Join(m.modelsDir, "kokoro-v1.0.int8.onnx")
 	if st, err := os.Stat(modelDest); err != nil || st.Size() < 50_000_000 {
 		report(62, "Downloading Kokoro-82M INT8 ONNX voice model (~92 MB)…")
-		if err := downloadFileAtomic(ctx, KokoroModelURL, modelDest); err != nil {
+		if err := m.downloadFileAtomic(ctx, KokoroModelURL, modelDest); err != nil {
 			return fmt.Errorf("download kokoro model: %w", err)
 		}
 	}
 	voicesDest := filepath.Join(m.modelsDir, "voices-v1.0.bin")
 	if st, err := os.Stat(voicesDest); err != nil || st.Size() < 10_000_000 {
 		report(84, "Downloading Kokoro-82M multi-speaker voice pack (~28 MB)…")
-		if err := downloadFileAtomic(ctx, KokoroVoicesURL, voicesDest); err != nil {
+		if err := m.downloadFileAtomic(ctx, KokoroVoicesURL, voicesDest); err != nil {
 			return fmt.Errorf("download kokoro voices: %w", err)
 		}
 	}
@@ -589,6 +651,7 @@ func (m *Manager) InstallCinemaPro(ctx context.Context, onProgress func(pct floa
 		installArgs = append(installArgs, "nvidia-nccl-cu12")
 	}
 	installCmd := exec.CommandContext(ctx, pipBin, installArgs...)
+	webacquire.ApplyProxyEnv(installCmd, m.outboundProxyEnv())
 	if out, err := installCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("install Pro Cinema Python stack: %w (%s)", err, tailLines(string(out), 8))
 	}
@@ -613,6 +676,7 @@ print("ROFORMER_OK")`, uvrDir, filepath.Join(m.modelsDir, "uvr-tmp"))
 	if ldPath := m.buildCUDALibraryPath(); ldPath != "" {
 		roCmd.Env = setEnvVar(append([]string(nil), os.Environ()...), "LD_LIBRARY_PATH", ldPath)
 	}
+	webacquire.ApplyProxyEnv(roCmd, m.outboundProxyEnv())
 	if out, err := roCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("pre-cache BS-RoFormer model: %w (%s)", err, tailLines(string(out), 6))
 	}
@@ -626,6 +690,7 @@ from huggingface_hub import snapshot_download
 snapshot_download("Qwen/Qwen3-TTS-12Hz-0.6B-Base")
 print("QWEN_TTS_OK")`, hfCache)
 	qwenCmd := exec.CommandContext(ctx, m.venvPython(), "-c", qwenScript)
+	webacquire.ApplyProxyEnv(qwenCmd, m.outboundProxyEnv())
 	if out, err := qwenCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("pre-cache Qwen3-TTS model: %w (%s)", err, tailLines(string(out), 6))
 	}
@@ -677,6 +742,7 @@ func (m *Manager) InstallLipSync(ctx context.Context, engine string, onProgress 
 	report(24, "Installing OpenCV & Neural Lip-Sync runtime dependencies…")
 	pipArgs := append([]string{"install", "--upgrade", "--prefer-binary"}, pkgs...)
 	pipCmd := exec.CommandContext(ctx, pipBin, pipArgs...)
+	webacquire.ApplyProxyEnv(pipCmd, m.outboundProxyEnv())
 	if out, err := pipCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("install lipsync Python packages: %w (%s)", err, tailLines(string(out), 8))
 	}
@@ -684,7 +750,7 @@ func (m *Manager) InstallLipSync(ctx context.Context, engine string, onProgress 
 	yunetDest := filepath.Join(lsDir, "face_detection_yunet_2023mar.onnx")
 	if st, err := os.Stat(yunetDest); err != nil || st.Size() < 50_000 {
 		report(42, "Downloading OpenCV YuNet 5-point Active Speaker face detector (~230 KB)…")
-		if err := downloadFileAtomic(ctx, YuNetModelURL, yunetDest); err != nil {
+		if err := m.downloadFileAtomic(ctx, YuNetModelURL, yunetDest); err != nil {
 			return fmt.Errorf("download YuNet face detector: %w", err)
 		}
 	}
@@ -692,7 +758,7 @@ func (m *Manager) InstallLipSync(ctx context.Context, engine string, onProgress 
 	wav2lipDest := filepath.Join(lsDir, "wav2lip_gan.onnx")
 	if st, err := os.Stat(wav2lipDest); err != nil || st.Size() < 20_000_000 {
 		report(55, "Downloading Wav2Lip-GAN ONNX (~145 MB, 35–60 fps on RTX 4060)…")
-		if err := downloadFileAtomic(ctx, Wav2LipGANURL, wav2lipDest); err != nil {
+		if err := m.downloadFileAtomic(ctx, Wav2LipGANURL, wav2lipDest); err != nil {
 			return fmt.Errorf("download Wav2Lip-GAN ONNX: %w", err)
 		}
 	}
@@ -714,6 +780,7 @@ print("MUSETALK_OK")`, hfCache, lsDir)
 		if ldPath := m.buildCUDALibraryPath(); ldPath != "" {
 			mtCmd.Env = setEnvVar(append([]string(nil), os.Environ()...), "LD_LIBRARY_PATH", ldPath)
 		}
+		webacquire.ApplyProxyEnv(mtCmd, m.outboundProxyEnv())
 		if out, err := mtCmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("download MuseTalk 1.5 weights: %w (%s)", err, tailLines(string(out), 8))
 		}
@@ -763,6 +830,7 @@ func (m *Manager) InstallOverlapSeparator(ctx context.Context, onProgress func(p
 	if ldPath := m.buildCUDALibraryPath(); ldPath != "" {
 		pipCmd.Env = setEnvVar(append([]string(nil), os.Environ()...), "LD_LIBRARY_PATH", ldPath)
 	}
+	webacquire.ApplyProxyEnv(pipCmd, m.outboundProxyEnv())
 	if out, err := pipCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("install speechbrain: %w (%s)", err, tailLines(string(out), 8))
 	}
@@ -784,6 +852,7 @@ print("SEPFORMER_OK")`, hfCache, sepDir)
 	if ldPath := m.buildCUDALibraryPath(); ldPath != "" {
 		dlCmd.Env = setEnvVar(append([]string(nil), os.Environ()...), "LD_LIBRARY_PATH", ldPath)
 	}
+	webacquire.ApplyProxyEnv(dlCmd, m.outboundProxyEnv())
 	if out, err := dlCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("download sepformer-whamr16k: %w (%s)", err, tailLines(string(out), 8))
 	}
@@ -1364,7 +1433,7 @@ func (m *Manager) ensureWorkerLocked(ctx context.Context) error {
 	if ldPath := m.buildCUDALibraryPath(); ldPath != "" {
 		env = setEnvVar(env, "LD_LIBRARY_PATH", ldPath)
 	}
-	cmd.Env = env
+	cmd.Env = webacquire.MergeEnv(env, m.outboundProxyEnv())
 	stderrTail := newRingTailWriter(4096)
 	cmd.Stderr = stderrTail
 	stdin, err := cmd.StdinPipe()
@@ -1459,13 +1528,13 @@ func (m *Manager) stopLocked() {
 	m.stderrTail = nil
 }
 
-func downloadFileAtomic(ctx context.Context, rawURL, dest string) error {
+func (m *Manager) downloadFileAtomic(ctx context.Context, rawURL, dest string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("User-Agent", "RomySpeechInstaller/1.0")
-	client := &http.Client{Timeout: 10 * time.Minute}
+	client := m.outboundHTTPClient(10 * time.Minute)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

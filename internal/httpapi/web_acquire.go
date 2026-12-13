@@ -21,8 +21,9 @@ func (s *Server) wireguardStatus(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"wireguard": s.app.HostWireGuardStatus(ctx),
+		"ok":             true,
+		"wireguard":      s.app.HostWireGuardStatus(ctx),
+		"outbound_proxy": s.app.OutboundProxyStatus(ctx),
 	})
 }
 

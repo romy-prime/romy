@@ -76,6 +76,9 @@ type Service struct {
 
 	coderMu  sync.Mutex
 	coderMgr *coder.Manager
+
+	wgRouter *webacquire.WGPoolRouter
+	wgProxy  *webacquire.WGPoolProxy
 }
 
 func NewService(configPath, jobsPath string) (*Service, error) {
@@ -137,7 +140,15 @@ func NewServiceWithAdapters(configPath, jobsPath string, providerAdapters []prov
 		return nil, fmt.Errorf("initialize encrypted credential store: %w", err)
 	}
 	s := &Service{Config: store, Jobs: jm, Ownership: ledger, Sessions: sessionStore, Credentials: credStore, Providers: providerRegistry, ConnectorExecution: connectorExecution, ConnectorObservations: connectors.NewObservationStore(), RuntimeManager: runtimes.NewManager(store), ObserveExecution: hardware.ObserveBackendExecution, StoreCoordinator: storage.NewCoordinator(lockDir), stateDir: stateDir, webCrawlLogs: make(map[string]webacquire.CrawlProgress), pullCancels: make(map[string]context.CancelFunc)}
+	s.wgRouter = webacquire.NewWGPoolRouter(s.lookupWireGuardDNS)
+	if proxy, proxyErr := webacquire.StartWGPoolProxy(s.wgRouter); proxyErr == nil {
+		s.wgProxy = proxy
+		s.RuntimeManager.SetOutboundProxyEnv(s.OutboundProxyEnv)
+	}
 	if err := s.ReloadMemoryEngine(); err != nil {
+		if s.wgProxy != nil {
+			_ = s.wgProxy.Close(context.Background())
+		}
 		_ = sessionStore.Close()
 		return nil, fmt.Errorf("initialize 5-layer memory engine: %w", err)
 	}
@@ -313,7 +324,61 @@ func (s *Service) Close(ctx context.Context) error {
 	}
 	s.closeSpeechManager()
 	s.closeRestoreManager()
+	if s.wgProxy != nil {
+		if err := s.wgProxy.Close(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
 	return firstErr
+}
+
+func (s *Service) lookupWireGuardDNS(iface string) string {
+	if s == nil || s.Credentials == nil || strings.TrimSpace(iface) == "" {
+		return ""
+	}
+	for _, p := range s.Credentials.List() {
+		if p.Kind == credentials.KindWireGuardIface && p.Endpoint == iface && p.TunnelDNS != "" {
+			return p.TunnelDNS
+		}
+	}
+	return ""
+}
+
+// OutboundHTTPClient returns an *http.Client routed strictly through Romy's
+// split-tunnel WireGuard pool (fail-closed for external hosts; loopback/LAN
+// stays direct). Pass timeout == 0 for unbounded model/weight downloads.
+func (s *Service) OutboundHTTPClient(timeout time.Duration) *http.Client {
+	if s != nil && s.wgRouter != nil {
+		return s.wgRouter.HTTPClient(timeout)
+	}
+	return webacquire.NewWGPoolRouter(nil).HTTPClient(timeout)
+}
+
+// OutboundProxyURL returns the loopback HTTP/CONNECT proxy URL backed by Romy's
+// split-tunnel WireGuard pool (e.g. "http://127.0.0.1:<port>").
+func (s *Service) OutboundProxyURL() string {
+	if s == nil || s.wgProxy == nil {
+		return ""
+	}
+	return s.wgProxy.URL()
+}
+
+// OutboundProxyEnv returns HTTP_PROXY/HTTPS_PROXY/NO_PROXY environment variables
+// routing child processes (managed Ollama pulls, git, pip, yt-dlp, ffmpeg,
+// Python downloaders) through Romy's split-tunnel WireGuard pool.
+func (s *Service) OutboundProxyEnv() map[string]string {
+	if s == nil || s.wgProxy == nil {
+		return nil
+	}
+	return s.wgProxy.EnvMap()
+}
+
+// OutboundProxyStatus reports live status of Romy Core's loopback WG pool proxy.
+func (s *Service) OutboundProxyStatus(ctx context.Context) webacquire.WGPoolProxyStatus {
+	if s == nil || s.wgProxy == nil {
+		return webacquire.WGPoolProxyStatus{Active: false, Mode: "inactive"}
+	}
+	return s.wgProxy.Status(ctx)
 }
 
 func (s *Service) AddBackend(b config.Backend) error {
@@ -1167,7 +1232,7 @@ func (s *Service) SearchCatalog(ctx context.Context, query string) ([]CatalogRes
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "Romy/0.1 (Ollama Library catalog lookup)")
-	resp, err := (&http.Client{Timeout: 12 * time.Second}).Do(req)
+	resp, err := s.OutboundHTTPClient(12 * time.Second).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("search Ollama Library: %w", err)
 	}

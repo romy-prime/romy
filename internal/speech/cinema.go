@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"romy/internal/webacquire"
 )
 
 // CinemaConfig configures a time-shifted buffered video+audio dubbing session.
@@ -975,7 +977,7 @@ func (m *Manager) runCinemaFileOrURL(sess *cinemaSession) {
 		sess.updatedAt = time.Now().UTC()
 		sess.mu.Unlock()
 
-		resolved, resolveErr := resolveYTDLPStreams(ctx, sess.cfg.Source)
+		resolved, resolveErr := m.resolveYTDLPStreams(ctx, sess.cfg.Source)
 		if ctx.Err() != nil {
 			return
 		}
@@ -1014,6 +1016,7 @@ func (m *Manager) runCinemaFileOrURL(sess *cinemaSession) {
 				rawPattern,
 			)
 			ffCmd = exec.CommandContext(ctx, "ffmpeg", ffArgs...)
+			webacquire.ApplyProxyEnv(ffCmd, m.outboundProxyEnv())
 			ffCmd.Stderr = stderrCap
 			if err := ffCmd.Start(); err != nil {
 				m.failCinemaSession(sess, "start ffmpeg dual-stream segmenter: "+err.Error())
@@ -1036,6 +1039,7 @@ func (m *Manager) runCinemaFileOrURL(sess *cinemaSession) {
 				rawPattern,
 			)
 			ffCmd = exec.CommandContext(ctx, "ffmpeg", ffArgs...)
+			webacquire.ApplyProxyEnv(ffCmd, m.outboundProxyEnv())
 			ffCmd.Stderr = stderrCap
 			if err := ffCmd.Start(); err != nil {
 				m.failCinemaSession(sess, "start ffmpeg stream segmenter: "+err.Error())
@@ -1047,13 +1051,13 @@ func (m *Manager) runCinemaFileOrURL(sess *cinemaSession) {
 			if resolveErr != nil {
 				_, _ = stderrCap.Write([]byte("yt-dlp resolve fallback: " + resolveErr.Error() + "\n"))
 			}
-			ytdlpCmd = exec.CommandContext(ctx, "yt-dlp",
-				"--no-playlist",
-				"--no-part",
-				"-f", "b[height<=1080]/b",
-				"-o", "-",
-				sess.cfg.Source,
-			)
+			ytArgs := []string{"--no-playlist", "--no-part"}
+			if pURL := m.outboundProxyURLString(); pURL != "" {
+				ytArgs = append(ytArgs, "--proxy", pURL)
+			}
+			ytArgs = append(ytArgs, "-f", "b[height<=1080]/b", "-o", "-", sess.cfg.Source)
+			ytdlpCmd = exec.CommandContext(ctx, "yt-dlp", ytArgs...)
+			webacquire.ApplyProxyEnv(ytdlpCmd, m.outboundProxyEnv())
 			ytOut, err := ytdlpCmd.StdoutPipe()
 			if err != nil {
 				m.failCinemaSession(sess, "yt-dlp stdout pipe: "+err.Error())
@@ -1104,6 +1108,7 @@ func (m *Manager) runCinemaFileOrURL(sess *cinemaSession) {
 			rawPattern,
 		)
 		ffCmd = exec.CommandContext(ctx, "ffmpeg", ffArgs...)
+		webacquire.ApplyProxyEnv(ffCmd, m.outboundProxyEnv())
 		ffCmd.Stderr = stderrCap
 		if err := ffCmd.Start(); err != nil {
 			m.failCinemaSession(sess, "start ffmpeg segmenter: "+err.Error())
@@ -1289,7 +1294,7 @@ func (m *Manager) runCinemaPass1CastDiscovery(sess *cinemaSession) (string, bool
 				return "", false
 			}
 			// Grab metadata/poster opportunistically
-			if resolved, rErr := resolveYTDLPStreams(ctx, sess.cfg.Source); rErr == nil {
+			if resolved, rErr := m.resolveYTDLPStreams(ctx, sess.cfg.Source); rErr == nil {
 				if resolved.Thumbnail != "" {
 					go m.fetchRemotePoster(sess, resolved.Thumbnail, resolved.UserAgent)
 				}
@@ -1301,14 +1306,18 @@ func (m *Manager) runCinemaPass1CastDiscovery(sess *cinemaSession) (string, bool
 					sess.mu.Unlock()
 				}
 			}
-			cmd := exec.CommandContext(ctx, "yt-dlp",
-				"--no-playlist",
-				"--no-part",
+			ytArgs := []string{"--no-playlist", "--no-part"}
+			if pURL := m.outboundProxyURLString(); pURL != "" {
+				ytArgs = append(ytArgs, "--proxy", pURL)
+			}
+			ytArgs = append(ytArgs,
 				"-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b[height<=1080]/b",
 				"--merge-output-format", "mp4",
 				"-o", dlPath,
 				sess.cfg.Source,
 			)
+			cmd := exec.CommandContext(ctx, "yt-dlp", ytArgs...)
+			webacquire.ApplyProxyEnv(cmd, m.outboundProxyEnv())
 			if out, err := cmd.CombinedOutput(); err != nil {
 				m.failCinemaSession(sess, "download source video failed: "+strings.TrimSpace(string(out)))
 				return "", false
@@ -1318,6 +1327,7 @@ func (m *Manager) runCinemaPass1CastDiscovery(sess *cinemaSession) (string, bool
 				"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
 				"-i", sess.cfg.Source, "-c", "copy", dlPath,
 			)
+			webacquire.ApplyProxyEnv(cmd, m.outboundProxyEnv())
 			if out, err := cmd.CombinedOutput(); err != nil {
 				m.failCinemaSession(sess, "download direct video URL failed: "+strings.TrimSpace(string(out)))
 				return "", false
@@ -1929,19 +1939,23 @@ type ytdlpResolvedMedia struct {
 	Streams   []resolvedStreamTrack
 }
 
-func resolveYTDLPStreams(ctx context.Context, pageURL string) (ytdlpResolvedMedia, error) {
+func (m *Manager) resolveYTDLPStreams(ctx context.Context, pageURL string) (ytdlpResolvedMedia, error) {
 	rCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	// Prefer native HLS (m3u8_native) H.264 1080p + high audio first: YouTube serves HLS
 	// manifests cleanly to ffmpeg with browser User-Agent (no DASH 403/throttling!), with
 	// automatic fallback to HTTPS DASH or progressive formats for other sites.
-	cmd := exec.CommandContext(rCtx, "yt-dlp",
-		"--no-playlist",
-		"--no-warnings",
+	ytArgs := []string{"--no-playlist", "--no-warnings"}
+	if pURL := m.outboundProxyURLString(); pURL != "" {
+		ytArgs = append(ytArgs, "--proxy", pURL)
+	}
+	ytArgs = append(ytArgs,
 		"-J",
 		"-f", "bv*[vcodec^=avc1][height<=1080][protocol=m3u8_native]+ba[protocol=m3u8_native]/bv*[height<=1080][protocol=m3u8_native]+ba[protocol=m3u8_native]/bv*[vcodec^=avc1][height<=1080]+ba/b[height<=1080]",
 		pageURL,
 	)
+	cmd := exec.CommandContext(rCtx, "yt-dlp", ytArgs...)
+	webacquire.ApplyProxyEnv(cmd, m.outboundProxyEnv())
 	out, runErr := cmd.Output()
 	if runErr != nil {
 		var exitErr *exec.ExitError
@@ -2044,7 +2058,7 @@ func (m *Manager) fetchRemotePoster(sess *cinemaSession, rawURL, userAgent strin
 	if userAgent != "" {
 		req.Header.Set("User-Agent", userAgent)
 	}
-	resp, err := (&http.Client{Timeout: 12 * time.Second}).Do(req)
+	resp, err := m.outboundHTTPClient(12 * time.Second).Do(req)
 	if err != nil {
 		return
 	}

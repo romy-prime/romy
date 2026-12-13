@@ -21,6 +21,7 @@ import (
 	"romy/internal/config"
 	"romy/internal/jobs"
 	"romy/internal/ownership"
+	"romy/internal/webacquire"
 )
 
 // CatalogInstallRequest triggers an explicitly approved one-click installation
@@ -57,7 +58,7 @@ func (s *Service) InstallCatalogItem(ctx context.Context, req CatalogInstallRequ
 			ref := strings.TrimSpace(trimmed[len("model:"):])
 			if ref != "" {
 				weight := req.EstimatedBytes
-				if regBytes := lookupOllamaRegistrySize(ctx, ref); regBytes > 0 {
+				if regBytes := s.lookupOllamaRegistrySize(ctx, ref); regBytes > 0 {
 					weight = regBytes
 				} else if weight == 0 {
 					weight, _ = advisor.EstimateOllamaModelWeight(ref, req.SummaryHint)
@@ -279,6 +280,7 @@ func (s *Service) startComfyUIInstallJob(profile advisor.HardwareProfile) (jobs.
 		if _, statErr := os.Stat(filepath.Join(appDir, "main.py")); statErr != nil {
 			updateProgress(15, "Downloading ComfyUI into "+appDir+"…")
 			cmd := exec.CommandContext(ctx, gitBin, "clone", "--depth=1", "https://github.com/comfyanonymous/ComfyUI.git", appDir)
+			webacquire.ApplyProxyEnv(cmd, s.OutboundProxyEnv())
 			if out, runErr := cmd.CombinedOutput(); runErr != nil {
 				fail("Failed to clone ComfyUI: "+strings.TrimSpace(string(out)), runErr)
 				return
@@ -331,7 +333,9 @@ func (s *Service) startComfyUIInstallJob(profile advisor.HardwareProfile) (jobs.
 		var torchErr error
 		var torchOut string
 		for _, args := range torchCandidates {
-			out, runErr := exec.CommandContext(ctx, venvPip, args...).CombinedOutput()
+			cmd := exec.CommandContext(ctx, venvPip, args...)
+			webacquire.ApplyProxyEnv(cmd, s.OutboundProxyEnv())
+			out, runErr := cmd.CombinedOutput()
 			if runErr == nil {
 				torchErr = nil
 				break
@@ -347,7 +351,9 @@ func (s *Service) startComfyUIInstallJob(profile advisor.HardwareProfile) (jobs.
 		// 4. Install ComfyUI requirements.
 		updateProgress(75, "Installing ComfyUI Python dependencies…")
 		reqFile := filepath.Join(appDir, "requirements.txt")
-		if out, runErr := exec.CommandContext(ctx, venvPip, "install", "-r", reqFile).CombinedOutput(); runErr != nil {
+		reqCmd := exec.CommandContext(ctx, venvPip, "install", "-r", reqFile)
+		webacquire.ApplyProxyEnv(reqCmd, s.OutboundProxyEnv())
+		if out, runErr := reqCmd.CombinedOutput(); runErr != nil {
 			fail("ComfyUI requirements install failed: "+tailString(string(out), 400), runErr)
 			return
 		}
@@ -525,7 +531,7 @@ func (s *Service) startDirectModelDownloadJob(item advisor.CatalogItem) (jobs.Jo
 			fail("Invalid download URL", err)
 			return
 		}
-		client := &http.Client{Timeout: 0}
+		client := s.OutboundHTTPClient(0)
 		resp, err := client.Do(req)
 		if err != nil {
 			fail("Download request failed", err)
@@ -756,7 +762,7 @@ func (s *Service) UninstallCatalogItem(ctx context.Context, req CatalogUninstall
 // lookupOllamaRegistrySize queries the official Ollama registry manifest to get
 // the exact total layer size in bytes BEFORE starting a pull. Returns 0 cleanly
 // if offline, unreachable, or non-standard so callers fall back to estimation.
-func lookupOllamaRegistrySize(ctx context.Context, modelRef string) uint64 {
+func (s *Service) lookupOllamaRegistrySize(ctx context.Context, modelRef string) uint64 {
 	ref := strings.ToLower(strings.TrimSpace(modelRef))
 	ref = strings.TrimPrefix(ref, "model:")
 	if ref == "" || strings.Contains(ref, "://") {
@@ -780,7 +786,7 @@ func lookupOllamaRegistrySize(ctx context.Context, modelRef string) uint64 {
 	}
 	req.Header.Set("Accept", "application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json")
 	req.Header.Set("User-Agent", "Romy/0.1 (hardware-fit-check)")
-	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	resp, err := s.OutboundHTTPClient(3 * time.Second).Do(req)
 	if err != nil {
 		return 0
 	}

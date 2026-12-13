@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"romy/internal/webacquire"
 )
 
 //go:embed romy_restore.py
@@ -152,6 +154,45 @@ type Manager struct {
 	cachedHasSpan bool
 	cachedHasCUDA bool
 	cachedAt      time.Time
+
+	outboundHTTPFn func(time.Duration) *http.Client
+	outboundEnvFn  func() map[string]string
+}
+
+// SetOutboundNetwork configures Romy Core's split-tunnel WireGuard pool HTTP
+// client and child-process proxy environment for all weight & pip downloads.
+func (m *Manager) SetOutboundNetwork(clientFn func(time.Duration) *http.Client, proxyEnvFn func() map[string]string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.outboundHTTPFn = clientFn
+	m.outboundEnvFn = proxyEnvFn
+	m.mu.Unlock()
+}
+
+func (m *Manager) outboundHTTPClient(timeout time.Duration) *http.Client {
+	if m != nil {
+		m.mu.RLock()
+		fn := m.outboundHTTPFn
+		m.mu.RUnlock()
+		if fn != nil {
+			return fn(timeout)
+		}
+	}
+	return webacquire.NewWGPoolRouter(nil).HTTPClient(timeout)
+}
+
+func (m *Manager) outboundProxyEnv() map[string]string {
+	if m != nil {
+		m.mu.RLock()
+		fn := m.outboundEnvFn
+		m.mu.RUnlock()
+		if fn != nil {
+			return fn()
+		}
+	}
+	return nil
 }
 
 // NewManager creates a Video Restoration manager rooted in Romy's managed storage.
@@ -356,6 +397,7 @@ func (m *Manager) InstallWeights(ctx context.Context, onProgress func(pct float6
 		report(30, "Installing PyTorch, spandrel & OpenCV into restore-venv…")
 		pipBin := filepath.Join(venvDir, "bin", "pip")
 		cmd := exec.CommandContext(ctx, pipBin, "install", "--upgrade", "torch", "spandrel", "opencv-python-headless", "numpy")
+		webacquire.ApplyProxyEnv(cmd, m.outboundProxyEnv())
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("pip install restore deps: %w (%s)", err, strings.TrimSpace(string(out)))
 		}
@@ -370,13 +412,13 @@ func (m *Manager) InstallWeights(ctx context.Context, onProgress func(pct float6
 	}
 	if !m.hasModelFile(AnimeModelFilename, AnimeModelMinBytes) {
 		report(55, "Downloading RealESRGAN_x4plus_anime_6B (~17 MB)…")
-		if err := downloadFile(ctx, AnimeModelURL, filepath.Join(modelsDir, AnimeModelFilename), AnimeModelMinBytes); err != nil {
+		if err := m.downloadFile(ctx, AnimeModelURL, filepath.Join(modelsDir, AnimeModelFilename), AnimeModelMinBytes); err != nil {
 			return err
 		}
 	}
 	if !m.hasModelFile(LiveModelFilename, LiveModelMinBytes) {
 		report(80, "Downloading RealESRGAN_x4plus (~64 MB)…")
-		if err := downloadFile(ctx, LiveModelURL, filepath.Join(modelsDir, LiveModelFilename), LiveModelMinBytes); err != nil {
+		if err := m.downloadFile(ctx, LiveModelURL, filepath.Join(modelsDir, LiveModelFilename), LiveModelMinBytes); err != nil {
 			return err
 		}
 	}
@@ -387,13 +429,13 @@ func (m *Manager) InstallWeights(ctx context.Context, onProgress func(pct float6
 	return nil
 }
 
-func downloadFile(ctx context.Context, rawURL, dest string, minBytes int64) error {
+func (m *Manager) downloadFile(ctx context.Context, rawURL, dest string, minBytes int64) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("User-Agent", "RomyRestore/1.0")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := m.outboundHTTPClient(0).Do(req)
 	if err != nil {
 		return err
 	}
@@ -697,6 +739,7 @@ type progressEvent struct {
 
 func (m *Manager) runJob(ctx context.Context, entry *jobEntry, pyBin string, args []string, onUpdate func(Job)) {
 	cmd := exec.CommandContext(ctx, pyBin, args...)
+	webacquire.ApplyProxyEnv(cmd, m.outboundProxyEnv())
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		m.finishJob(entry, "failed", fmt.Sprintf("stdout pipe: %v", err), onUpdate)
