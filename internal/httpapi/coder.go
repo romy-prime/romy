@@ -329,18 +329,33 @@ func (s *Server) coderChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	timeout := 600 * time.Second
-	if body.ArchitectMode {
-		timeout = 720 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
-	defer cancel()
-	resp, err := s.app.CoderChat(ctx, body)
+	// Driven by r.Context() (no arbitrary wall-clock cutoff while local LLM generates).
+	resp, err := s.app.CoderChat(r.Context(), body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) coderChatStream(w http.ResponseWriter, r *http.Request) {
+	var body app.CoderChatRequest
+	if err := decodeBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	flusher, ok := prepareSSE(w)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming is not supported by HTTP writer")
+		return
+	}
+	// No artificial wall-clock timeout: streams live until completion or client Stop/Abort.
+	ctx := r.Context()
+	if _, err := s.app.CoderChatStream(ctx, body, func(ev app.CoderStreamEvent) error {
+		return writeSSE(w, flusher, ev.Event, ev)
+	}); err != nil && ctx.Err() == nil {
+		_ = writeSSE(w, flusher, "error", map[string]string{"error": err.Error()})
+	}
 }
 
 func (s *Server) coderMessages(w http.ResponseWriter, r *http.Request) {

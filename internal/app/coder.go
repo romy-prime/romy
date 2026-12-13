@@ -47,6 +47,21 @@ type ArchitectStage struct {
 	LatencyMS  int64  `json:"latency_ms"`
 }
 
+// CoderStreamEvent is emitted live over SSE during CoderChatStream so the UI
+// displays stage progress, recalled KB pills, tool events, and live tokens
+// with no arbitrary wall-clock timeout.
+type CoderStreamEvent struct {
+	Event   string             `json:"event"` // "stage" | "delta" | "tool" | "done" | "error"
+	Stage   string             `json:"stage,omitempty"`
+	Label   string             `json:"label,omitempty"`
+	Delta   string             `json:"delta,omitempty"`
+	Model   string             `json:"model,omitempty"`
+	Backend string             `json:"backend_id,omitempty"`
+	Tool    *coder.ToolEvent   `json:"tool,omitempty"`
+	Done    *CoderChatResponse `json:"done,omitempty"`
+	Error   string             `json:"error,omitempty"`
+}
+
 // CoderChatResponse returns the agent reply, executed tools, queued risky approvals,
 // updated Canvas buffer, recalled KB evidence, Architect stages, and routing metadata.
 type CoderChatResponse struct {
@@ -724,10 +739,23 @@ func (s *Service) pickArchitectSpecTarget(ctx context.Context, pools CoderPoolSu
 	return s.pickPromptHelperTarget(evals)
 }
 
-// CoderChat runs an orchestrated multi-step coding & doc-collaboration turn using
-// Romy-Core's `code.assist` pipeline across the local LLM pool, romy-know KB Focus
-// RAG recall, optional Multi-Pipe Architect Mode, and WireGuard WebBridge.
+// CoderChat runs a non-streaming coding turn by delegating to CoderChatStream.
 func (s *Service) CoderChat(ctx context.Context, req CoderChatRequest) (CoderChatResponse, error) {
+	return s.CoderChatStream(ctx, req, nil)
+}
+
+// CoderChatStream runs an orchestrated multi-step coding & doc-collaboration turn using
+// Romy-Core's streaming `code.assist` pipeline across the local LLM pool, romy-know KB Focus
+// RAG recall, optional Multi-Pipe Architect Mode, and WireGuard WebBridge.
+// Because synthesis streams live with http.Client{Timeout: 0}, there is no arbitrary
+// wall-clock cutoff while tokens are actively generating; cancelling ctx stops immediately.
+func (s *Service) CoderChatStream(ctx context.Context, req CoderChatRequest, emit func(CoderStreamEvent) error) (CoderChatResponse, error) {
+	sendEv := func(ev CoderStreamEvent) {
+		if emit != nil {
+			_ = emit(ev)
+		}
+	}
+
 	prompt := strings.TrimSpace(req.Prompt)
 	if prompt == "" {
 		return CoderChatResponse{}, fmt.Errorf("prompt is required")
@@ -751,6 +779,7 @@ func (s *Service) CoderChat(ctx context.Context, req CoderChatRequest) (CoderCha
 	if req.ArchitectMode {
 		t0 := time.Now()
 		if wantCleanup {
+			sendEv(CoderStreamEvent{Event: "stage", Stage: "polish", Label: "✨ Stage 1/3: Polishing prompt & clarifying intent…"})
 			if rw, err := s.RewriteCoderPrompt(ctx, CoderPromptRewriteRequest{Prompt: prompt, Mode: "clarify"}); err == nil && strings.TrimSpace(rw.Rewritten) != "" {
 				cleanedPrompt = strings.TrimSpace(rw.Rewritten)
 				if cleanedPrompt != prompt {
@@ -768,12 +797,14 @@ func (s *Service) CoderChat(ctx context.Context, req CoderChatRequest) (CoderCha
 					OK:         true,
 					LatencyMS:  time.Since(t0).Milliseconds(),
 				})
-				allTools = append(allTools, coder.ToolEvent{
+				te := coder.ToolEvent{
 					Tool:    "architect_polish",
 					Args:    nonEmptyCoder(rw.Model, "text.proofread"),
 					Summary: fmt.Sprintf("Clarified prompt in %.1fs", float64(time.Since(t0).Milliseconds())/1000.0),
 					OK:      true,
-				})
+				}
+				allTools = append(allTools, te)
+				sendEv(CoderStreamEvent{Event: "tool", Tool: &te})
 			}
 		} else {
 			architectStages = append(architectStages, ArchitectStage{
@@ -784,6 +815,7 @@ func (s *Service) CoderChat(ctx context.Context, req CoderChatRequest) (CoderCha
 			})
 		}
 	} else if wantCleanup {
+		sendEv(CoderStreamEvent{Event: "stage", Stage: "polish", Label: "✨ Cleaning typos via GRMR-V3…"})
 		if gClean, ok := s.cleanInputWithGrammarModel(ctx, prompt, evals); ok && strings.TrimSpace(gClean) != "" && strings.TrimSpace(gClean) != prompt {
 			cleanedPrompt = strings.TrimSpace(gClean)
 			prompt = cleanedPrompt
@@ -791,6 +823,9 @@ func (s *Service) CoderChat(ctx context.Context, req CoderChatRequest) (CoderCha
 		}
 	}
 
+	if ctx.Err() != nil {
+		return CoderChatResponse{}, ctx.Err()
+	}
 	cm.AppendMessage(coder.ChatMessage{Role: "user", Content: prompt})
 
 	// Shared KB Focus (romy-know) RAG Recall — gives coding models & CUDA Spec Planner
@@ -821,12 +856,14 @@ func (s *Service) CoderChat(ctx context.Context, req CoderChatRequest) (CoderCha
 					titles = append(titles, h.Title)
 				}
 			}
-			allTools = append(allTools, coder.ToolEvent{
+			te := coder.ToolEvent{
 				Tool:    "kb_recall",
 				Args:    strings.Join(titles, " · "),
 				Summary: fmt.Sprintf("Recalled %d item(s) [%s]", len(recalledHits), scopeLabel),
 				OK:      true,
-			})
+			}
+			allTools = append(allTools, te)
+			sendEv(CoderStreamEvent{Event: "tool", Tool: &te})
 		}
 	}
 
@@ -835,8 +872,15 @@ func (s *Service) CoderChat(ctx context.Context, req CoderChatRequest) (CoderCha
 	if req.ArchitectMode {
 		specBackend, specModel, specTag := s.pickArchitectSpecTarget(ctx, pools, evals)
 		if specBackend != "" && specModel != "" {
+			sendEv(CoderStreamEvent{
+				Event:   "stage",
+				Stage:   "spec",
+				Model:   specModel,
+				Backend: specBackend,
+				Label:   fmt.Sprintf("⚡ Stage 2/3: Building spec & edge-case checklist via %s [%s]…", specModel, nonEmptyCoder(specTag, "fast")),
+			})
 			t0 := time.Now()
-			specCtx, specCancel := context.WithTimeout(ctx, 90*time.Second)
+			specCtx, specCancel := context.WithTimeout(ctx, 180*time.Second)
 			var specPrompt strings.Builder
 			specPrompt.WriteString("Extract a crisp 5-to-7 bullet technical specification & edge-case checklist (NO full code) for the senior engineer implementing this request.\n")
 			specPrompt.WriteString("Focus on contracts, data structures, failure/edge cases, concurrency/safety invariants, and concrete verification tests.\n\n")
@@ -879,13 +923,17 @@ func (s *Service) CoderChat(ctx context.Context, req CoderChatRequest) (CoderCha
 						OK:         true,
 						LatencyMS:  dtMS,
 					})
-					allTools = append(allTools, coder.ToolEvent{
+					te := coder.ToolEvent{
 						Tool:    "architect_spec",
 						Args:    truncateStr(cleanedSpec, 400),
 						Summary: fmt.Sprintf("%s [%s] spec checklist (%.1fs)", specModel, nonEmptyCoder(specTag, "fast"), float64(dtMS)/1000.0),
 						OK:      true,
-					})
+					}
+					allTools = append(allTools, te)
+					sendEv(CoderStreamEvent{Event: "tool", Tool: &te})
 				}
+			} else if ctx.Err() != nil {
+				return CoderChatResponse{}, ctx.Err()
 			} else {
 				architectStages = append(architectStages, ArchitectStage{
 					Stage:      "spec",
@@ -899,6 +947,10 @@ func (s *Service) CoderChat(ctx context.Context, req CoderChatRequest) (CoderCha
 				})
 			}
 		}
+	}
+
+	if ctx.Err() != nil {
+		return CoderChatResponse{}, ctx.Err()
 	}
 
 	wbStatus := s.WebBridgeStatus(ctx)
@@ -1026,35 +1078,58 @@ To edit the shared Canvas directly, you may also emit:
 		}
 	}
 
-	// Helper to run one synthesis pass (applies inline <canvas_update> blocks + returns reply)
-	runSynthesisStep := func(currentMsgs []connectors.ChatMessage) (string, error) {
+	// Helper to run one synthesis pass over Romy's streaming pipeline (http.Client{Timeout: 0},
+	// zero arbitrary wall-clock cutoff; tokens flow live to UI and ctx cancel stops immediately).
+	runSynthesisStep := func(currentMsgs []connectors.ChatMessage, stageLabel string) (string, error) {
 		execReq := PipelineExecuteRequest{
 			PipelineID:    "code.assist",
 			BackendID:     targetBackend,
 			Model:         targetModel,
 			System:        ctxB.String(),
 			Messages:      currentMsgs,
-			WebMode:       "off",  // WebBridge handled directly via explicit web_search tool above
-			DisableMemory: true,   // KB Focus recall & romy-learn capture handled explicitly by CoderChat
+			WebMode:       "off", // WebBridge handled directly via explicit web_search tool above
+			DisableMemory: true,  // KB Focus recall & romy-learn capture handled explicitly by CoderChat
 		}
-		resp, err := s.ExecutePipeline(ctx, execReq)
+		sel, startStream, err := s.PreparePipelineStream(ctx, execReq)
 		if err != nil {
-			// Only fall back to chat.general when code.assist had no suitable candidate —
-			// never retry the same slow model after a timeout or context cancellation!
-			if ctx.Err() == nil && !strings.Contains(strings.ToLower(err.Error()), "deadline exceeded") && !strings.Contains(strings.ToLower(err.Error()), "timeout") {
+			if ctx.Err() == nil {
 				execReq.PipelineID = "chat.general"
-				resp, err = s.ExecutePipeline(ctx, execReq)
+				sel, startStream, err = s.PreparePipelineStream(ctx, execReq)
 			}
 			if err != nil {
 				return "", fmt.Errorf("Romy orchestrator chat failed: %w", err)
 			}
 		}
-		chosenBackend = resp.BackendID
-		chosenModel = resp.Model
-		routeLabel = resp.SelectionReason
-		reply := strings.TrimSpace(resp.Output)
-		if reply == "" && resp.Message != nil {
-			reply = strings.TrimSpace(resp.Message.Content)
+		chosenBackend = sel.BackendID
+		chosenModel = sel.Model
+		routeLabel = sel.SelectionReason
+		sendEv(CoderStreamEvent{
+			Event:   "stage",
+			Stage:   "synthesize",
+			Model:   chosenModel,
+			Backend: chosenBackend,
+			Label:   fmt.Sprintf("%s %s (%s)…", stageLabel, chosenModel, chosenBackend),
+		})
+
+		var buf strings.Builder
+		streamErr := startStream(ctx, func(ev connectors.StreamEvent) error {
+			if ev.Delta != "" {
+				buf.WriteString(ev.Delta)
+				sendEv(CoderStreamEvent{
+					Event:   "delta",
+					Delta:   ev.Delta,
+					Model:   chosenModel,
+					Backend: chosenBackend,
+				})
+			}
+			return nil
+		})
+		reply := strings.TrimSpace(buf.String())
+		if streamErr != nil {
+			if ctx.Err() != nil && reply != "" {
+				return reply + "\n\n*(stopped by user)*", nil
+			}
+			return "", fmt.Errorf("Romy orchestrator chat failed: %w", streamErr)
 		}
 		if matches := canvasBlockRe.FindAllStringSubmatch(reply, -1); len(matches) > 0 {
 			for _, m := range matches {
@@ -1062,12 +1137,14 @@ To edit the shared Canvas directly, you may also emit:
 				saveFlag := strings.EqualFold(strings.TrimSpace(m[2]), "true")
 				body := m[3]
 				updated, uErr := cm.UpdateCanvas(cPath, "", "", body, "", 0, "llm", saveFlag)
-				allTools = append(allTools, coder.ToolEvent{
+				te := coder.ToolEvent{
 					Tool:    "update_canvas",
 					Args:    nonEmptyCoder(cPath, updated.Title),
 					Summary: fmt.Sprintf("Updated Canvas rev %d (saved=%v)", updated.Revision, saveFlag),
 					OK:      uErr == nil,
-				})
+				}
+				allTools = append(allTools, te)
+				sendEv(CoderStreamEvent{Event: "tool", Tool: &te})
 			}
 		}
 		return reply, nil
@@ -1076,11 +1153,20 @@ To edit the shared Canvas directly, you may also emit:
 	// Stage 3: Orchestrated agent loop (up to 4 tool steps across Romy's GPU + CPU connection pools!)
 	synthStart := time.Now()
 	for step := 0; step < 4; step++ {
-		reply, err := runSynthesisStep(msgs)
+		lbl := "🧠 Streaming from"
+		if req.ArchitectMode && step == 0 {
+			lbl = "🧠 Stage 3/3: Synthesizing with"
+		} else if step > 0 {
+			lbl = "🧠 Continuing with"
+		}
+		reply, err := runSynthesisStep(msgs, lbl)
 		if err != nil {
 			return CoderChatResponse{}, err
 		}
 		finalReply = reply
+		if ctx.Err() != nil {
+			break
+		}
 
 		// Parse ```romy_tool { ... } ``` tool invocations
 		toolMatches := toolFenceRe.FindAllStringSubmatch(reply, -1)
@@ -1096,11 +1182,13 @@ To edit the shared Canvas directly, you may also emit:
 				continue
 			}
 			executedAny = true
+			sendEv(CoderStreamEvent{Event: "stage", Stage: "tool", Label: fmt.Sprintf("🔧 Running tool %s…", tc.Tool)})
 			ev, apr, outTxt, usedWeb := s.execCoderTool(ctx, cm, tc)
 			if usedWeb {
 				webUsed = true
 			}
 			allTools = append(allTools, ev)
+			sendEv(CoderStreamEvent{Event: "tool", Tool: &ev})
 			if apr != nil {
 				newApprovals = append(newApprovals, *apr)
 			}
@@ -1131,7 +1219,8 @@ To edit the shared Canvas directly, you may also emit:
 
 	// Stage 4 (Architect Mode): Executed Test Self-Heal Gate when verify_command is provided
 	verifyCmd := strings.TrimSpace(req.VerifyCommand)
-	if req.ArchitectMode && verifyCmd != "" && root != "" {
+	if req.ArchitectMode && verifyCmd != "" && root != "" && ctx.Err() == nil {
+		sendEv(CoderStreamEvent{Event: "stage", Stage: "verify", Label: fmt.Sprintf("🧪 Running Test Gate: %s…", verifyCmd)})
 		vStart := time.Now()
 		execRes, apr, vErr := cm.RunShellCommand(verifyCmd)
 		vMS := time.Since(vStart).Milliseconds()
@@ -1198,7 +1287,7 @@ To edit the shared Canvas directly, you may also emit:
 					),
 				},
 			)
-			if healReply, hErr := runSynthesisStep(healMsgs); hErr == nil {
+			if healReply, hErr := runSynthesisStep(healMsgs, "🩹 Self-healing with"); hErr == nil {
 				finalReply = healReply
 				for _, tm := range toolFenceRe.FindAllStringSubmatch(healReply, -1) {
 					var tc agentToolCall
@@ -1260,7 +1349,7 @@ To edit the shared Canvas directly, you may also emit:
 	})
 
 	st := cm.Status()
-	return CoderChatResponse{
+	out := CoderChatResponse{
 		OK:               true,
 		Message:          assistantMsg,
 		Canvas:           st.Canvas,
@@ -1274,7 +1363,9 @@ To edit the shared Canvas directly, you may also emit:
 		RecalledContext:  recalledHits,
 		ArchitectUsed:    req.ArchitectMode,
 		ArchitectStages:  architectStages,
-	}, nil
+	}
+	sendEv(CoderStreamEvent{Event: "done", Done: &out})
+	return out, nil
 }
 
 func (s *Service) execCoderTool(ctx context.Context, cm *coder.Manager, tc agentToolCall) (coder.ToolEvent, *coder.PendingApproval, string, bool) {

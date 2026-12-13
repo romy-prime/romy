@@ -21,6 +21,7 @@ const coderState = {
   pollTimer: null,
   busyChat: false,
   busyPolish: false,
+  abortController: null,
   lastUnpolishedPrompt: "",
   lastPolishedPrompt: "",
   activeLeftTab: "files",
@@ -894,18 +895,46 @@ async function polishCoderPrompt() {
   }
 }
 
+function setSendButtonStreaming(streaming) {
+  const sendBtn = $("coder-chat-send-btn");
+  if (!sendBtn) return;
+  if (streaming) {
+    sendBtn.disabled = false;
+    sendBtn.textContent = "⏹ Stop";
+    sendBtn.classList.remove("btn-primary");
+    sendBtn.classList.add("btn-danger");
+    sendBtn.title = "Stop generating immediately";
+  } else {
+    sendBtn.disabled = false;
+    sendBtn.textContent = "Send";
+    sendBtn.classList.remove("btn-danger");
+    sendBtn.classList.add("btn-primary");
+    sendBtn.title = "";
+  }
+}
+
+function stopCoderStream() {
+  if (coderState.abortController) {
+    try {
+      coderState.abortController.abort();
+    } catch (_) {}
+  }
+}
+
 async function sendCoderPrompt() {
-  if (coderState.busyChat) return;
+  if (coderState.busyChat) {
+    stopCoderStream();
+    return;
+  }
   const inp = $("coder-chat-input");
   const prompt = inp ? inp.value.trim() : "";
   if (!prompt) return;
 
   coderState.busyChat = true;
-  const sendBtn = $("coder-chat-send-btn");
-  if (sendBtn) {
-    sendBtn.disabled = true;
-    sendBtn.textContent = "Thinking…";
-  }
+  const controller = new AbortController();
+  coderState.abortController = controller;
+  setSendButtonStreaming(true);
+
   if (inp) inp.value = "";
   const undoBtn = $("coder-polish-undo-btn");
   if (undoBtn) undoBtn.classList.add("hidden");
@@ -917,18 +946,36 @@ async function sendCoderPrompt() {
   const kbFocus = ($("coder-kb-focus")?.value ?? $("topbar-kb-focus")?.value ?? "").trim();
 
   const logHost = $("coder-chat-log");
+  let liveRoleEl = null;
+  let liveToolsEl = null;
+  let liveStatusEl = null;
+  let liveBodyEl = null;
   if (logHost) {
     const u = document.createElement("div");
     u.className = "coder-msg coder-msg-user";
     u.innerHTML = `<div class="coder-msg-role">You</div><div class="coder-msg-body">${escapeHtml(prompt)}</div>`;
     logHost.appendChild(u);
+
     const th = document.createElement("div");
     th.id = "coder-thinking-bubble";
     th.className = "coder-msg coder-msg-assistant";
-    const thinkingText = architectMode
-      ? "🏗️ Architect Mode: ✨ Polish → ⚡ CUDA Spec Checklist → 🧠 Heavy Coder" + (verifyCmd ? " → 🧪 Test Self-Heal Gate…" : "…")
-      : "⏳ Routing through your local LLM pools" + (kbFocus ? ` + 📚 KB:${kbFocus}` : "") + "…";
-    th.innerHTML = `<div class="coder-msg-role">Romy Code</div><div class="coder-msg-body muted">${escapeHtml(thinkingText)}</div>`;
+    liveRoleEl = document.createElement("div");
+    liveRoleEl.className = "coder-msg-role";
+    liveRoleEl.textContent = "Romy Code";
+    liveToolsEl = document.createElement("div");
+    liveToolsEl.className = "coder-tool-strip";
+    liveStatusEl = document.createElement("div");
+    liveStatusEl.className = "muted small";
+    liveStatusEl.style.marginBottom = "6px";
+    liveStatusEl.textContent = architectMode
+      ? "🏗️ Architect Mode: ✨ Polish → ⚡ CUDA Spec → 🧠 Heavy Coder" + (verifyCmd ? " → 🧪 Test Gate…" : "…")
+      : "⏳ Connecting to Romy Orchestrator" + (kbFocus ? ` + 📚 KB:${kbFocus}` : "") + "…";
+    liveBodyEl = document.createElement("div");
+    liveBodyEl.className = "coder-msg-body";
+    th.appendChild(liveRoleEl);
+    th.appendChild(liveToolsEl);
+    th.appendChild(liveStatusEl);
+    th.appendChild(liveBodyEl);
     logHost.appendChild(th);
     logHost.scrollTop = logHost.scrollHeight;
   }
@@ -946,15 +993,40 @@ async function sendCoderPrompt() {
   const includeCanvas = Boolean($("coder-include-canvas")?.checked);
   const autoCleanup = !alreadyPolished && Boolean($("coder-auto-cleanup")?.checked ?? true);
 
+  let liveText = "";
+  let renderTimer = null;
+  const flushLiveMarkdown = () => {
+    renderTimer = null;
+    if (!liveBodyEl || !liveText) return;
+    const nearBottom = !logHost || (logHost.scrollHeight - logHost.scrollTop - logHost.clientHeight < 120);
+    liveBodyEl.innerHTML = "";
+    const rendered = renderMarkdown(liveText);
+    if (rendered instanceof Node) {
+      liveBodyEl.appendChild(rendered);
+    } else {
+      liveBodyEl.textContent = liveText;
+    }
+    if (logHost && nearBottom) {
+      logHost.scrollTop = logHost.scrollHeight;
+    }
+  };
+  const scheduleRender = () => {
+    if (!renderTimer) {
+      renderTimer = setTimeout(flushLiveMarkdown, 90);
+    }
+  };
+
   try {
     setBanner(
       architectMode
-        ? "🏗️ Running Multi-Pipe Architect Mode (Polish → CUDA Spec → Heavy Coder)…"
-        : "Routing through Romy Orchestrator across local LLM pools…"
+        ? "🏗️ Streaming Multi-Pipe Architect Mode (click ⏹ Stop anytime)…"
+        : "Streaming from Romy Orchestrator (click ⏹ Stop anytime)…"
     );
-    const res = await reqJSON("/chat", {
+    const resp = await fetch(`${API_BASE}/chat/stream`, {
       method: "POST",
-      body: {
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      signal: controller.signal,
+      body: JSON.stringify({
         prompt,
         backend_id: backendID,
         model,
@@ -964,8 +1036,82 @@ async function sendCoderPrompt() {
         knowledge_collection: kbFocus,
         architect_mode: architectMode,
         verify_command: architectMode ? verifyCmd : "",
-      },
+      }),
     });
+    if (!resp.ok || !resp.body) {
+      const errData = await resp.json().catch(() => ({ error: resp.statusText }));
+      throw new Error(errData.error || `HTTP ${resp.status}`);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    let finalRes = null;
+    let streamErr = "";
+
+    const handleFrame = (rawFrame) => {
+      let evName = "message";
+      const dataLines = [];
+      for (const line of rawFrame.split("\n")) {
+        if (line.startsWith("event:")) evName = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+      if (!dataLines.length) return;
+      let ev = null;
+      try {
+        ev = JSON.parse(dataLines.join("\n"));
+      } catch (_) {
+        return;
+      }
+      const kind = ev.event || evName;
+      if (kind === "stage") {
+        if (ev.label) {
+          if (liveStatusEl) liveStatusEl.textContent = ev.label;
+          setBanner(ev.label);
+        }
+        if (ev.model && liveRoleEl) {
+          liveRoleEl.innerHTML = `Romy Code<span class="muted small"> · ${escapeHtml(ev.model)}</span>`;
+        }
+      } else if (kind === "tool" && ev.tool && liveToolsEl) {
+        const pill = document.createElement("span");
+        pill.className = `coder-tool-pill ${ev.tool.ok ? "ok" : "err"}`;
+        pill.title = ev.tool.args || "";
+        pill.textContent = `${ev.tool.tool}: ${ev.tool.summary}`;
+        liveToolsEl.appendChild(pill);
+      } else if (kind === "delta" && ev.delta) {
+        if (liveStatusEl && liveText === "") {
+          liveStatusEl.textContent = ev.model ? `⚡ Streaming live from ${ev.model}…` : "⚡ Streaming live…";
+        }
+        liveText += ev.delta;
+        scheduleRender();
+      } else if (kind === "done" && ev.done) {
+        finalRes = ev.done;
+      } else if (kind === "error") {
+        streamErr = ev.error || "Streaming error";
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let sep;
+      while ((sep = buf.indexOf("\n\n")) !== -1) {
+        const frame = buf.slice(0, sep);
+        buf = buf.slice(sep + 2);
+        if (frame.trim()) handleFrame(frame);
+      }
+    }
+    if (buf.trim()) handleFrame(buf);
+    if (renderTimer) {
+      clearTimeout(renderTimer);
+      flushLiveMarkdown();
+    }
+    if (streamErr) {
+      throw new Error(streamErr);
+    }
+
+    const res = finalRes || {};
     if (res.canvas) {
       const updated = Number(res.canvas.revision || 0) > coderState.canvasRev;
       applyCanvasDoc(res.canvas, updated);
@@ -983,15 +1129,22 @@ async function sendCoderPrompt() {
       : "Done via ";
     setBanner(`${archTag}${routeTxt}${res.web_bridge_used ? " + 🌐 WebBridge" : ""}${kbTag}${cleanTag}.`);
   } catch (err) {
-    $("coder-thinking-bubble")?.remove();
-    setBanner(`Chat error: ${err.message}`, true);
-    appendSystemNotice(`Error: ${err.message}`);
+    if (renderTimer) {
+      clearTimeout(renderTimer);
+      flushLiveMarkdown();
+    }
+    if (err && err.name === "AbortError") {
+      if (liveStatusEl) liveStatusEl.textContent = "⏹ Stopped by user.";
+      setBanner("Generation stopped.");
+    } else {
+      $("coder-thinking-bubble")?.remove();
+      setBanner(`Chat error: ${err.message}`, true);
+      appendSystemNotice(`Error: ${err.message}`);
+    }
   } finally {
     coderState.busyChat = false;
-    if (sendBtn) {
-      sendBtn.disabled = false;
-      sendBtn.textContent = "Send";
-    }
+    coderState.abortController = null;
+    setSendButtonStreaming(false);
   }
 }
 

@@ -8,21 +8,22 @@ function getApiBase() {
   return String(cfg.get("apiUrl") || "http://127.0.0.1:8092").replace(/\/+$/, "");
 }
 
-function apiRootRequest(apiPath, method = "GET", body = undefined, timeoutMs = 600000) {
+function apiRootRequest(apiPath, method = "GET", body = undefined, timeoutMs = 0) {
   return new Promise((resolve, reject) => {
     const full = new URL(getApiBase() + "/api/v1" + apiPath);
     const mod = full.protocol === "https:" ? https : http;
     const payload = body !== undefined ? JSON.stringify(body) : null;
+    const reqOpts = {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        ...(payload ? { "Content-Length": Buffer.byteLength(payload) } : {}),
+      },
+    };
+    if (timeoutMs > 0) reqOpts.timeout = timeoutMs;
     const req = mod.request(
       full,
-      {
-        method,
-        headers: {
-          "Content-Type": "application/json",
-          ...(payload ? { "Content-Length": Buffer.byteLength(payload) } : {}),
-        },
-        timeout: timeoutMs,
-      },
+      reqOpts,
       (res) => {
         let chunks = "";
         res.on("data", (d) => (chunks += d));
@@ -49,7 +50,7 @@ function apiRootRequest(apiPath, method = "GET", body = undefined, timeoutMs = 6
 }
 
 function apiRequest(endpoint, method = "GET", body = undefined) {
-  return apiRootRequest("/coder" + endpoint, method, body, 600000);
+  return apiRootRequest("/coder" + endpoint, method, body, 0);
 }
 
 function getWorkspaceFolderPath() {

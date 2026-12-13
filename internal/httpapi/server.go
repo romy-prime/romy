@@ -189,6 +189,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/coder/approvals/{id}/approve", s.coderApprove)
 	s.mux.HandleFunc("POST /api/v1/coder/approvals/{id}/reject", s.coderReject)
 	s.mux.HandleFunc("POST /api/v1/coder/chat", s.coderChat)
+	s.mux.HandleFunc("POST /api/v1/coder/chat/stream", s.coderChatStream)
 	s.mux.HandleFunc("POST /api/v1/coder/rewrite-prompt", s.coderRewritePrompt)
 	s.mux.HandleFunc("GET /api/v1/coder/messages", s.coderMessages)
 	s.mux.HandleFunc("DELETE /api/v1/coder/messages", s.coderClearMessages)
