@@ -41,6 +41,10 @@ func (a Ollama) ExecuteStream(
 	if err != nil {
 		return fmt.Errorf("Ollama %s stream: %w", operation.ID, err)
 	}
+	nativeReq, err = injectOllamaAffinityThreads(nativeReq)
+	if err != nil {
+		return fmt.Errorf("Ollama %s stream options: %w", operation.ID, err)
+	}
 
 	resp, err := openStreamHTTP(ctx, a.streamClient(), instance.BaseURL, binding, nativeReq)
 	if err != nil {

@@ -38,8 +38,8 @@ func (a Ollama) Execute(ctx context.Context, instance connectors.Instance, opera
 		return nil, fmt.Errorf("Ollama %s has an unsupported endpoint binding", operation.ID)
 	}
 
-	response, err := executeTranslatedJSON(
-		ctx, a.client(), instance.BaseURL, binding, input,
+	response, err := executeTranslatedJSONWithMutator(
+		ctx, a.client(), instance.BaseURL, binding, input, injectOllamaAffinityThreads,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("Ollama %s: %w", operation.ID, err)
@@ -127,11 +127,29 @@ func executeTranslatedJSON(
 	binding connectors.NativeBinding,
 	input json.RawMessage,
 ) (json.RawMessage, error) {
+	return executeTranslatedJSONWithMutator(ctx, client, baseURL, binding, input, nil)
+}
+
+func executeTranslatedJSONWithMutator(
+	ctx context.Context,
+	client *http.Client,
+	baseURL string,
+	binding connectors.NativeBinding,
+	input json.RawMessage,
+	mutate func([]byte) ([]byte, error),
+) (json.RawMessage, error) {
 	registry := connectors.BuiltinEndpointRegistry()
 
 	nativeRequest, err := registry.TransformRequest(binding, input)
 	if err != nil {
 		return nil, fmt.Errorf("translate common request: %w", err)
+	}
+	if mutate != nil {
+		mutated, mErr := mutate(nativeRequest)
+		if mErr != nil {
+			return nil, fmt.Errorf("apply adapter request options: %w", mErr)
+		}
+		nativeRequest = mutated
 	}
 
 	var nativeResponse json.RawMessage
