@@ -11,6 +11,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QPushButton>
+#include <QSplitter>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
@@ -41,18 +42,21 @@ PipelinesPage::PipelinesPage(CoreApiClient *api, QWidget *parent)
     , api_(api)
 {
     auto *layout = new QVBoxLayout(this);
-    layout->setSpacing(12);
+    layout->setSpacing(8);
 
     auto *intro = new QLabel(
-        tr("Romy evaluates every installed model across your Romy-managed compute pipes against "
-           "every pipeline. Unavailable pipelines and incompatible model pairings are shown with "
-           "the exact reason so you always know what works on your system."),
+        tr("Romy evaluates every installed model across your Romy-managed compute pipes against every pipeline."),
         this);
+    intro->setObjectName(QStringLiteral("pageSubtitle"));
     intro->setWordWrap(true);
     layout->addWidget(intro);
 
+    auto *splitter = new QSplitter(Qt::Vertical, this);
+    splitter->setChildrenCollapsible(true);
+    splitter->setHandleWidth(6);
+
     // Top: Pipeline Readiness
-    auto *pipesGroup = new QGroupBox(tr("Pipelines && Auto-Selected Compute Pipes"), this);
+    auto *pipesGroup = new QGroupBox(tr("Pipelines && Auto-Selected Compute Pipes"), splitter);
     auto *pipesLayout = new QVBoxLayout(pipesGroup);
     pipelinesTable_ = new QTableWidget(pipesGroup);
     setupGrid(pipelinesTable_, {
@@ -75,10 +79,9 @@ PipelinesPage::PipelinesPage(CoreApiClient *api, QWidget *parent)
 
     pipesLayout->addWidget(pipelinesTable_, 1);
     pipesLayout->addLayout(pipesActions);
-    layout->addWidget(pipesGroup, 1);
 
     // Bottom: Installed Model x Pipeline Pairing Matrix
-    auto *matrixGroup = new QGroupBox(tr("Installed Model × Pipeline Possibility Matrix"), this);
+    auto *matrixGroup = new QGroupBox(tr("Installed Model × Pipeline Possibility Matrix"), splitter);
     auto *matrixLayout = new QVBoxLayout(matrixGroup);
 
     auto *filterRow = new QHBoxLayout;
@@ -103,9 +106,16 @@ PipelinesPage::PipelinesPage(CoreApiClient *api, QWidget *parent)
     pairingsTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
     pairingsTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
     matrixLayout->addWidget(pairingsTable_, 1);
-    layout->addWidget(matrixGroup, 1);
+
+    splitter->addWidget(pipesGroup);
+    splitter->addWidget(matrixGroup);
+    splitter->setStretchFactor(0, 1);
+    splitter->setStretchFactor(1, 2);
+    splitter->setSizes({320, 380});
+    layout->addWidget(splitter, 1);
 
     statusLabel_ = new QLabel(tr("Ready"), this);
+    statusLabel_->setObjectName(QStringLiteral("pageSubtitle"));
     statusLabel_->setWordWrap(true);
     layout->addWidget(statusLabel_);
 

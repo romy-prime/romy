@@ -14,6 +14,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSplitter>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTimer>
@@ -65,15 +66,14 @@ ImportsPage::ImportsPage(CoreApiClient *api, QWidget *parent)
     auto *layout = new QVBoxLayout(this);
 
     auto *intro = new QLabel(
-        tr("Manage is the only place where Romy offers to import local models into Romy's "
-           "managed model stores. Imports copy and verify SHA-256 + file format first and "
-           "always leave the original file untouched. Removing an original is a separate, "
-           "explicit step available only after the Romy-owned copy is verified."),
+        tr("Import local models into Romy-managed storage (copied & SHA-256 verified first; originals stay untouched until you explicitly remove them)."),
         this);
+    intro->setObjectName(QStringLiteral("pageSubtitle"));
     intro->setWordWrap(true);
     layout->addWidget(intro);
 
     statusLabel_ = new QLabel(tr("Ready"), this);
+    statusLabel_->setObjectName(QStringLiteral("pageSubtitle"));
     statusLabel_->setWordWrap(true);
     layout->addWidget(statusLabel_);
 
@@ -82,8 +82,13 @@ ImportsPage::ImportsPage(CoreApiClient *api, QWidget *parent)
     // Tab 1: Local Model Import (Explicit 3-way choice)
     auto *importTab = new QWidget(tabs);
     auto *importLayout = new QVBoxLayout(importTab);
+    importLayout->setContentsMargins(6, 6, 6, 6);
 
-    auto *selectGroup = new QGroupBox(tr("Import Local Model Into Romy Managed Storage"), importTab);
+    auto *importSplitter = new QSplitter(Qt::Vertical, importTab);
+    importSplitter->setChildrenCollapsible(true);
+    importSplitter->setHandleWidth(6);
+
+    auto *selectGroup = new QGroupBox(tr("Import Local Model Into Romy Managed Storage"), importSplitter);
     auto *form = new QFormLayout(selectGroup);
 
     providerCombo_ = new QComboBox(selectGroup);
@@ -121,14 +126,12 @@ ImportsPage::ImportsPage(CoreApiClient *api, QWidget *parent)
 
     previewSummary_ = new QPlainTextEdit(selectGroup);
     previewSummary_->setReadOnly(true);
-    previewSummary_->setMaximumHeight(115);
     previewSummary_->setPlaceholderText(
         tr("Choose a local model file and click Preview Import to inspect format metadata and "
            "target destination inside Romy's managed storage before making any change."));
     form->addRow(tr("Import preview"), previewSummary_);
-    importLayout->addWidget(selectGroup);
 
-    auto *historyGroup = new QGroupBox(tr("Manage Import History && Separate Original Removal"), importTab);
+    auto *historyGroup = new QGroupBox(tr("Manage Import History && Separate Original Removal"), importSplitter);
     auto *historyLayout = new QVBoxLayout(historyGroup);
 
     importsTable_ = new QTableWidget(historyGroup);
@@ -154,15 +157,26 @@ ImportsPage::ImportsPage(CoreApiClient *api, QWidget *parent)
 
     historyLayout->addWidget(importsTable_, 1);
     historyLayout->addLayout(historyActions);
-    importLayout->addWidget(historyGroup, 1);
+
+    importSplitter->addWidget(selectGroup);
+    importSplitter->addWidget(historyGroup);
+    importSplitter->setStretchFactor(0, 1);
+    importSplitter->setStretchFactor(1, 2);
+    importSplitter->setSizes({290, 360});
+    importLayout->addWidget(importSplitter, 1);
 
     tabs->addTab(importTab, tr("Model Import"));
 
     // Tab 2: Verifiable Ownership Ledger & Managed Runtimes
     auto *ownershipTab = new QWidget(tabs);
     auto *ownershipLayout = new QVBoxLayout(ownershipTab);
+    ownershipLayout->setContentsMargins(6, 6, 6, 6);
 
-    auto *runtimesGroup = new QGroupBox(tr("Runtime Ownership Verification"), ownershipTab);
+    auto *ownershipSplitter = new QSplitter(Qt::Vertical, ownershipTab);
+    ownershipSplitter->setChildrenCollapsible(true);
+    ownershipSplitter->setHandleWidth(6);
+
+    auto *runtimesGroup = new QGroupBox(tr("Runtime Ownership Verification"), ownershipSplitter);
     auto *runtimesLayout = new QVBoxLayout(runtimesGroup);
     runtimesTable_ = new QTableWidget(runtimesGroup);
     setupTable(runtimesTable_, {
@@ -184,9 +198,8 @@ ImportsPage::ImportsPage(CoreApiClient *api, QWidget *parent)
 
     runtimesLayout->addWidget(runtimesTable_, 1);
     runtimesLayout->addLayout(rtActions);
-    ownershipLayout->addWidget(runtimesGroup, 1);
 
-    auto *recordsGroup = new QGroupBox(tr("Ownership Ledger (Verified Romy-Owned Resources)"), ownershipTab);
+    auto *recordsGroup = new QGroupBox(tr("Ownership Ledger (Verified Romy-Owned Resources)"), ownershipSplitter);
     auto *recordsLayout = new QVBoxLayout(recordsGroup);
     recordsTable_ = new QTableWidget(recordsGroup);
     setupTable(recordsTable_, {
@@ -210,7 +223,13 @@ ImportsPage::ImportsPage(CoreApiClient *api, QWidget *parent)
 
     recordsLayout->addWidget(recordsTable_, 1);
     recordsLayout->addLayout(recActions);
-    ownershipLayout->addWidget(recordsGroup, 1);
+
+    ownershipSplitter->addWidget(runtimesGroup);
+    ownershipSplitter->addWidget(recordsGroup);
+    ownershipSplitter->setStretchFactor(0, 1);
+    ownershipSplitter->setStretchFactor(1, 1);
+    ownershipSplitter->setSizes({320, 320});
+    ownershipLayout->addWidget(ownershipSplitter, 1);
 
     tabs->addTab(ownershipTab, tr("Ownership Ledger"));
     layout->addWidget(tabs, 1);

@@ -228,7 +228,16 @@ QWidget *MemoryPage::buildKnowledgeBuilderTab(QWidget *parent)
     curateBar->addStretch(1);
     rightLay->addLayout(curateBar);
 
-    kbTable_ = new QTableWidget(rightBox);
+    auto *rightSplitter = new QSplitter(Qt::Vertical, rightBox);
+    rightSplitter->setChildrenCollapsible(true);
+    rightSplitter->setHandleWidth(6);
+
+    auto *docsPane = new QWidget(rightSplitter);
+    auto *docsLay = new QVBoxLayout(docsPane);
+    docsLay->setContentsMargins(0, 0, 0, 0);
+    docsLay->setSpacing(6);
+
+    kbTable_ = new QTableWidget(docsPane);
     setupTable(kbTable_, {tr("Title"), tr("Topic"), tr("Version"), tr("Source"), tr("Excerpt")});
     kbTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
     kbTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
@@ -244,11 +253,12 @@ QWidget *MemoryPage::buildKnowledgeBuilderTab(QWidget *parent)
     connect(kbTable_, &QTableWidget::cellDoubleClicked, this, [this](int, int) {
         openEditSelectedDocument();
     });
-    rightLay->addWidget(kbTable_, 2);
+    docsLay->addWidget(kbTable_, 1);
 
     auto *docBar = new QHBoxLayout();
-    editDocBtn_ = new QPushButton(tr("View / Edit (New Version)…"), rightBox);
-    deleteDocBtn_ = new QPushButton(tr("Remove Item"), rightBox);
+    editDocBtn_ = new QPushButton(tr("View / Edit (New Version)…"), docsPane);
+    deleteDocBtn_ = new QPushButton(tr("Remove Item"), docsPane);
+    deleteDocBtn_->setObjectName(QStringLiteral("dangerBtn"));
     editDocBtn_->setEnabled(false);
     deleteDocBtn_->setEnabled(false);
     connect(editDocBtn_, &QPushButton::clicked, this, &MemoryPage::openEditSelectedDocument);
@@ -256,25 +266,36 @@ QWidget *MemoryPage::buildKnowledgeBuilderTab(QWidget *parent)
     docBar->addWidget(editDocBtn_);
     docBar->addWidget(deleteDocBtn_);
     docBar->addStretch(1);
-    rightLay->addLayout(docBar);
+    docsLay->addLayout(docBar);
 
-    // Live Recall Preview for Selected Topic KB
+    // Live Recall Preview for Selected Topic KB (resizable/collapsible bottom pane)
+    auto *recallPane = new QWidget(rightSplitter);
+    auto *recallLay = new QVBoxLayout(recallPane);
+    recallLay->setContentsMargins(0, 4, 0, 0);
+    recallLay->setSpacing(6);
+
     auto *testRow = new QHBoxLayout();
-    topicSearchEdit_ = new QLineEdit(rightBox);
+    topicSearchEdit_ = new QLineEdit(recallPane);
     topicSearchEdit_->setClearButtonEnabled(true);
     topicSearchEdit_->setPlaceholderText(tr("Test what Romy recalls from this Knowledge Base (type a question or keywords)…"));
-    topicSearchBtn_ = new QPushButton(tr("Test Recall"), rightBox);
+    topicSearchBtn_ = new QPushButton(tr("Test Recall"), recallPane);
     connect(topicSearchBtn_, &QPushButton::clicked, this, &MemoryPage::runTopicRecallPreview);
     connect(topicSearchEdit_, &QLineEdit::returnPressed, this, &MemoryPage::runTopicRecallPreview);
     testRow->addWidget(topicSearchEdit_, 1);
     testRow->addWidget(topicSearchBtn_);
-    rightLay->addLayout(testRow);
+    recallLay->addLayout(testRow);
 
-    topicRecallPreview_ = new QPlainTextEdit(rightBox);
+    topicRecallPreview_ = new QPlainTextEdit(recallPane);
     topicRecallPreview_->setReadOnly(true);
-    topicRecallPreview_->setMaximumHeight(110);
     topicRecallPreview_->setPlaceholderText(tr("Recall preview results and exact source citations will appear here."));
-    rightLay->addWidget(topicRecallPreview_);
+    recallLay->addWidget(topicRecallPreview_, 1);
+
+    rightSplitter->addWidget(docsPane);
+    rightSplitter->addWidget(recallPane);
+    rightSplitter->setStretchFactor(0, 3);
+    rightSplitter->setStretchFactor(1, 1);
+    rightSplitter->setSizes({380, 150});
+    rightLay->addWidget(rightSplitter, 1);
 
     splitter->addWidget(leftBox);
     splitter->addWidget(rightBox);
@@ -288,13 +309,10 @@ QWidget *MemoryPage::buildKnowledgeBuilderTab(QWidget *parent)
 
 QWidget *MemoryPage::buildMemoryTiersTab(QWidget *parent)
 {
-    auto *scroll = new QScrollArea(parent);
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
-
-    auto *container = new QWidget(scroll);
+    auto *container = new QWidget(parent);
     auto *layout = new QVBoxLayout(container);
-    layout->setSpacing(12);
+    layout->setContentsMargins(6, 8, 6, 6);
+    layout->setSpacing(8);
 
     // Quick Actions Bar
     auto *actionsRow = new QHBoxLayout();
@@ -308,8 +326,12 @@ QWidget *MemoryPage::buildMemoryTiersTab(QWidget *parent)
     actionsRow->addStretch(1);
     layout->addLayout(actionsRow);
 
+    auto *tiersSplitter = new QSplitter(Qt::Vertical, container);
+    tiersSplitter->setChildrenCollapsible(true);
+    tiersSplitter->setHandleWidth(6);
+
     // Remembered Items & Visual Memories
-    auto *recBox = new QGroupBox(tr("Remembered Context && Visual Creations"), container);
+    auto *recBox = new QGroupBox(tr("Remembered Context && Visual Creations"), tiersSplitter);
     auto *recLayout = new QVBoxLayout(recBox);
     auto *filterRow = new QHBoxLayout();
     searchEdit_ = new QLineEdit(recBox);
@@ -332,8 +354,7 @@ QWidget *MemoryPage::buildMemoryTiersTab(QWidget *parent)
 
     recordsTable_ = new QTableWidget(recBox);
     setupTable(recordsTable_, {tr("Title"), tr("Type"), tr("Tier"), tr("Reuses"), tr("Pinned"), tr("Details")});
-    recordsTable_->setMinimumHeight(180);
-    recLayout->addWidget(recordsTable_);
+    recLayout->addWidget(recordsTable_, 1);
 
     auto *recActions = new QHBoxLayout();
     pinRecordBtn_ = new QPushButton(tr("Pin / Unpin Selected"), recBox);
@@ -347,24 +368,20 @@ QWidget *MemoryPage::buildMemoryTiersTab(QWidget *parent)
     recActions->addWidget(demoteRecordBtn_);
     recActions->addStretch(1);
     recLayout->addLayout(recActions);
-    layout->addWidget(recBox);
 
     // Expert-Only: 5-Layer Diagnostics Table
-    layersExpertBox_ = new QGroupBox(tr("Expert · 5-Layer Storage && tmpfs Diagnostics"), container);
+    layersExpertBox_ = new QGroupBox(tr("Expert · 5-Layer Storage && tmpfs Diagnostics"), tiersSplitter);
     auto *layersLayout = new QVBoxLayout(layersExpertBox_);
     layersTable_ = new QTableWidget(layersExpertBox_);
     setupTable(layersTable_, {tr("Layer"), tr("Medium"), tr("State"), tr("Items"), tr("Size / Cap"), tr("Path / Notes")});
-    layersTable_->setMinimumHeight(170);
-    layersLayout->addWidget(layersTable_);
-    layout->addWidget(layersExpertBox_);
+    layersLayout->addWidget(layersTable_, 1);
 
     // Expert-Only: Curation Backlog & Pending Confirmations
-    queueExpertBox_ = new QGroupBox(tr("Expert · Curation Backlog && Pending Confirmations (romy-learn)"), container);
+    queueExpertBox_ = new QGroupBox(tr("Expert · Curation Backlog && Pending Confirmations (romy-learn)"), tiersSplitter);
     auto *qLayout = new QVBoxLayout(queueExpertBox_);
     queueTable_ = new QTableWidget(queueExpertBox_);
     setupTable(queueTable_, {tr("Job ID"), tr("Status"), tr("Session"), tr("Worker Model"), tr("Summary")});
-    queueTable_->setMinimumHeight(140);
-    qLayout->addWidget(queueTable_);
+    qLayout->addWidget(queueTable_, 1);
 
     auto *qActions = new QHBoxLayout();
     approveQueueBtn_ = new QPushButton(tr("Approve Selected"), queueExpertBox_);
@@ -376,11 +393,16 @@ QWidget *MemoryPage::buildMemoryTiersTab(QWidget *parent)
     qActions->addWidget(dismissQueueBtn_);
     qActions->addStretch(1);
     qLayout->addLayout(qActions);
-    layout->addWidget(queueExpertBox_);
 
-    layout->addStretch(1);
-    scroll->setWidget(container);
-    return scroll;
+    tiersSplitter->addWidget(recBox);
+    tiersSplitter->addWidget(layersExpertBox_);
+    tiersSplitter->addWidget(queueExpertBox_);
+    tiersSplitter->setStretchFactor(0, 2);
+    tiersSplitter->setStretchFactor(1, 2);
+    tiersSplitter->setStretchFactor(2, 1);
+    tiersSplitter->setSizes({260, 200, 160});
+    layout->addWidget(tiersSplitter, 1);
+    return container;
 }
 
 void MemoryPage::setExpertMode(bool enabled)

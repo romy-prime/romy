@@ -13,6 +13,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSplitter>
 #include <QTableWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -57,14 +58,20 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
 {
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(6);
 
-    auto *scroll = new QScrollArea(this);
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
+    auto *splitter = new QSplitter(Qt::Vertical, this);
+    splitter->setChildrenCollapsible(true);
+    splitter->setHandleWidth(6);
 
-    auto *content = new QWidget(scroll);
+    // Top Pane: System & Coach Overview + Quick Choices (scrollable if window is small)
+    auto *topScroll = new QScrollArea(splitter);
+    topScroll->setWidgetResizable(true);
+    topScroll->setFrameShape(QFrame::NoFrame);
+    auto *content = new QWidget(topScroll);
     auto *layout = new QVBoxLayout(content);
-    layout->setSpacing(14);
+    layout->setContentsMargins(0, 0, 0, 4);
+    layout->setSpacing(10);
 
     // Hero Hardware + Coach Status Card
     auto *heroCard = new QGroupBox(tr("Your System && Coach Overview"), content);
@@ -169,9 +176,11 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     quickBtns->addStretch(1);
     choicesLayout->addLayout(quickBtns);
     layout->addWidget(choicesCard);
+    layout->addStretch(1);
+    topScroll->setWidget(content);
 
-    // Live Managed Pipes & Workloads (Expert Mode)
-    livePipesGroup_ = new QGroupBox(tr("Live Compute Pipes && Current Workloads"), content);
+    // Middle Pane: Live Managed Pipes & Workloads (Expert Mode)
+    livePipesGroup_ = new QGroupBox(tr("Live Compute Pipes && Current Workloads"), splitter);
     auto *liveLayout = new QVBoxLayout(livePipesGroup_);
     livePipesTable_ = new QTableWidget(livePipesGroup_);
     initTable(livePipesTable_, {
@@ -184,12 +193,10 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     livePipesTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
     livePipesTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
     livePipesTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
-    livePipesTable_->setMinimumHeight(140);
-    liveLayout->addWidget(livePipesTable_);
-    layout->addWidget(livePipesGroup_);
+    liveLayout->addWidget(livePipesTable_, 1);
 
-    // Ask Coach Interactive Task Advisor
-    auto *coachBox = new QGroupBox(tr("Ask Coach — Best Model && Pipe Right Now"), content);
+    // Bottom Pane: Ask Coach Interactive Task Advisor
+    auto *coachBox = new QGroupBox(tr("Ask Coach — Best Model && Pipe Right Now"), splitter);
     auto *coachBoxLayout = new QVBoxLayout(coachBox);
 
     auto *askRow = new QHBoxLayout;
@@ -204,6 +211,7 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     adviceSummaryLabel_ = new QLabel(
         tr("Coach inspects your live managed pipes and current workloads to pick the best model and pipe at this moment."),
         coachBox);
+    adviceSummaryLabel_->setObjectName(QStringLiteral("pageSubtitle"));
     adviceSummaryLabel_->setWordWrap(true);
     coachBoxLayout->addWidget(adviceSummaryLabel_);
 
@@ -216,18 +224,21 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     adviceTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
     adviceTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
     adviceTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
-    adviceTable_->setMaximumHeight(170);
-    coachBoxLayout->addWidget(adviceTable_);
+    coachBoxLayout->addWidget(adviceTable_, 1);
 
-    layout->addWidget(coachBox);
+    splitter->addWidget(topScroll);
+    splitter->addWidget(livePipesGroup_);
+    splitter->addWidget(coachBox);
+    splitter->setStretchFactor(0, 2);
+    splitter->setStretchFactor(1, 2);
+    splitter->setStretchFactor(2, 2);
+    splitter->setSizes({310, 220, 220});
+    outer->addWidget(splitter, 1);
 
-    statusLabel_ = new QLabel(tr("Ready"), content);
+    statusLabel_ = new QLabel(tr("Ready"), this);
+    statusLabel_->setObjectName(QStringLiteral("pageSubtitle"));
     statusLabel_->setWordWrap(true);
-    layout->addWidget(statusLabel_);
-    layout->addStretch(1);
-
-    scroll->setWidget(content);
-    outer->addWidget(scroll);
+    outer->addWidget(statusLabel_);
 
     connect(refreshBtn, &QPushButton::clicked, this, &HomePage::refresh);
     connect(wizardButton_, &QPushButton::clicked, this, &HomePage::launchSetupWizard);

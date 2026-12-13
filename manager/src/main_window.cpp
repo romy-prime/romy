@@ -688,8 +688,13 @@ QWidget *MainWindow::buildStorageLocationsPage()
 {
     auto *page = new QWidget;
     auto *outerLayout = new QVBoxLayout(page);
+    outerLayout->setContentsMargins(6, 6, 6, 6);
 
-    auto *locationsGroup = new QGroupBox(tr("Application storage locations"), page);
+    auto *splitter = new QSplitter(Qt::Vertical, page);
+    splitter->setChildrenCollapsible(true);
+    splitter->setHandleWidth(6);
+
+    auto *locationsGroup = new QGroupBox(tr("Application storage locations"), splitter);
     auto *form = new QFormLayout(locationsGroup);
 
     const auto addPathEditor = [this](QFormLayout *target, const QString &label,
@@ -764,7 +769,7 @@ QWidget *MainWindow::buildStorageLocationsPage()
     form->addRow(legacyNote);
     form->addRow(locationActions);
 
-    auto *diagnosticsGroup = new QGroupBox(tr("Storage diagnostics — checked by Core"), page);
+    auto *diagnosticsGroup = new QGroupBox(tr("Storage diagnostics — checked by Core"), splitter);
     auto *diagnosticsLayout = new QVBoxLayout(diagnosticsGroup);
     storageDiagnosticsTable_ = new QTableWidget(diagnosticsGroup);
     configureTable(storageDiagnosticsTable_, {
@@ -775,16 +780,15 @@ QWidget *MainWindow::buildStorageLocationsPage()
     storageDiagnosticsTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     storageDiagnosticsTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     storageDiagnosticsTable_->horizontalHeader()->setSectionResizeMode(9, QHeaderView::Stretch);
-    storageDiagnosticsTable_->setMinimumHeight(170);
     storageDiagnosticsTable_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     diagnosticsLayout->addWidget(storageDiagnosticsTable_);
 
-    // The settings form has a predictable natural height. Keep it visible and
-    // give the diagnostics table the remaining page height.
-    locationsGroup->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
-    diagnosticsGroup->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    outerLayout->addWidget(locationsGroup);
-    outerLayout->addWidget(diagnosticsGroup, 1);
+    splitter->addWidget(locationsGroup);
+    splitter->addWidget(diagnosticsGroup);
+    splitter->setStretchFactor(0, 0);
+    splitter->setStretchFactor(1, 1);
+    splitter->setSizes({360, 340});
+    outerLayout->addWidget(splitter, 1);
 
     connect(saveLocationsButton, &QPushButton::clicked,
             this, &MainWindow::saveStorageSettings);
@@ -797,8 +801,18 @@ QWidget *MainWindow::buildModelStoragePage()
 {
     auto *page = new QWidget;
     auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(6, 6, 6, 6);
 
-    auto *rootGroup = new QGroupBox(tr("Shared model-storage root"), page);
+    auto *splitter = new QSplitter(Qt::Vertical, page);
+    splitter->setChildrenCollapsible(true);
+    splitter->setHandleWidth(6);
+
+    auto *topPane = new QWidget(splitter);
+    auto *topLayout = new QVBoxLayout(topPane);
+    topLayout->setContentsMargins(0, 0, 0, 0);
+    topLayout->setSpacing(6);
+
+    auto *rootGroup = new QGroupBox(tr("Shared model-storage root"), topPane);
     auto *rootLayout = new QFormLayout(rootGroup);
     auto *rootRow = new QWidget(rootGroup);
     auto *rootRowLayout = new QHBoxLayout(rootRow);
@@ -814,10 +828,11 @@ QWidget *MainWindow::buildModelStoragePage()
         tr("Provider-specific model directories are maintained beneath this root. "
            "The selected provider adapter retains ownership of its native file layout."),
         rootGroup);
+    modelStoragePolicyLabel_->setObjectName(QStringLiteral("pageSubtitle"));
     modelStoragePolicyLabel_->setWordWrap(true);
     rootLayout->addRow(modelStoragePolicyLabel_);
 
-    auto *storeGroup = new QGroupBox(tr("Provider model stores"), page);
+    auto *storeGroup = new QGroupBox(tr("Provider model stores"), topPane);
     auto *storeLayout = new QVBoxLayout(storeGroup);
     modelStoresTable_ = new QTableWidget(storeGroup);
     configureTable(modelStoresTable_, {
@@ -826,31 +841,33 @@ QWidget *MainWindow::buildModelStoragePage()
     });
     modelStoresTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     modelStoresTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-    modelStoresTable_->setMinimumHeight(120);
     storeLayout->addWidget(modelStoresTable_);
 
     auto *actions = new QHBoxLayout;
-    auto *saveRootButton = new QPushButton(tr("Save model root"), page);
-    auto *prepareButton = new QPushButton(tr("Prepare model directories…"), page);
-    auto *refreshModelDiagnosticsButton = new QPushButton(tr("Refresh diagnostics"), page);
+    auto *saveRootButton = new QPushButton(tr("Save model root"), topPane);
+    auto *prepareButton = new QPushButton(tr("Prepare model directories…"), topPane);
+    auto *refreshModelDiagnosticsButton = new QPushButton(tr("Refresh diagnostics"), topPane);
     actions->addWidget(saveRootButton);
     actions->addWidget(prepareButton);
     actions->addStretch(1);
     actions->addWidget(refreshModelDiagnosticsButton);
 
-    auto *diagnosticTabs = new QTabWidget(page);
+    topLayout->addWidget(rootGroup);
+    topLayout->addWidget(storeGroup, 1);
+    topLayout->addLayout(actions);
+
+    auto *bottomPane = new QWidget(splitter);
+    auto *bottomLayout = new QVBoxLayout(bottomPane);
+    bottomLayout->setContentsMargins(0, 0, 0, 0);
+    bottomLayout->setSpacing(6);
+
+    auto *diagnosticTabs = new QTabWidget(bottomPane);
     modelStorageDiagnosticsView_ = new QPlainTextEdit(diagnosticTabs);
     modelStorageDiagnosticsView_->setReadOnly(true);
     modelStorageDiagnosticsView_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
-    modelStorageDiagnosticsView_->setMinimumHeight(220);
-    modelStorageDiagnosticsView_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     modelStoreDiscoveryView_ = new QPlainTextEdit(diagnosticTabs);
     modelStoreDiscoveryView_->setReadOnly(true);
     modelStoreDiscoveryView_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
-    modelStoreDiscoveryView_->setMinimumHeight(220);
-    modelStoreDiscoveryView_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    diagnosticTabs->setMinimumHeight(260);
-    diagnosticTabs->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     diagnosticTabs->addTab(modelStorageDiagnosticsView_, tr("Path diagnostics"));
     diagnosticTabs->addTab(modelStoreDiscoveryView_, tr("Provider discovery"));
 
@@ -858,14 +875,19 @@ QWidget *MainWindow::buildModelStoragePage()
         tr("Changing this root updates Romy's configured path references; it does not "
            "move existing model files. Review diagnostics and provider discovery before "
            "preparing directories or migrating any existing store."),
-        page);
+        bottomPane);
+    warning->setObjectName(QStringLiteral("pageSubtitle"));
     warning->setWordWrap(true);
 
-    layout->addWidget(rootGroup);
-    layout->addWidget(storeGroup, 1);
-    layout->addLayout(actions);
-    layout->addWidget(diagnosticTabs, 1);
-    layout->addWidget(warning);
+    bottomLayout->addWidget(diagnosticTabs, 1);
+    bottomLayout->addWidget(warning);
+
+    splitter->addWidget(topPane);
+    splitter->addWidget(bottomPane);
+    splitter->setStretchFactor(0, 1);
+    splitter->setStretchFactor(1, 1);
+    splitter->setSizes({360, 320});
+    layout->addWidget(splitter, 1);
 
     connect(browseRootButton, &QPushButton::clicked, this, [this]() {
         const QString path = QFileDialog::getExistingDirectory(
