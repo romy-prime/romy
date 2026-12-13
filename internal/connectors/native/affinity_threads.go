@@ -125,8 +125,15 @@ func countUniquePhysicalCores(cpus []int, sysCPUPath string) int {
 // payloads specify options.num_thread equal to AllowedPhysicalCores() unless
 // the caller explicitly set num_thread already.
 func injectOllamaAffinityThreads(raw []byte) ([]byte, error) {
+	return injectOllamaRuntimeOptions(raw, false)
+}
+
+// injectOllamaRuntimeOptions sets options.num_thread to AllowedPhysicalCores()
+// and, for CPU-isolated backends (cpuOnly=true), enforces options.num_gpu=0 so
+// a CPU pipe can never silently claim discrete GPU VRAM from CUDA workloads.
+func injectOllamaRuntimeOptions(raw []byte, cpuOnly bool) ([]byte, error) {
 	threads := AllowedPhysicalCores()
-	if threads <= 0 || len(raw) == 0 {
+	if (threads <= 0 && !cpuOnly) || len(raw) == 0 {
 		return raw, nil
 	}
 	var payload map[string]any
@@ -137,9 +144,16 @@ func injectOllamaAffinityThreads(raw []byte) ([]byte, error) {
 	if opts == nil {
 		opts = make(map[string]any)
 	}
-	if _, exists := opts["num_thread"]; !exists {
-		opts["num_thread"] = threads
-		payload["options"] = opts
+	if threads > 0 {
+		if _, exists := opts["num_thread"]; !exists {
+			opts["num_thread"] = threads
+		}
 	}
+	if cpuOnly {
+		if _, exists := opts["num_gpu"]; !exists {
+			opts["num_gpu"] = 0
+		}
+	}
+	payload["options"] = opts
 	return json.Marshal(payload)
 }

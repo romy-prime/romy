@@ -50,6 +50,7 @@ func (s *Service) ExecuteConnectorOperation(
 		ID:      backend.ID,
 		TypeID:  backend.Provider,
 		BaseURL: backend.BaseURL,
+		CPUOnly: s.isCPUOnlyBackend(backend),
 	}, operationID, input)
 	if err != nil {
 		return nil, err
@@ -276,4 +277,23 @@ func (s *Service) ApplyConnectorLoRAs(ctx context.Context, backendID string, upd
 		return nil, fmt.Errorf("runtime LoRA hot-swap is currently supported on Romy-owned llama.cpp connectors (got %q)", backend.Provider)
 	}
 	return (native.LlamaCPP{}).ApplyLoRAs(ctx, backend.BaseURL, updates)
+}
+
+func (s *Service) isCPUOnlyBackend(backend config.Backend) bool {
+	if strings.EqualFold(strings.TrimSpace(backend.ExecutionTarget), "cpu") {
+		return true
+	}
+	if s == nil || s.Config == nil {
+		return false
+	}
+	cfg := s.Config.Snapshot()
+	for _, rt := range cfg.Runtime.Providers {
+		if rt.BackendID == backend.ID {
+			if strings.TrimSpace(rt.Environment["OLLAMA_NUM_GPU"]) == "0" {
+				return true
+			}
+			break
+		}
+	}
+	return false
 }

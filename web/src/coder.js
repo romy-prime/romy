@@ -779,11 +779,16 @@ function renderChatMessages(messages) {
     const meta = m.model ? `<span class="muted small"> · ${escapeHtml(m.model)}</span>` : "";
     let toolsHtml = "";
     if (m.tool_events && m.tool_events.length) {
-      toolsHtml = `<div class="coder-tool-strip">${m.tool_events
-        .map(
-          (t) =>
-            `<span class="coder-tool-pill ${t.ok ? "ok" : "err"}" title="${escapeHtml(t.args || "")}">${escapeHtml(t.tool)}: ${escapeHtml(t.summary)}</span>`
-        )
+      toolsHtml = `<div class="coder-task-list coder-task-list-compact">${m.tool_events
+        .map((t) => {
+          const isWarn = !t.ok && (t.tool === "architect_audit" || /paused|self-heal|flagged/i.test(t.summary || ""));
+          const dotCls = t.ok ? "dot-pass" : isWarn ? "dot-warn" : "dot-fail";
+          return `<div class="coder-task-row" title="${escapeHtml(t.args || "")}">
+            <span class="coder-status-dot ${dotCls}"></span>
+            <span class="coder-task-name">${escapeHtml(t.tool)}</span>
+            <span class="coder-task-synopsis">${escapeHtml(t.summary || "")}</span>
+          </div>`;
+        })
         .join("")}</div>`;
     }
     bubble.innerHTML = `<div class="coder-msg-role">${m.role === "user" ? "You" : "Romy Code"}${meta}</div>${toolsHtml}`;
@@ -947,9 +952,85 @@ async function sendCoderPrompt() {
 
   const logHost = $("coder-chat-log");
   let liveRoleEl = null;
-  let liveToolsEl = null;
-  let liveStatusEl = null;
-  let liveBodyEl = null;
+  let liveTaskListEl = null;
+  let liveTelemetryEl = null;
+  let livePeekBox = null;
+  let livePeekPre = null;
+  let peekOpen = false;
+  const liveTasks = [];
+  const taskMap = new Map();
+  const runStartMS = Date.now();
+  let synthStartMS = 0;
+  let approxTokens = 0;
+  let liveText = "";
+  let tickTimer = null;
+
+  const formatElapsed = (ms) => {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return m > 0 ? `${m}m ${String(rem).padStart(2, "0")}s` : `${rem}s`;
+  };
+
+  const renderLiveTasks = () => {
+    if (!liveTaskListEl) return;
+    liveTaskListEl.innerHTML = liveTasks
+      .map((t) => {
+        const dotCls =
+          t.status === "pass"
+            ? "dot-pass"
+            : t.status === "warn"
+            ? "dot-warn"
+            : t.status === "fail"
+            ? "dot-fail"
+            : "dot-running";
+        return `<div class="coder-task-row" title="${escapeHtml(t.detail || "")}">
+          <span class="coder-status-dot ${dotCls}"></span>
+          <span class="coder-task-name">${escapeHtml(t.name)}</span>
+          <span class="coder-task-synopsis">${escapeHtml(t.synopsis)}</span>
+        </div>`;
+      })
+      .join("");
+    if (liveTelemetryEl) {
+      const elapsed = formatElapsed(Date.now() - runStartMS);
+      let tokPart = "";
+      if (approxTokens > 0 && synthStartMS > 0) {
+        const dtSec = Math.max(0.2, (Date.now() - synthStartMS) / 1000);
+        const tps = (approxTokens / dtSec).toFixed(1);
+        tokPart = ` · ~${approxTokens} tok · ${tps} tok/s`;
+      }
+      liveTelemetryEl.textContent = `Elapsed ${elapsed}${tokPart} · Output displays automatically when complete`;
+    }
+    if (logHost) {
+      const nearBottom = logHost.scrollHeight - logHost.scrollTop - logHost.clientHeight < 140;
+      if (nearBottom) logHost.scrollTop = logHost.scrollHeight;
+    }
+  };
+
+  const completeRunningTasks = () => {
+    for (const t of liveTasks) {
+      if (t.status === "running") t.status = "pass";
+    }
+  };
+
+  const upsertTask = (key, name, synopsis, status = "running", detail = "") => {
+    if (status === "running") {
+      completeRunningTasks();
+    }
+    let item = taskMap.get(key);
+    if (!item) {
+      item = { key, name, synopsis, status, detail };
+      taskMap.set(key, item);
+      liveTasks.push(item);
+    } else {
+      if (name) item.name = name;
+      if (synopsis) item.synopsis = synopsis;
+      item.status = status;
+      if (detail) item.detail = detail;
+    }
+    renderLiveTasks();
+  };
+
   if (logHost) {
     const u = document.createElement("div");
     u.className = "coder-msg coder-msg-user";
@@ -958,26 +1039,59 @@ async function sendCoderPrompt() {
 
     const th = document.createElement("div");
     th.id = "coder-thinking-bubble";
-    th.className = "coder-msg coder-msg-assistant";
+    th.className = "coder-msg coder-msg-assistant coder-activity-card";
+    const hdr = document.createElement("div");
+    hdr.className = "coder-activity-hdr";
     liveRoleEl = document.createElement("div");
     liveRoleEl.className = "coder-msg-role";
-    liveRoleEl.textContent = "Romy Code";
-    liveToolsEl = document.createElement("div");
-    liveToolsEl.className = "coder-tool-strip";
-    liveStatusEl = document.createElement("div");
-    liveStatusEl.className = "muted small";
-    liveStatusEl.style.marginBottom = "6px";
-    liveStatusEl.textContent = architectMode
-      ? "🏗️ Architect Mode: ✨ Polish → ⚡ CUDA Spec → 🧠 Heavy Coder" + (verifyCmd ? " → 🧪 Test Gate…" : "…")
-      : "⏳ Connecting to Romy Orchestrator" + (kbFocus ? ` + 📚 KB:${kbFocus}` : "") + "…";
-    liveBodyEl = document.createElement("div");
-    liveBodyEl.className = "coder-msg-body";
-    th.appendChild(liveRoleEl);
-    th.appendChild(liveToolsEl);
-    th.appendChild(liveStatusEl);
-    th.appendChild(liveBodyEl);
+    liveRoleEl.style.marginBottom = "0";
+    liveRoleEl.textContent = architectMode ? "Romy Code · Architect Pipeline" : "Romy Code · Working";
+    const peekBtn = document.createElement("button");
+    peekBtn.type = "button";
+    peekBtn.className = "btn btn-sm coder-peek-btn";
+    peekBtn.textContent = "👁 Peek live";
+    peekBtn.addEventListener("click", () => {
+      peekOpen = !peekOpen;
+      peekBtn.textContent = peekOpen ? "🙈 Hide live" : "👁 Peek live";
+      if (livePeekBox) {
+        livePeekBox.classList.toggle("hidden", !peekOpen);
+        if (peekOpen && livePeekPre) {
+          livePeekPre.textContent = liveText || "(waiting for tokens…)";
+          livePeekPre.scrollTop = livePeekPre.scrollHeight;
+        }
+      }
+    });
+    hdr.appendChild(liveRoleEl);
+    hdr.appendChild(peekBtn);
+
+    liveTaskListEl = document.createElement("div");
+    liveTaskListEl.className = "coder-task-list";
+
+    liveTelemetryEl = document.createElement("div");
+    liveTelemetryEl.className = "coder-activity-meta muted small";
+
+    livePeekBox = document.createElement("div");
+    livePeekBox.className = "coder-peek-drawer hidden";
+    livePeekPre = document.createElement("pre");
+    livePeekPre.className = "coder-peek-pre";
+    livePeekPre.textContent = "(waiting for tokens…)";
+    livePeekBox.appendChild(livePeekPre);
+
+    th.appendChild(hdr);
+    th.appendChild(liveTaskListEl);
+    th.appendChild(liveTelemetryEl);
+    th.appendChild(livePeekBox);
     logHost.appendChild(th);
-    logHost.scrollTop = logHost.scrollHeight;
+
+    upsertTask(
+      "init",
+      "Orchestrator",
+      architectMode
+        ? "Starting Multi-Pipe Architect pipeline" + (kbFocus ? ` + KB:${kbFocus}` : "")
+        : "Connecting to Romy Orchestrator" + (kbFocus ? ` + KB:${kbFocus}` : ""),
+      "running"
+    );
+    tickTimer = setInterval(renderLiveTasks, 1000);
   }
 
   // Push latest user edits in Canvas to core before LLM reads it!
@@ -993,34 +1107,19 @@ async function sendCoderPrompt() {
   const includeCanvas = Boolean($("coder-include-canvas")?.checked);
   const autoCleanup = !alreadyPolished && Boolean($("coder-auto-cleanup")?.checked ?? true);
 
-  let liveText = "";
-  let renderTimer = null;
-  const flushLiveMarkdown = () => {
-    renderTimer = null;
-    if (!liveBodyEl || !liveText) return;
-    const nearBottom = !logHost || (logHost.scrollHeight - logHost.scrollTop - logHost.clientHeight < 120);
-    liveBodyEl.innerHTML = "";
-    const rendered = renderMarkdown(liveText);
-    if (rendered instanceof Node) {
-      liveBodyEl.appendChild(rendered);
-    } else {
-      liveBodyEl.textContent = liveText;
-    }
-    if (logHost && nearBottom) {
-      logHost.scrollTop = logHost.scrollHeight;
-    }
-  };
-  const scheduleRender = () => {
-    if (!renderTimer) {
-      renderTimer = setTimeout(flushLiveMarkdown, 90);
-    }
+  let peekTimer = null;
+  const flushPeek = () => {
+    peekTimer = null;
+    if (!peekOpen || !livePeekPre) return;
+    livePeekPre.textContent = liveText;
+    livePeekPre.scrollTop = livePeekPre.scrollHeight;
   };
 
   try {
     setBanner(
       architectMode
-        ? "🏗️ Streaming Multi-Pipe Architect Mode (click ⏹ Stop anytime)…"
-        : "Streaming from Romy Orchestrator (click ⏹ Stop anytime)…"
+        ? "🏗️ Running Multi-Pipe Architect Pipeline (click ⏹ Stop anytime)…"
+        : "Running Romy Orchestrator (click ⏹ Stop anytime)…"
     );
     const resp = await fetch(`${API_BASE}/chat/stream`, {
       method: "POST",
@@ -1048,6 +1147,20 @@ async function sendCoderPrompt() {
     let buf = "";
     let finalRes = null;
     let streamErr = "";
+    let stageSeq = 0;
+
+    const stageDisplayName = (st) => {
+      switch (st) {
+        case "polish": return "Prompt Polish";
+        case "kb": return "KB Recall";
+        case "spec": return "CUDA Blueprint";
+        case "synthesize": return "Code Synthesis";
+        case "tool": return "Tool Call";
+        case "verify": return "Test Gate";
+        case "audit": return "CUDA Audit";
+        default: return st || "Step";
+      }
+    };
 
     const handleFrame = (rawFrame) => {
       let evName = "message";
@@ -1065,26 +1178,43 @@ async function sendCoderPrompt() {
       }
       const kind = ev.event || evName;
       if (kind === "stage") {
-        if (ev.label) {
-          if (liveStatusEl) liveStatusEl.textContent = ev.label;
-          setBanner(ev.label);
+        const st = ev.stage || `step-${++stageSeq}`;
+        const key = st === "synthesize" ? `synthesize-${++stageSeq}` : st;
+        if (st === "synthesize" && synthStartMS === 0) {
+          synthStartMS = Date.now();
         }
+        const label = ev.label || `${stageDisplayName(st)}…`;
+        upsertTask(key, stageDisplayName(st), label, "running");
+        setBanner(label);
         if (ev.model && liveRoleEl) {
           liveRoleEl.innerHTML = `Romy Code<span class="muted small"> · ${escapeHtml(ev.model)}</span>`;
         }
-      } else if (kind === "tool" && ev.tool && liveToolsEl) {
-        const pill = document.createElement("span");
-        pill.className = `coder-tool-pill ${ev.tool.ok ? "ok" : "err"}`;
-        pill.title = ev.tool.args || "";
-        pill.textContent = `${ev.tool.tool}: ${ev.tool.summary}`;
-        liveToolsEl.appendChild(pill);
+      } else if (kind === "tool" && ev.tool) {
+        const t = ev.tool;
+        const isWarn = !t.ok && (t.tool === "architect_audit" || /paused|self-heal|flagged/i.test(t.summary || ""));
+        const status = t.ok ? "pass" : isWarn ? "warn" : "fail";
+        const mappedKey =
+          t.tool === "architect_polish"
+            ? "polish"
+            : t.tool === "kb_recall"
+            ? "kb"
+            : t.tool === "architect_spec"
+            ? "spec"
+            : t.tool === "architect_audit"
+            ? "audit"
+            : t.tool === "architect_verify"
+            ? "verify"
+            : `tool-${t.tool}-${liveTasks.length}`;
+        upsertTask(mappedKey, stageDisplayName(mappedKey === "polish" || mappedKey === "kb" || mappedKey === "spec" || mappedKey === "audit" || mappedKey === "verify" ? mappedKey : t.tool), t.summary || "Completed", status, t.args || "");
       } else if (kind === "delta" && ev.delta) {
-        if (liveStatusEl && liveText === "") {
-          liveStatusEl.textContent = ev.model ? `⚡ Streaming live from ${ev.model}…` : "⚡ Streaming live…";
-        }
+        if (synthStartMS === 0) synthStartMS = Date.now();
         liveText += ev.delta;
-        scheduleRender();
+        approxTokens += Math.max(1, Math.round(ev.delta.length / 4));
+        if (peekOpen && !peekTimer) {
+          peekTimer = setTimeout(flushPeek, 120);
+        }
       } else if (kind === "done" && ev.done) {
+        completeRunningTasks();
         finalRes = ev.done;
       } else if (kind === "error") {
         streamErr = ev.error || "Streaming error";
@@ -1103,9 +1233,9 @@ async function sendCoderPrompt() {
       }
     }
     if (buf.trim()) handleFrame(buf);
-    if (renderTimer) {
-      clearTimeout(renderTimer);
-      flushLiveMarkdown();
+    if (peekTimer) {
+      clearTimeout(peekTimer);
+      flushPeek();
     }
     if (streamErr) {
       throw new Error(streamErr);
@@ -1129,19 +1259,26 @@ async function sendCoderPrompt() {
       : "Done via ";
     setBanner(`${archTag}${routeTxt}${res.web_bridge_used ? " + 🌐 WebBridge" : ""}${kbTag}${cleanTag}.`);
   } catch (err) {
-    if (renderTimer) {
-      clearTimeout(renderTimer);
-      flushLiveMarkdown();
+    if (peekTimer) {
+      clearTimeout(peekTimer);
+      flushPeek();
     }
     if (err && err.name === "AbortError") {
-      if (liveStatusEl) liveStatusEl.textContent = "⏹ Stopped by user.";
+      upsertTask("stopped", "Cancelled", "Stopped by user", "warn");
+      if (liveText && livePeekBox && livePeekPre) {
+        livePeekBox.classList.remove("hidden");
+        livePeekPre.textContent = liveText;
+      }
       setBanner("Generation stopped.");
     } else {
-      $("coder-thinking-bubble")?.remove();
+      upsertTask("error", "Error", err.message || "Request failed", "fail");
       setBanner(`Chat error: ${err.message}`, true);
-      appendSystemNotice(`Error: ${err.message}`);
     }
   } finally {
+    if (tickTimer) {
+      clearInterval(tickTimer);
+      tickTimer = null;
+    }
     coderState.busyChat = false;
     coderState.abortController = null;
     setSendButtonStreaming(false);

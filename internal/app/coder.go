@@ -823,8 +823,10 @@ func (s *Service) RewriteCoderPrompt(ctx context.Context, req CoderPromptRewrite
 // for Stage 2 of Multi-Pipe Architect Mode (extracting a concise technical spec &
 // edge-case checklist before handing off to the heavy CPU synthesis coder).
 func (s *Service) pickArchitectSpecTarget(ctx context.Context, pools CoderPoolSummary, evals []PipelineEvaluation) (backendID, model, computeTag string) {
-	// Prefer proven fast CUDA planners (mathstral / gemma4) first
-	preferred := []string{"mathstral", "gemma4", "qwen2.5:14b"}
+	// Prefer modern general instruction-following / coding CUDA models first
+	// (e.g. gemma4 at ~124 tok/s, qwen2.5:14b, qwen2.5-coder) ahead of math-only
+	// models like mathstral which struggle to audit multi-requirement systems code.
+	preferred := []string{"gemma4", "qwen2.5:14b", "qwen2.5-coder", "qwen3", "llama3.1", "mathstral"}
 	for _, want := range preferred {
 		for _, c := range pools.Candidates {
 			if !c.Suitable || c.Model == "" {
@@ -1467,15 +1469,21 @@ To edit the shared Canvas directly, you may also emit:
 			}
 			auditCtx, auditCancel := context.WithTimeout(ctx, 120*time.Second)
 			var auditPrompt strings.Builder
-			auditPrompt.WriteString("You are a strict senior code auditor. Check the CANDIDATE IMPLEMENTATION against EVERY requirement in the BLUEPRINT.\n")
-			auditPrompt.WriteString("If every requirement R1..Rn is genuinely implemented cleanly with valid parsing, file syntax, and no destructive bugs, respond with ONLY:\nPASS\n")
-			auditPrompt.WriteString("Otherwise respond with:\nFAIL:\n- <concise concrete defect 1>\n- <concise concrete defect 2>\n(List ONLY real missing features or logic/parsing/file bugs — never nitpick style.)\n\n")
+			auditPrompt.WriteString("You are a strict senior code auditor. Verify EVERY numbered requirement (R1, R2, ...) and EVERY forbidden-bug guard in the BLUEPRINT against the CANDIDATE IMPLEMENTATION.\n")
+			auditPrompt.WriteString("Be skeptical — NEVER assume a feature works unless you see exact, correct code implementing it.\n")
+			auditPrompt.WriteString("Output one line per requirement in this exact format:\n")
+			auditPrompt.WriteString("R1: [OK|MISSING|BUG] — quote the exact function/line proving it, or state the exact bug.\n")
+			auditPrompt.WriteString("R2: [OK|MISSING|BUG] — ...\n")
+			auditPrompt.WriteString("Then on the final line output ONLY:\n")
+			auditPrompt.WriteString("VERDICT: PASS  (ONLY if EVERY single requirement above is [OK] with zero missing commands, zero broken parsing, and zero destructive file bugs)\n")
+			auditPrompt.WriteString("or\n")
+			auditPrompt.WriteString("VERDICT: FAIL\n\n")
 			auditPrompt.WriteString("BLUEPRINT:\n")
-			auditPrompt.WriteString(truncateStr(architectSpec, 2800))
+			auditPrompt.WriteString(truncateStr(architectSpec, 3000))
 			auditPrompt.WriteString("\n\nCANDIDATE IMPLEMENTATION:\n")
-			auditPrompt.WriteString(truncateStr(finalReply, 9000))
+			auditPrompt.WriteString(truncateStr(finalReply, 9500))
 			temp := 0.05
-			maxTok := 450
+			maxTok := 700
 			auditResp, auditErr := s.GenerateChat(auditCtx, auditBackend, connectors.ChatRequest{
 				Model:       auditModel,
 				Temperature: &temp,
@@ -1487,9 +1495,8 @@ To edit the shared Canvas directly, you may also emit:
 			aMS := time.Since(aStart).Milliseconds()
 			if auditErr == nil {
 				verdict := strings.TrimSpace(thinkTagRe.ReplaceAllString(auditResp.Message.Content, ""))
-				upper := strings.ToUpper(verdict)
-				if strings.HasPrefix(upper, "FAIL") {
-					defects = append(defects, strings.TrimSpace(strings.TrimPrefix(verdict, "FAIL:")))
+				if _, auditDefects := parseAuditDefects(verdict); len(auditDefects) > 0 {
+					defects = append(defects, auditDefects...)
 				}
 			}
 			if len(defects) == 0 && auditErr == nil {
@@ -1812,4 +1819,44 @@ func checkPythonCodeBlocksSyntax(ctx context.Context, markdown string) string {
 		}
 	}
 	return ""
+}
+
+// parseAuditDefects inspects a line-by-line R1..Rn audit report and returns
+// passed=false plus every flagged [MISSING]/[BUG] line so an auditor cannot
+// rubber-stamp PASS while admitting a requirement is missing or broken.
+func parseAuditDefects(report string) (bool, []string) {
+	trimmed := strings.TrimSpace(report)
+	if trimmed == "" {
+		return true, nil
+	}
+	var defects []string
+	explicitFail := false
+	for _, rawLine := range strings.Split(trimmed, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		upper := strings.ToUpper(line)
+		if strings.HasPrefix(upper, "VERDICT:") {
+			if strings.Contains(upper, "FAIL") {
+				explicitFail = true
+			}
+			continue
+		}
+		if strings.HasPrefix(upper, "FAIL:") || upper == "FAIL" {
+			explicitFail = true
+			if rest := strings.TrimSpace(line[min(len(line), 5):]); rest != "" {
+				defects = append(defects, rest)
+			}
+			continue
+		}
+		if strings.Contains(upper, "[MISSING]") || strings.Contains(upper, "[BUG]") ||
+			strings.Contains(upper, ": MISSING") || strings.Contains(upper, ": BUG") {
+			defects = append(defects, line)
+		}
+	}
+	if explicitFail && len(defects) == 0 {
+		defects = append(defects, trimmed)
+	}
+	return len(defects) == 0 && !explicitFail, defects
 }

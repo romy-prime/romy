@@ -18,6 +18,7 @@ type Instance struct {
 	ID      string
 	TypeID  string
 	BaseURL string
+	CPUOnly bool
 }
 
 // Adapter owns native request/response translation for one connector type.

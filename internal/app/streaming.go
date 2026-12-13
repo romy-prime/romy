@@ -58,6 +58,7 @@ func (s *Service) ExecuteConnectorStream(
 		ID:      backend.ID,
 		TypeID:  backend.Provider,
 		BaseURL: backend.BaseURL,
+		CPUOnly: s.isCPUOnlyBackend(backend),
 	}, operationID, input, func(ev connectors.StreamEvent) error {
 		if ev.Done {
 			s.recordVerifiedCapability(backend, operationID)

@@ -39,7 +39,10 @@ func (a Ollama) Execute(ctx context.Context, instance connectors.Instance, opera
 	}
 
 	response, err := executeTranslatedJSONWithMutator(
-		ctx, a.client(), instance.BaseURL, binding, input, injectOllamaAffinityThreads,
+		ctx, a.client(), instance.BaseURL, binding, input,
+		func(raw []byte) ([]byte, error) {
+			return injectOllamaRuntimeOptions(raw, instance.CPUOnly)
+		},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("Ollama %s: %w", operation.ID, err)
