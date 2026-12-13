@@ -195,6 +195,9 @@ func transformChatToOllama(payload json.RawMessage) (json.RawMessage, error) {
 	if strings.TrimSpace(common.KeepAlive) != "" {
 		native["keep_alive"] = strings.TrimSpace(common.KeepAlive)
 	}
+	if common.Think != nil {
+		native["think"] = *common.Think
+	}
 	return json.Marshal(native)
 }
 
@@ -303,8 +306,9 @@ func transformOpenAIToGenerate(payload json.RawMessage) (json.RawMessage, error)
 func transformOllamaToChat(payload json.RawMessage) (json.RawMessage, error) {
 	var native struct {
 		Message struct {
-			Role    string `json:"role"`
-			Content string `json:"content"`
+			Role     string `json:"role"`
+			Content  string `json:"content"`
+			Thinking string `json:"thinking"`
 		} `json:"message"`
 		Done            bool   `json:"done"`
 		DoneReason      string `json:"done_reason"`
@@ -316,6 +320,12 @@ func transformOllamaToChat(payload json.RawMessage) (json.RawMessage, error) {
 	}
 	if native.Message.Role == "" {
 		return nil, errors.New("Ollama chat response has no assistant message")
+	}
+	content := native.Message.Content
+	if strings.TrimSpace(content) == "" && strings.TrimSpace(native.Message.Thinking) != "" {
+		// Reasoning models (Qwen3, DeepSeek-R1, DeepCoder, Gemma4) emit tokens in
+		// message.thinking; never fail with HTTP 502 when thinking populated instead of content.
+		content = "<think>\n" + strings.TrimSpace(native.Message.Thinking) + "\n</think>"
 	}
 	reason := native.DoneReason
 	if reason == "" && native.Done {
@@ -330,7 +340,7 @@ func transformOllamaToChat(payload json.RawMessage) (json.RawMessage, error) {
 		}
 	}
 	return json.Marshal(ChatResponse{
-		Message: ChatMessage{Role: native.Message.Role, Content: native.Message.Content},
+		Message: ChatMessage{Role: native.Message.Role, Content: content},
 		Done:    native.Done, FinishReason: reason, Usage: usage,
 	})
 }

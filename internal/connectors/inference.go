@@ -40,6 +40,7 @@ type ChatRequest struct {
 	MaxTokens   *int          `json:"max_tokens,omitempty"`
 	Stop        []string      `json:"stop,omitempty"`
 	KeepAlive   string        `json:"keep_alive,omitempty"`
+	Think       *bool         `json:"think,omitempty"`
 }
 
 // GenerateUsage contains token counts when the native connector reports them.

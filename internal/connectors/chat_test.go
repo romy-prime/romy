@@ -195,3 +195,30 @@ func TestChatResponsePayloadRejectsIncompleteNonStreamingResult(t *testing.T) {
 		t.Fatal("expected an incomplete non-streaming chat response to be rejected")
 	}
 }
+
+func TestOllamaThinkingFallbackPassesValidation(t *testing.T) {
+	registry := BuiltinEndpointRegistry()
+	operation, err := registry.Resolve("ollama", ChatOperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := json.RawMessage(`{
+		"message":{"role":"assistant","content":"","thinking":"Let me work through the edge cases..."},
+		"done":true,"done_reason":"length",
+		"prompt_eval_count":10,"eval_count":512
+	}`)
+	normalized, err := registry.TransformResponse(operation.Bindings[0], payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateResponsePayload(*operation.ResponseSchema, normalized); err != nil {
+		t.Fatalf("expected thinking fallback to pass schema validation, got: %v", err)
+	}
+	var resp ChatResponse
+	if err := json.Unmarshal(normalized, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Message.Content == "" {
+		t.Fatal("expected non-empty content derived from thinking fallback")
+	}
+}

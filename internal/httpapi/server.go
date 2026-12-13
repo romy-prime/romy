@@ -1040,7 +1040,7 @@ func (s *Server) generateConnectorText(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Minute)
 	defer cancel()
 	response, err := s.app.GenerateText(ctx, r.PathValue("id"), request)
 	if err != nil {
@@ -1067,7 +1067,7 @@ func (s *Server) generateConnectorChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Minute)
 	defer cancel()
 	response, err := s.app.GenerateChat(ctx, r.PathValue("id"), request)
 	if err != nil {

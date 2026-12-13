@@ -320,7 +320,7 @@ func clientOrDefault(client *http.Client) *http.Client {
 	if client != nil {
 		return client
 	}
-	return &http.Client{Timeout: 2 * time.Minute}
+	return &http.Client{Timeout: 6 * time.Minute}
 }
 
 func getJSON(ctx context.Context, client *http.Client, baseURL, endpoint string, output any) error {

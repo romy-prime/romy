@@ -387,12 +387,21 @@ func (s *Service) RunCoderSmokeTest(ctx context.Context, mode string) ([]ModelSm
 
 	var targets []PipelineCandidate
 	if mode == "all" {
+		// Deduplicate by model name so every distinct installed model is tested on its highest-ranked pipe
+		// (CUDA for <=8B, CPU for 14B-32B/MoE) without repeating the same model 3x.
+		seenModels := make(map[string]bool)
 		for _, c := range pools.Candidates {
-			if c.Suitable && c.Model != "" {
-				targets = append(targets, c)
-				if len(targets) >= 18 {
-					break
-				}
+			if !c.Suitable || c.Model == "" {
+				continue
+			}
+			key := strings.ToLower(strings.TrimSpace(c.Model))
+			if seenModels[key] {
+				continue
+			}
+			seenModels[key] = true
+			targets = append(targets, c)
+			if len(targets) >= 28 {
+				break
 			}
 		}
 	} else {
@@ -413,7 +422,9 @@ func (s *Service) RunCoderSmokeTest(ctx context.Context, mode string) ([]ModelSm
 		}
 	}
 
-	maxTok := 512
+	// Generous token budget (2048) so reasoning models (qwen3, deepcoder, deepseek-r1, gemma4)
+	// can finish their <think> chain AND emit clean Python code without truncation.
+	maxTok := 2048
 	temp := 0.0
 	probePrompt := "Write a clean Python function `def merge_intervals(intervals: list[list[int]]) -> list[list[int]]:` that merges all overlapping or touching intervals (input may be unsorted or empty) and returns sorted merged intervals. Output Python code only."
 
@@ -423,10 +434,11 @@ func (s *Service) RunCoderSmokeTest(ctx context.Context, mode string) ([]ModelSm
 			break
 		}
 		tier, _ := classifyModelTier(cand.Model)
-		// Generous 120s timeout for 32B/70B/CPU & reasoning models — quality over speed!
-		perTimeout := 45 * time.Second
-		if strings.HasPrefix(tier, "heavy-") || strings.EqualFold(cand.ComputeTag, "CPU") || strings.Contains(strings.ToLower(cand.Model), "r1") {
-			perTimeout = 120 * time.Second
+		// Generous 240s timeout for 24B-70B/CPU & reasoning models — quality over speed!
+		perTimeout := 90 * time.Second
+		mLow := strings.ToLower(cand.Model)
+		if strings.HasPrefix(tier, "heavy-") || strings.EqualFold(cand.ComputeTag, "CPU") || strings.Contains(mLow, "r1") || strings.Contains(mLow, "deepcoder") || strings.Contains(mLow, "qwen3") {
+			perTimeout = 240 * time.Second
 		}
 		tCtx, cancel := context.WithTimeout(ctx, perTimeout)
 		t0 := time.Now()

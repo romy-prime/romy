@@ -10,6 +10,7 @@ coverage.out
 # Python bytecode
 __pycache__/
 *.py[cod]
+tools/bench-coder/results/
 
 # Local editor/OS files
 .DS_Store

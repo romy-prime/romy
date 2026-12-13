@@ -52,6 +52,7 @@ func (a Ollama) ExecuteStream(
 	scanner.Buffer(make([]byte, 0, 64<<10), maxStreamLineBytes)
 
 	var fullText strings.Builder
+	var fullThinking strings.Builder
 	var lastReason string
 	var usage *connectors.GenerateUsage
 	emittedDone := false
@@ -68,8 +69,9 @@ func (a Ollama) ExecuteStream(
 		if operation.ID == connectors.ChatOperationID {
 			var chunk struct {
 				Message struct {
-					Role    string `json:"role"`
-					Content string `json:"content"`
+					Role     string `json:"role"`
+					Content  string `json:"content"`
+					Thinking string `json:"thinking"`
 				} `json:"message"`
 				Done            bool   `json:"done"`
 				DoneReason      string `json:"done_reason"`
@@ -82,6 +84,9 @@ func (a Ollama) ExecuteStream(
 			}
 			if chunk.Error != "" {
 				return fmt.Errorf("Ollama stream error: %s", chunk.Error)
+			}
+			if chunk.Message.Thinking != "" {
+				fullThinking.WriteString(chunk.Message.Thinking)
 			}
 			if chunk.Message.Content != "" {
 				fullText.WriteString(chunk.Message.Content)
@@ -106,7 +111,11 @@ func (a Ollama) ExecuteStream(
 				if lastReason == "" {
 					lastReason = "stop"
 				}
-				msg := connectors.ChatMessage{Role: "assistant", Content: fullText.String()}
+				finalContent := fullText.String()
+				if strings.TrimSpace(finalContent) == "" && strings.TrimSpace(fullThinking.String()) != "" {
+					finalContent = "<think>\n" + strings.TrimSpace(fullThinking.String()) + "\n</think>"
+				}
+				msg := connectors.ChatMessage{Role: "assistant", Content: finalContent}
 				if err := emit(connectors.StreamEvent{
 					Event:        "done",
 					Text:         msg.Content,

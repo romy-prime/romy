@@ -329,7 +329,7 @@ func (s *Server) coderChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 420*time.Second)
 	defer cancel()
 	resp, err := s.app.CoderChat(ctx, body)
 	if err != nil {
