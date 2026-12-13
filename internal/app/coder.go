@@ -807,10 +807,10 @@ func (s *Service) CoderChat(ctx context.Context, req CoderChatRequest) (CoderCha
 	recalledBlock := ""
 	eng := s.memoryEngine()
 	if eng != nil && !req.DisableMemory {
-		recall := eng.RecallWithCollection(ctx, prompt, sessionID, strings.TrimSpace(req.KnowledgeCollection), 5)
+		recall := eng.RecallWithCollection(ctx, prompt, sessionID, strings.TrimSpace(req.KnowledgeCollection), 3)
 		if len(recall.Hits) > 0 && strings.TrimSpace(recall.ContextBlock) != "" {
 			recalledHits = recall.Hits
-			recalledBlock = recall.ContextBlock
+			recalledBlock = truncateStr(recall.ContextBlock, 2400)
 			scopeLabel := strings.TrimSpace(req.KnowledgeCollection)
 			if scopeLabel == "" {
 				scopeLabel = "all active KBs"
@@ -1039,8 +1039,12 @@ To edit the shared Canvas directly, you may also emit:
 		}
 		resp, err := s.ExecutePipeline(ctx, execReq)
 		if err != nil {
-			execReq.PipelineID = "chat.general"
-			resp, err = s.ExecutePipeline(ctx, execReq)
+			// Only fall back to chat.general when code.assist had no suitable candidate —
+			// never retry the same slow model after a timeout or context cancellation!
+			if ctx.Err() == nil && !strings.Contains(strings.ToLower(err.Error()), "deadline exceeded") && !strings.Contains(strings.ToLower(err.Error()), "timeout") {
+				execReq.PipelineID = "chat.general"
+				resp, err = s.ExecutePipeline(ctx, execReq)
+			}
 			if err != nil {
 				return "", fmt.Errorf("Romy orchestrator chat failed: %w", err)
 			}

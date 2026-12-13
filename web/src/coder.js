@@ -923,6 +923,7 @@ async function sendCoderPrompt() {
     u.innerHTML = `<div class="coder-msg-role">You</div><div class="coder-msg-body">${escapeHtml(prompt)}</div>`;
     logHost.appendChild(u);
     const th = document.createElement("div");
+    th.id = "coder-thinking-bubble";
     th.className = "coder-msg coder-msg-assistant";
     const thinkingText = architectMode
       ? "🏗️ Architect Mode: ✨ Polish → ⚡ CUDA Spec Checklist → 🧠 Heavy Coder" + (verifyCmd ? " → 🧪 Test Self-Heal Gate…" : "…")
@@ -982,6 +983,7 @@ async function sendCoderPrompt() {
       : "Done via ";
     setBanner(`${archTag}${routeTxt}${res.web_bridge_used ? " + 🌐 WebBridge" : ""}${kbTag}${cleanTag}.`);
   } catch (err) {
+    $("coder-thinking-bubble")?.remove();
     setBanner(`Chat error: ${err.message}`, true);
     appendSystemNotice(`Error: ${err.message}`);
   } finally {

@@ -329,9 +329,9 @@ func (s *Server) coderChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	timeout := 420 * time.Second
+	timeout := 600 * time.Second
 	if body.ArchitectMode {
-		timeout = 600 * time.Second
+		timeout = 720 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
