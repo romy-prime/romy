@@ -5,6 +5,7 @@
 #include "imports_page.h"
 #include "installer_wizard.h"
 #include "memory_page.h"
+#include "models_jobs_page.h"
 #include "pipelines_page.h"
 #include "runtime_page.h"
 
@@ -130,49 +131,45 @@ MainWindow::MainWindow(QWidget *parent)
     connect(pipelinesPage_, &PipelinesPage::openCatalogRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(2);
     });
+    connect(catalogPage_, &CatalogPage::openInstalledModelsRequested,
+            this, &MainWindow::openInstalledModels);
+    connect(modelsJobsPage_, &ModelsJobsPage::openCatalogRequested, this, [this]() {
+        if (navList_) navList_->setCurrentRow(2);
+    });
+    connect(modelsJobsPage_, &ModelsJobsPage::statusMessage, this,
+            [this](const QString &msg, int timeoutMs) {
+                statusBar()->showMessage(msg, timeoutMs);
+            });
 
     connect(pages_, &QTabWidget::currentChanged, this, [this](int index) {
-        if (!connectionStateLabel_
-            || connectionStateLabel_->text() != tr("Connected")) {
+        if (!coreConnected_) {
             return;
         }
-        if (index == 1) {
+        if (modelsJobsPage_) {
+            modelsJobsPage_->setPollingActive(index == 2 && mainStack_ && mainStack_->currentIndex() == 6);
+        }
+        if (index == 0) {
+            refreshOverview();
+        } else if (index == 1) {
             apiClient_.getJson(QStringLiteral("providers"));
             apiClient_.getJson(QStringLiteral("connector-types"));
             apiClient_.getJson(QStringLiteral("backends"));
             apiClient_.getJson(QStringLiteral("connectors"));
             apiClient_.getJson(QStringLiteral("runtime"));
-            if (modelJobsTimer_) {
-                modelJobsTimer_->stop();
-            }
         } else if (index == 2) {
-            refreshModels();
-            if (modelJobsTimer_) {
-                modelJobsTimer_->start();
+            if (modelsJobsPage_) {
+                modelsJobsPage_->refresh();
             }
         } else if (index == 3) {
-            if (modelJobsTimer_) {
-                modelJobsTimer_->stop();
-            }
             if (assignmentsPage_) {
                 assignmentsPage_->refresh();
             }
         } else if (index == 4) {
-            if (modelJobsTimer_) {
-                modelJobsTimer_->stop();
-            }
             if (runtimePage_) {
                 runtimePage_->refresh();
             }
-        } else if (modelJobsTimer_) {
-            modelJobsTimer_->stop();
         }
     });
-
-    modelJobsTimer_ = new QTimer(this);
-    modelJobsTimer_->setInterval(2500);
-    connect(modelJobsTimer_, &QTimer::timeout,
-            this, &MainWindow::refreshModelJobs);
 
     navList_->setCurrentRow(0);
     statusBar()->showMessage(tr("Ready"));
@@ -184,27 +181,36 @@ void MainWindow::applyTheme()
     setStyleSheet(QStringLiteral(
         "QMainWindow, QWidget { background-color: #0b1120; color: #e2e8f0; font-size: 13px; }"
         "QFrame#sidebar { background-color: #0f172a; border-right: 1px solid #1e293b; }"
-        "QLabel#brandTitle { font-size: 17px; font-weight: 700; color: #f8fafc; }"
+        "QFrame#connCard { background-color: #111827; border: 1px solid #1e293b; border-radius: 8px; }"
+        "QLabel#brandTitle { font-size: 16px; font-weight: 700; color: #f8fafc; }"
         "QLabel#brandSub { font-size: 11px; color: #94a3b8; }"
-        "QLabel#heroTitle { font-size: 16px; font-weight: 700; color: #38bdf8; }"
-        "QListWidget#navList { background: transparent; border: none; outline: none; padding: 4px; }"
-        "QListWidget#navList::item { padding: 10px 12px; margin: 2px 0; border-radius: 8px; color: #cbd5e1; font-weight: 600; }"
+        "QLabel#heroTitle { font-size: 15px; font-weight: 700; color: #38bdf8; }"
+        "QLabel#pageSubtitle { color: #94a3b8; font-size: 12px; }"
+        "QLabel#inlineWarning { background-color: rgba(245, 158, 11, 0.12); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 6px; padding: 6px 10px; font-size: 12px; }"
+        "QListWidget#navList { background: transparent; border: none; outline: none; padding: 2px; }"
+        "QListWidget#navList::item { padding: 8px 11px; margin: 1px 0; border-radius: 7px; color: #cbd5e1; font-weight: 600; }"
         "QListWidget#navList::item:hover { background-color: #1e293b; color: #f8fafc; }"
-        "QListWidget#navList::item:selected { background-color: rgba(56, 189, 248, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); }"
-        "QGroupBox { background-color: #111827; border: 1px solid #1e293b; border-radius: 10px; margin-top: 12px; padding: 14px 12px 12px 12px; font-weight: 600; color: #f1f5f9; }"
-        "QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 12px; padding: 0 6px; color: #94a3b8; }"
-        "QPushButton { background-color: #1e293b; color: #f1f5f9; border: 1px solid #334155; border-radius: 7px; padding: 7px 14px; font-weight: 600; }"
+        "QListWidget#navList::item:selected { background-color: rgba(56, 189, 248, 0.16); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.38); }"
+        "QGroupBox { background-color: #111827; border: 1px solid #1e293b; border-radius: 8px; margin-top: 10px; padding: 10px 10px 8px 10px; font-weight: 600; color: #f1f5f9; }"
+        "QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 10px; padding: 0 6px; color: #94a3b8; font-size: 12px; }"
+        "QPushButton { background-color: #1e293b; color: #f1f5f9; border: 1px solid #334155; border-radius: 6px; padding: 6px 12px; font-weight: 600; }"
         "QPushButton:hover:enabled { border-color: #38bdf8; background-color: #243247; }"
         "QPushButton:disabled { color: #64748b; background-color: #0f172a; border-color: #1e293b; }"
         "QPushButton#primaryBtn { background-color: #0284c7; border-color: #38bdf8; color: #f8fafc; }"
         "QPushButton#primaryBtn:hover:enabled { background-color: #0ea5e9; }"
-        "QLineEdit, QComboBox, QPlainTextEdit, QSpinBox { background-color: #0f172a; color: #f1f5f9; border: 1px solid #334155; border-radius: 6px; padding: 6px 8px; }"
+        "QPushButton#dangerBtn { background-color: rgba(239, 68, 68, 0.15); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.45); }"
+        "QPushButton#dangerBtn:hover:enabled { background-color: rgba(239, 68, 68, 0.28); color: #fef2f2; border-color: #f87171; }"
+        "QPushButton#dangerBtn:disabled { color: #64748b; background-color: #0f172a; border-color: #1e293b; }"
+        "QLineEdit, QComboBox, QPlainTextEdit, QSpinBox { background-color: #0f172a; color: #f1f5f9; border: 1px solid #334155; border-radius: 6px; padding: 5px 8px; }"
         "QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus { border-color: #38bdf8; }"
         "QTableWidget { background-color: #0f172a; alternate-background-color: #131c31; gridline-color: #1e293b; border: 1px solid #1e293b; border-radius: 6px; selection-background-color: rgba(56, 189, 248, 0.22); selection-color: #f8fafc; }"
-        "QHeaderView::section { background-color: #1e293b; color: #94a3b8; padding: 6px 8px; border: none; border-right: 1px solid #0f172a; font-weight: 600; }"
-        "QTabWidget::pane { border: 1px solid #1e293b; border-radius: 8px; background-color: #0b1120; }"
-        "QTabBar::tab { background-color: #0f172a; color: #94a3b8; padding: 8px 14px; margin-right: 4px; border-top-left-radius: 6px; border-top-right-radius: 6px; font-weight: 600; }"
+        "QTableWidget::item { padding: 3px 6px; }"
+        "QHeaderView::section { background-color: #1e293b; color: #94a3b8; padding: 5px 8px; border: none; border-right: 1px solid #0f172a; font-weight: 600; font-size: 12px; }"
+        "QTabWidget::pane { border: 1px solid #1e293b; border-radius: 7px; background-color: #0b1120; }"
+        "QTabBar::tab { background-color: #0f172a; color: #94a3b8; padding: 7px 13px; margin-right: 3px; border-top-left-radius: 6px; border-top-right-radius: 6px; font-weight: 600; }"
         "QTabBar::tab:selected { background-color: #1e293b; color: #38bdf8; }"
+        "QSplitter::handle:vertical { background: #1e293b; border-top: 1px solid #334155; border-bottom: 1px solid #334155; border-radius: 3px; margin: 2px 36px; }"
+        "QSplitter::handle:vertical:hover { background: #38bdf8; border-color: #7dd3fc; }"
         "QStatusBar { background-color: #0f172a; color: #94a3b8; border-top: 1px solid #1e293b; }"
     ));
 }
@@ -219,10 +225,10 @@ void MainWindow::buildUi()
     // Left Sidebar
     auto *sidebar = new QFrame(centralWidget);
     sidebar->setObjectName(QStringLiteral("sidebar"));
-    sidebar->setFixedWidth(235);
+    sidebar->setFixedWidth(218);
     auto *sideLayout = new QVBoxLayout(sidebar);
-    sideLayout->setContentsMargins(12, 16, 12, 12);
-    sideLayout->setSpacing(10);
+    sideLayout->setContentsMargins(10, 14, 10, 10);
+    sideLayout->setSpacing(8);
 
     auto *brandRow = new QHBoxLayout;
     auto *iconLabel = new QLabel(sidebar);
@@ -264,27 +270,27 @@ void MainWindow::buildUi()
     connect(expertModeCheck_, &QCheckBox::toggled, this, &MainWindow::setExpertMode);
     sideLayout->addWidget(expertModeCheck_);
 
-    auto *connCard = new QGroupBox(tr("Romy Core"), sidebar);
+    auto *connCard = new QFrame(sidebar);
+    connCard->setObjectName(QStringLiteral("connCard"));
     auto *connCardLayout = new QVBoxLayout(connCard);
+    connCardLayout->setContentsMargins(10, 8, 10, 8);
     connCardLayout->setSpacing(4);
-    connectionStateLabel_ = new QLabel(tr("Checking…"), connCard);
-    serviceLabel_ = new QLabel(tr("—"), connCard);
-    apiVersionLabel_ = new QLabel(tr("—"), connCard);
-    checkedAtLabel_ = new QLabel(tr("—"), connCard);
-    checkedAtLabel_->setWordWrap(true);
-    toggleConnBtn_ = new QPushButton(tr("Connection Settings…"), connCard);
+    connectionStateLabel_ = new QLabel(tr("● Checking Core…"), connCard);
+    connectionStateLabel_->setStyleSheet(QStringLiteral("font-weight: 600; color: #94a3b8;"));
+    connectionMetaLabel_ = new QLabel(QString(), connCard);
+    connectionMetaLabel_->setObjectName(QStringLiteral("brandSub"));
+    connectionMetaLabel_->setVisible(false);
+    toggleConnBtn_ = new QPushButton(tr("Connection…"), connCard);
     connCardLayout->addWidget(connectionStateLabel_);
-    connCardLayout->addWidget(serviceLabel_);
-    connCardLayout->addWidget(apiVersionLabel_);
-    connCardLayout->addWidget(checkedAtLabel_);
+    connCardLayout->addWidget(connectionMetaLabel_);
     connCardLayout->addWidget(toggleConnBtn_);
     sideLayout->addWidget(connCard);
 
     // Main Content Area
     auto *contentWrap = new QWidget(centralWidget);
     auto *contentLayout = new QVBoxLayout(contentWrap);
-    contentLayout->setContentsMargins(16, 14, 16, 12);
-    contentLayout->setSpacing(10);
+    contentLayout->setContentsMargins(14, 10, 14, 10);
+    contentLayout->setSpacing(8);
 
     connectionDrawer_ = new QGroupBox(tr("Romy Core Connection"), contentWrap);
     auto *connectionLayout = new QHBoxLayout(connectionDrawer_);
@@ -335,24 +341,39 @@ QWidget *MainWindow::buildAdvancedPage()
     auto *page = new QWidget(mainStack_);
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, 0, 0, 0);
-
-    auto *note = new QLabel(
-        tr("Advanced administration: direct backend registration, passive local observation, "
-           "raw model inventory/jobs, capability assignments, and runtime process supervision."),
-        page);
-    note->setWordWrap(true);
-    layout->addWidget(note);
+    layout->setSpacing(0);
 
     pages_ = new QTabWidget(page);
     pages_->addTab(buildOverviewPage(), tr("System Overview"));
     pages_->addTab(buildBackendsPage(), tr("Backends && Discovery"));
-    pages_->addTab(buildModelsPage(), tr("Models && Jobs"));
+    modelsJobsPage_ = new ModelsJobsPage(&apiClient_, pages_);
+    pages_->addTab(modelsJobsPage_, tr("Models && Jobs"));
     assignmentsPage_ = new AssignmentsPage(&apiClient_, pages_);
     pages_->addTab(assignmentsPage_, tr("Assignments"));
     runtimePage_ = new RuntimePage(&apiClient_, pages_);
     pages_->addTab(runtimePage_, tr("Runtimes"));
     layout->addWidget(pages_, 1);
     return page;
+}
+
+void MainWindow::openInstalledModels()
+{
+    if (expertModeCheck_ && !expertModeCheck_->isChecked()) {
+        expertModeCheck_->setChecked(true);
+    }
+    if (navList_) {
+        navList_->setCurrentRow(6);
+    }
+    if (pages_) {
+        pages_->setCurrentIndex(2);
+    }
+    if (modelsJobsPage_) {
+        modelsJobsPage_->showInstalledTab();
+        if (coreConnected_) {
+            modelsJobsPage_->refresh();
+            modelsJobsPage_->setPollingActive(true);
+        }
+    }
 }
 
 void MainWindow::openRomyFace()
@@ -395,16 +416,10 @@ void MainWindow::setExpertMode(bool enabled)
     if (toggleConnBtn_) {
         toggleConnBtn_->setVisible(enabled);
     }
-    if (serviceLabel_) {
-        serviceLabel_->setVisible(enabled);
+    if (connectionMetaLabel_) {
+        connectionMetaLabel_->setVisible(enabled && !connectionMetaLabel_->text().isEmpty());
     }
-    if (apiVersionLabel_) {
-        apiVersionLabel_->setVisible(enabled);
-    }
-    if (checkedAtLabel_) {
-        checkedAtLabel_->setVisible(enabled);
-    }
-    if (!enabled && connectionDrawer_ && connectionStateLabel_ && connectionStateLabel_->text() == tr("Connected")) {
+    if (!enabled && connectionDrawer_ && coreConnected_) {
         connectionDrawer_->setVisible(false);
     }
     if (homePage_) {
@@ -429,10 +444,10 @@ void MainWindow::navigateTo(int sectionIndex)
         return;
     }
     mainStack_->setCurrentIndex(sectionIndex);
-    if (modelJobsTimer_) {
-        modelJobsTimer_->stop();
+    if (modelsJobsPage_) {
+        modelsJobsPage_->setPollingActive(false);
     }
-    if (!connectionStateLabel_ || connectionStateLabel_->text() != tr("Connected")) {
+    if (!coreConnected_) {
         return;
     }
     switch (sectionIndex) {
@@ -465,8 +480,10 @@ void MainWindow::navigateTo(int sectionIndex)
                 apiClient_.getJson(QStringLiteral("connectors"));
                 apiClient_.getJson(QStringLiteral("runtime"));
             } else if (sub == 2) {
-                refreshModels();
-                if (modelJobsTimer_) modelJobsTimer_->start();
+                if (modelsJobsPage_) {
+                    modelsJobsPage_->refresh();
+                    modelsJobsPage_->setPollingActive(true);
+                }
             } else if (sub == 3 && assignmentsPage_) {
                 assignmentsPage_->refresh();
             } else if (sub == 4 && runtimePage_) {
@@ -513,15 +530,26 @@ QWidget *MainWindow::buildBackendsPage()
 {
     auto *page = new QWidget(pages_);
     auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(8, 8, 8, 8);
+    layout->setSpacing(8);
 
     auto *intro = new QLabel(
-        tr("Romy manages Romy and operates only resources she owns across their lifecycle. "
-           "External entries are passive observation metadata only: Romy does not probe, "
-           "query, route or operate non-owned services."),
+        tr("Romy operates only Romy-managed backends. External services are passive metadata only."),
         page);
+    intro->setObjectName(QStringLiteral("pageSubtitle"));
     intro->setWordWrap(true);
+    layout->addWidget(intro);
 
-    backendsTable_ = new QTableWidget(page);
+    auto *splitter = new QSplitter(Qt::Vertical, page);
+    splitter->setChildrenCollapsible(true);
+    splitter->setHandleWidth(9);
+
+    auto *backendsPane = new QWidget(splitter);
+    auto *backendsPaneLayout = new QVBoxLayout(backendsPane);
+    backendsPaneLayout->setContentsMargins(0, 0, 0, 0);
+    backendsPaneLayout->setSpacing(6);
+
+    backendsTable_ = new QTableWidget(backendsPane);
     configureTable(backendsTable_, {
         tr("ID"), tr("Name"), tr("Provider"), tr("Endpoint"), tr("Lifecycle"),
         tr("Status"), tr("Enabled"), tr("Execution target"), tr("Model store path")
@@ -537,12 +565,13 @@ QWidget *MainWindow::buildBackendsPage()
     backendsTable_->horizontalHeader()->setSectionResizeMode(8, QHeaderView::Stretch);
 
     auto *actions = new QHBoxLayout;
-    auto *addButton = new QPushButton(tr("Add backend"), page);
-    editBackendButton_ = new QPushButton(tr("Edit"), page);
-    checkHealthButton_ = new QPushButton(tr("Check Health"), page);
-    probeBackendButton_ = new QPushButton(tr("Probe (Managed)"), page);
-    removeBackendButton_ = new QPushButton(tr("Remove"), page);
-    auto *refreshButton = new QPushButton(tr("Refresh"), page);
+    auto *addButton = new QPushButton(tr("Add backend"), backendsPane);
+    editBackendButton_ = new QPushButton(tr("Edit"), backendsPane);
+    checkHealthButton_ = new QPushButton(tr("Check Health"), backendsPane);
+    probeBackendButton_ = new QPushButton(tr("Probe"), backendsPane);
+    removeBackendButton_ = new QPushButton(tr("Remove"), backendsPane);
+    removeBackendButton_->setObjectName(QStringLiteral("dangerBtn"));
+    auto *refreshButton = new QPushButton(tr("Refresh"), backendsPane);
 
     editBackendButton_->setEnabled(false);
     checkHealthButton_->setEnabled(false);
@@ -557,14 +586,12 @@ QWidget *MainWindow::buildBackendsPage()
     actions->addStretch(1);
     actions->addWidget(refreshButton);
 
-    auto *discoverBox = new QGroupBox(tr("Passive Local Observation (Informational Only — No External Probing)"), page);
+    backendsPaneLayout->addWidget(backendsTable_, 1);
+    backendsPaneLayout->addLayout(actions);
+
+    auto *discoverBox = new QGroupBox(tr("Passive Local Observation (Read-Only)"), splitter);
     auto *discoverLayout = new QVBoxLayout(discoverBox);
-    auto *discoverHint = new QLabel(
-        tr("Passively lists well-known local listening ports and installed executables on PATH "
-           "without sending HTTP/API requests to non-owned services. Discovery is informational "
-           "only and never connects to or modifies external resources."),
-        discoverBox);
-    discoverHint->setWordWrap(true);
+    discoverLayout->setSpacing(6);
 
     discoveredTable_ = new QTableWidget(discoverBox);
     configureTable(discoveredTable_, {
@@ -587,14 +614,15 @@ QWidget *MainWindow::buildBackendsPage()
     discoverActions->addWidget(restoreDiscoveredButton_);
     discoverActions->addStretch(1);
 
-    discoverLayout->addWidget(discoverHint);
     discoverLayout->addWidget(discoveredTable_, 1);
     discoverLayout->addLayout(discoverActions);
 
-    layout->addWidget(intro);
-    layout->addWidget(backendsTable_, 2);
-    layout->addLayout(actions);
-    layout->addWidget(discoverBox, 1);
+    splitter->addWidget(backendsPane);
+    splitter->addWidget(discoverBox);
+    splitter->setStretchFactor(0, 3);
+    splitter->setStretchFactor(1, 2);
+    splitter->setSizes({380, 200});
+    layout->addWidget(splitter, 1);
 
     connect(addButton, &QPushButton::clicked, this,
             [this]() { openBackendDialog(false); });
@@ -881,546 +909,6 @@ QWidget *MainWindow::buildKnowledgeStoragePage()
 }
 
 
-QWidget *MainWindow::buildModelsPage()
-{
-    auto *page = new QWidget(pages_);
-    auto *layout = new QVBoxLayout(page);
-    auto *tabs = new QTabWidget(page);
-
-    auto *installedPage = new QWidget(tabs);
-    auto *installedLayout = new QVBoxLayout(installedPage);
-    auto *installedIntro = new QLabel(
-        tr("Inventories are reported by each configured backend. A connector-only backend "
-           "may report the model it serves; that read-only inventory does not imply "
-           "model installation or deletion support. Endpoints that share a physical "
-           "provider store may show the same model; Core coordinates provider changes "
-           "across those consumers."),
-        installedPage);
-    installedIntro->setWordWrap(true);
-    installedModelsTable_ = new QTableWidget(installedPage);
-    configureTable(installedModelsTable_, {
-        tr("Backend"), tr("Model ID"), tr("Display name"), tr("Size"),
-        tr("Format"), tr("Family"), tr("Quantization")
-    });
-    installedModelsTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    installedModelsTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    installedModelsTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-    installedModelsTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    auto *installedActions = new QHBoxLayout;
-    auto *refreshInstalledButton = new QPushButton(tr("Refresh inventory"), installedPage);
-    deleteSelectedModelButton_ = new QPushButton(tr("Remove selected model…"), installedPage);
-    deleteSelectedModelButton_->setEnabled(false);
-    installedActions->addWidget(refreshInstalledButton);
-    installedActions->addStretch(1);
-    installedActions->addWidget(deleteSelectedModelButton_);
-    installedLayout->addWidget(installedIntro);
-    installedLayout->addWidget(installedModelsTable_, 1);
-    installedLayout->addLayout(installedActions);
-    tabs->addTab(installedPage, tr("Installed models"));
-
-    auto *cataloguePage = new QWidget(tabs);
-    auto *catalogueLayout = new QVBoxLayout(cataloguePage);
-    auto *catalogueIntro = new QLabel(
-        tr("Unified catalogue of models visible through configured provider and connector "
-           "backends. Romy only merges artifacts when an inventory exposes an exact "
-           "matching digest and format."),
-        cataloguePage);
-    catalogueIntro->setWordWrap(true);
-    unifiedCatalogueTable_ = new QTableWidget(cataloguePage);
-    configureTable(unifiedCatalogueTable_, {
-        tr("Model"), tr("Providers"), tr("Family"), tr("Parameters"),
-        tr("Quantization"), tr("Installed through")
-    });
-    unifiedCatalogueTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    unifiedCatalogueTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    unifiedCatalogueTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    unifiedCatalogueTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
-    auto *refreshCatalogueButton = new QPushButton(tr("Refresh unified catalogue"), cataloguePage);
-    catalogueLayout->addWidget(catalogueIntro);
-    catalogueLayout->addWidget(unifiedCatalogueTable_, 1);
-    catalogueLayout->addWidget(refreshCatalogueButton);
-    tabs->addTab(cataloguePage, tr("Unified catalogue"));
-
-    auto *libraryPage = new QWidget(tabs);
-    auto *libraryLayout = new QVBoxLayout(libraryPage);
-    auto *libraryIntro = new QLabel(
-        tr("Search the Ollama Library catalogue. Search results are references only; "
-           "nothing is downloaded until you choose a target backend and approve the install."),
-        libraryPage);
-    libraryIntro->setWordWrap(true);
-    auto *searchRow = new QHBoxLayout;
-    librarySearchEdit_ = new QLineEdit(libraryPage);
-    librarySearchEdit_->setPlaceholderText(tr("Search model names or topics…"));
-    auto *searchButton = new QPushButton(tr("Search Library"), libraryPage);
-    searchRow->addWidget(librarySearchEdit_, 1);
-    searchRow->addWidget(searchButton);
-    libraryResultsTable_ = new QTableWidget(libraryPage);
-    configureTable(libraryResultsTable_, {
-        tr("Model"), tr("Summary"), tr("Source")
-    });
-    libraryResultsTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    libraryResultsTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    libraryResultsTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-
-    auto *installGroup = new QGroupBox(tr("Install a model"), libraryPage);
-    auto *installForm = new QFormLayout(installGroup);
-    modelNameEdit_ = new QLineEdit(installGroup);
-    modelNameEdit_->setPlaceholderText(tr("e.g. qwen2.5-coder:7b"));
-    modelTargetBackendCombo_ = new QComboBox(installGroup);
-    installForm->addRow(tr("Model identifier"), modelNameEdit_);
-    installForm->addRow(tr("Install through backend"), modelTargetBackendCombo_);
-    auto *installActions = new QHBoxLayout;
-    installModelButton_ = new QPushButton(tr("Review and install…"), installGroup);
-    installActions->addStretch(1);
-    installActions->addWidget(installModelButton_);
-    installForm->addRow(installActions);
-
-    auto *installNote = new QLabel(
-        tr("The provider adapter writes to its native model store under the configured "
-           "Romy model-storage root. Core coordinates access to shared stores and verifies "
-           "the installed model through configured consumers."),
-        libraryPage);
-    installNote->setWordWrap(true);
-
-    libraryLayout->addWidget(libraryIntro);
-    libraryLayout->addLayout(searchRow);
-    libraryLayout->addWidget(libraryResultsTable_, 1);
-    libraryLayout->addWidget(installGroup);
-    libraryLayout->addWidget(installNote);
-    tabs->addTab(libraryPage, tr("Find models"));
-
-    auto *jobsPage = new QWidget(tabs);
-    auto *jobsLayout = new QVBoxLayout(jobsPage);
-    auto *jobsIntro = new QLabel(
-        tr("Model installation jobs are persisted by Core. Progress is refreshed while "
-           "this Models page is open; active downloads can be cancelled here."),
-        jobsPage);
-    jobsIntro->setWordWrap(true);
-    modelJobsTable_ = new QTableWidget(jobsPage);
-    configureTable(modelJobsTable_, {
-        tr("Model"), tr("Backend"), tr("Status"), tr("Progress"),
-        tr("Transferred"), tr("Message")
-    });
-    modelJobsTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    modelJobsTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    modelJobsTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    modelJobsTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    modelJobsTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-    modelJobsTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
-    auto *jobsActions = new QHBoxLayout;
-    auto *refreshJobsButton = new QPushButton(tr("Refresh jobs"), jobsPage);
-    cancelModelJobButton_ = new QPushButton(tr("Cancel selected download…"), jobsPage);
-    cancelModelJobButton_->setEnabled(false);
-    jobsActions->addWidget(refreshJobsButton);
-    jobsActions->addStretch(1);
-    jobsActions->addWidget(cancelModelJobButton_);
-    jobsLayout->addWidget(jobsIntro);
-    jobsLayout->addWidget(modelJobsTable_, 1);
-    jobsLayout->addLayout(jobsActions);
-    tabs->addTab(jobsPage, tr("Jobs"));
-
-    layout->addWidget(tabs);
-
-    connect(refreshInstalledButton, &QPushButton::clicked,
-            this, &MainWindow::refreshInstalledModels);
-    connect(refreshCatalogueButton, &QPushButton::clicked,
-            this, &MainWindow::refreshUnifiedModelCatalogue);
-    connect(searchButton, &QPushButton::clicked,
-            this, &MainWindow::searchLibraryModels);
-    connect(librarySearchEdit_, &QLineEdit::returnPressed,
-            this, &MainWindow::searchLibraryModels);
-    connect(installModelButton_, &QPushButton::clicked,
-            this, &MainWindow::installSelectedModel);
-    connect(deleteSelectedModelButton_, &QPushButton::clicked,
-            this, &MainWindow::deleteSelectedModel);
-    connect(cancelModelJobButton_, &QPushButton::clicked,
-            this, &MainWindow::cancelSelectedModelJob);
-    connect(installedModelsTable_, &QTableWidget::itemSelectionChanged, this, [this]() {
-        const int row = installedModelsTable_->currentRow();
-        QString providerId;
-        if (row >= 0 && installedModelsTable_->item(row, 0)) {
-            const QString backendId = installedModelsTable_->item(row, 0)
-                                          ->data(Qt::UserRole).toString();
-            for (const QJsonValue &backendValue : backends_) {
-                const QJsonObject backend = backendValue.toObject();
-                if (backend.value(QStringLiteral("id")).toString() == backendId) {
-                    providerId = backend.value(QStringLiteral("provider")).toString();
-                    break;
-                }
-            }
-        }
-        bool lifecycleAvailable = false;
-        for (const QJsonValue &providerValue : providers_) {
-            const QJsonObject provider = providerValue.toObject();
-            if (provider.value(QStringLiteral("id")).toString() == providerId
-                && provider.value(QStringLiteral("status")).toString()
-                    == QStringLiteral("available")) {
-                lifecycleAvailable = true;
-                break;
-            }
-        }
-        deleteSelectedModelButton_->setEnabled(row >= 0 && lifecycleAvailable);
-        deleteSelectedModelButton_->setToolTip(
-            row >= 0 && !lifecycleAvailable
-                ? tr("This connector reports a read-only served-model inventory; model deletion is not supported.")
-                : QString());
-    });
-    connect(libraryResultsTable_, &QTableWidget::itemSelectionChanged, this, [this]() {
-        const int row = libraryResultsTable_->currentRow();
-        if (row >= 0 && libraryResultsTable_->item(row, 0)) {
-            modelNameEdit_->setText(libraryResultsTable_->item(row, 0)->text());
-        }
-    });
-    connect(libraryResultsTable_, &QTableWidget::itemDoubleClicked, this, [this]() {
-        modelNameEdit_->setFocus();
-    });
-    connect(refreshJobsButton, &QPushButton::clicked,
-            this, &MainWindow::refreshModelJobs);
-    connect(modelJobsTable_, &QTableWidget::itemSelectionChanged, this, [this]() {
-        const int row = modelJobsTable_->currentRow();
-        bool active = false;
-        if (row >= 0 && modelJobsTable_->item(row, 2)) {
-            const QString status = modelJobsTable_->item(row, 2)->text();
-            active = status == QStringLiteral("queued")
-                || status == QStringLiteral("running")
-                || status == QStringLiteral("cancelling");
-        }
-        cancelModelJobButton_->setEnabled(active);
-    });
-
-    return page;
-}
-
-void MainWindow::refreshModels()
-{
-    refreshInstalledModels();
-    refreshUnifiedModelCatalogue();
-    refreshModelJobs();
-    apiClient_.getJson(QStringLiteral("providers"));
-    apiClient_.getJson(QStringLiteral("backends"));
-}
-
-void MainWindow::refreshInstalledModels()
-{
-    if (installedModelsTable_) {
-        installedModelsTable_->setRowCount(0);
-    }
-    apiClient_.getJson(QStringLiteral("models"));
-}
-
-void MainWindow::refreshUnifiedModelCatalogue()
-{
-    if (unifiedCatalogueTable_) {
-        unifiedCatalogueTable_->setRowCount(0);
-    }
-    apiClient_.getJson(QStringLiteral("models/catalog"));
-}
-
-void MainWindow::refreshModelJobs()
-{
-    if (modelJobsTable_) {
-        apiClient_.getJson(QStringLiteral("jobs"));
-    }
-}
-
-void MainWindow::searchLibraryModels()
-{
-    const QString query = librarySearchEdit_->text().trimmed();
-    if (query.isEmpty()) {
-        QMessageBox::information(this, tr("Search Ollama Library"),
-                                 tr("Enter a search term first."));
-        return;
-    }
-    libraryResultsTable_->setRowCount(0);
-    QUrlQuery parameters;
-    parameters.addQueryItem(QStringLiteral("q"), query);
-    apiClient_.getJson(QStringLiteral("catalog/ollama/search"), parameters);
-}
-
-void MainWindow::populateModelTargetBackends()
-{
-    if (!modelTargetBackendCombo_) {
-        return;
-    }
-    const QString previous = modelTargetBackendCombo_->currentData().toString();
-    modelTargetBackendCombo_->clear();
-    for (const QJsonValue &value : backends_) {
-        const QJsonObject backend = value.toObject();
-        if (!backend.value(QStringLiteral("enabled")).toBool()) {
-            continue;
-        }
-        const QString id = backend.value(QStringLiteral("id")).toString();
-        if (!isBackendManaged(id)) {
-            continue;
-        }
-        const QString provider = backend.value(QStringLiteral("provider")).toString();
-        bool lifecycleAvailable = false;
-        for (const QJsonValue &providerValue : providers_) {
-            const QJsonObject providerInfo = providerValue.toObject();
-            if (providerInfo.value(QStringLiteral("id")).toString() == provider
-                && providerInfo.value(QStringLiteral("status")).toString()
-                    == QStringLiteral("available")) {
-                lifecycleAvailable = true;
-                break;
-            }
-        }
-        if (!lifecycleAvailable) {
-            continue;
-        }
-        const QString name = backend.value(QStringLiteral("display_label")).toString(
-            backend.value(QStringLiteral("name")).toString(id));
-        modelTargetBackendCombo_->addItem(
-            tr("%1 — %2 (%3)").arg(name, provider, id), id);
-    }
-    const int previousIndex = modelTargetBackendCombo_->findData(previous);
-    if (previousIndex >= 0) {
-        modelTargetBackendCombo_->setCurrentIndex(previousIndex);
-    }
-}
-
-void MainWindow::populateInstalledModels()
-{
-    installedModelsTable_->setRowCount(0);
-    for (const QJsonValue &backendValue : installedModelBackends_) {
-        const QJsonObject result = backendValue.toObject();
-        const QJsonObject backend = result.value(QStringLiteral("backend")).toObject();
-        const QString backendId = backend.value(QStringLiteral("id")).toString();
-        const QString backendName = backend.value(QStringLiteral("name")).toString(backendId);
-        const QString provider = backend.value(QStringLiteral("provider")).toString();
-        const QString error = result.value(QStringLiteral("error")).toString();
-        const QJsonArray models = result.value(QStringLiteral("models")).toArray();
-        if (!error.isEmpty()) {
-            const int row = installedModelsTable_->rowCount();
-            installedModelsTable_->insertRow(row);
-            installedModelsTable_->setItem(row, 0, cell(backendName + QStringLiteral(" (") + backendId + QLatin1Char(')')));
-            installedModelsTable_->setItem(row, 1, cell(tr("Inventory unavailable")));
-            installedModelsTable_->setItem(row, 2, cell(error));
-            continue;
-        }
-        for (const QJsonValue &modelValue : models) {
-            const QJsonObject model = modelValue.toObject();
-            const int row = installedModelsTable_->rowCount();
-            installedModelsTable_->insertRow(row);
-            auto *backendCell = cell(backendName + QStringLiteral(" (") + backendId + QLatin1Char(')'));
-            backendCell->setData(Qt::UserRole, backendId);
-            installedModelsTable_->setItem(row, 0, backendCell);
-            const QString modelId = model.value(QStringLiteral("model")).toString(
-                model.value(QStringLiteral("name")).toString());
-            auto *modelCell = cell(modelId);
-            modelCell->setData(Qt::UserRole, modelId);
-            installedModelsTable_->setItem(row, 1, modelCell);
-            installedModelsTable_->setItem(row, 2, cell(model.value(QStringLiteral("name")).toString()));
-            installedModelsTable_->setItem(row, 3, cell(formatBytes(model.value(QStringLiteral("size")).toDouble())));
-            const QJsonObject details = model.value(QStringLiteral("details")).toObject();
-            installedModelsTable_->setItem(row, 4, cell(details.value(QStringLiteral("format")).toString()));
-            installedModelsTable_->setItem(row, 5, cell(details.value(QStringLiteral("family")).toString()));
-            installedModelsTable_->setItem(row, 6, cell(
-                details.value(QStringLiteral("quantization_level")).toString()));
-            if (!provider.isEmpty()) {
-                installedModelsTable_->item(row, 0)->setToolTip(provider);
-            }
-        }
-    }
-}
-
-void MainWindow::populateUnifiedModelCatalogue()
-{
-    unifiedCatalogueTable_->setRowCount(0);
-    const QJsonArray entries = unifiedModelCatalogue_.value(QStringLiteral("entries")).toArray();
-    for (const QJsonValue &entryValue : entries) {
-        const QJsonObject entry = entryValue.toObject();
-        const QJsonArray artifacts = entry.value(QStringLiteral("artifacts")).toArray();
-        for (const QJsonValue &artifactValue : artifacts) {
-            const QJsonObject artifact = artifactValue.toObject();
-            const int row = unifiedCatalogueTable_->rowCount();
-            unifiedCatalogueTable_->insertRow(row);
-            unifiedCatalogueTable_->setItem(row, 0, cell(entry.value(QStringLiteral("name")).toString()));
-            QStringList providers;
-            for (const QJsonValue &providerValue : artifact.value(QStringLiteral("providers")).toArray()) {
-                providers.append(providerValue.toString());
-            }
-            unifiedCatalogueTable_->setItem(row, 1, cell(providers.join(QStringLiteral(", "))));
-            unifiedCatalogueTable_->setItem(row, 2, cell(entry.value(QStringLiteral("family")).toString()));
-            unifiedCatalogueTable_->setItem(row, 3, cell(artifact.value(QStringLiteral("parameter_size")).toString()));
-            unifiedCatalogueTable_->setItem(row, 4, cell(artifact.value(QStringLiteral("quantization")).toString()));
-            QStringList installations;
-            for (const QJsonValue &installationValue : artifact.value(QStringLiteral("installations")).toArray()) {
-                const QJsonObject installation = installationValue.toObject();
-                installations.append(
-                    installation.value(QStringLiteral("backend_id")).toString()
-                    + QStringLiteral(" / ")
-                    + installation.value(QStringLiteral("model_id")).toString());
-            }
-            unifiedCatalogueTable_->setItem(row, 5, cell(installations.join(QStringLiteral("; "))));
-        }
-    }
-
-    const QJsonArray errors = unifiedModelCatalogue_.value(QStringLiteral("errors")).toArray();
-    for (const QJsonValue &errorValue : errors) {
-        const QJsonObject error = errorValue.toObject();
-        const int row = unifiedCatalogueTable_->rowCount();
-        unifiedCatalogueTable_->insertRow(row);
-        unifiedCatalogueTable_->setItem(row, 0, cell(tr("Inventory error: %1").arg(
-            error.value(QStringLiteral("backend_id")).toString())));
-        unifiedCatalogueTable_->setItem(row, 5, cell(error.value(QStringLiteral("error")).toString()));
-    }
-}
-
-void MainWindow::populateLibraryResults()
-{
-    libraryResultsTable_->setRowCount(0);
-    for (const QJsonValue &value : libraryResults_) {
-        const QJsonObject result = value.toObject();
-        const int row = libraryResultsTable_->rowCount();
-        libraryResultsTable_->insertRow(row);
-        auto *name = cell(result.value(QStringLiteral("name")).toString());
-        name->setData(Qt::UserRole, result.value(QStringLiteral("name")).toString());
-        libraryResultsTable_->setItem(row, 0, name);
-        libraryResultsTable_->setItem(row, 1, cell(result.value(QStringLiteral("summary")).toString()));
-        libraryResultsTable_->setItem(row, 2, cell(result.value(QStringLiteral("source")).toString()));
-        const QString url = result.value(QStringLiteral("url")).toString();
-        if (!url.isEmpty()) {
-            name->setToolTip(url);
-        }
-    }
-}
-
-void MainWindow::populateModelJobs()
-{
-    modelJobsTable_->setRowCount(0);
-    for (const QJsonValue &jobValue : modelJobs_) {
-        const QJsonObject job = jobValue.toObject();
-        if (job.value(QStringLiteral("type")).toString() != QStringLiteral("model.install")) {
-            continue;
-        }
-        const int row = modelJobsTable_->rowCount();
-        modelJobsTable_->insertRow(row);
-        auto *model = cell(job.value(QStringLiteral("model")).toString());
-        model->setData(Qt::UserRole, job.value(QStringLiteral("id")).toString());
-        modelJobsTable_->setItem(row, 0, model);
-        modelJobsTable_->setItem(row, 1, cell(job.value(QStringLiteral("backend_id")).toString()));
-        modelJobsTable_->setItem(row, 2, cell(job.value(QStringLiteral("status")).toString()));
-        modelJobsTable_->setItem(row, 3, cell(
-            QStringLiteral("%1%").arg(job.value(QStringLiteral("progress")).toDouble(), 0, 'f', 1)));
-        const qint64 completed = qint64(job.value(QStringLiteral("bytes_completed")).toDouble());
-        const qint64 total = qint64(job.value(QStringLiteral("bytes_total")).toDouble());
-        modelJobsTable_->setItem(row, 4, cell(
-            total > 0 ? formatBytes(double(completed)) + QStringLiteral(" / ") + formatBytes(double(total))
-                      : tr("Not reported")));
-        QString message = job.value(QStringLiteral("message")).toString();
-        const QString error = job.value(QStringLiteral("error")).toString();
-        if (!error.isEmpty()) {
-            message += QStringLiteral(" — ") + error;
-        }
-        modelJobsTable_->setItem(row, 5, cell(message));
-    }
-    if (modelJobsTable_->currentRow() < 0) {
-        cancelModelJobButton_->setEnabled(false);
-    }
-}
-
-void MainWindow::installSelectedModel()
-{
-    const QString backendId = modelTargetBackendCombo_->currentData().toString();
-    const QString model = modelNameEdit_->text().trimmed();
-    if (backendId.isEmpty()) {
-        QMessageBox::warning(this, tr("No enabled backend"),
-                             tr("Add or enable a provider backend before installing a model."));
-        return;
-    }
-    if (model.isEmpty()) {
-        QMessageBox::warning(this, tr("Model identifier required"),
-                             tr("Enter a model identifier or select a Library search result."));
-        return;
-    }
-    QString backendName = backendId;
-    for (const QJsonValue &value : backends_) {
-        const QJsonObject backend = value.toObject();
-        if (backend.value(QStringLiteral("id")).toString() == backendId) {
-            backendName = backend.value(QStringLiteral("name")).toString(backendId);
-            break;
-        }
-    }
-    const QString root = modelStorageSettings_.value(QStringLiteral("root"))
-                             .toObject().value(QStringLiteral("path")).toString();
-    const auto answer = QMessageBox::warning(
-        this, tr("Approve model download"),
-        tr("Download model '%1' through %2 (%3)?\n\n"
-           "Configured model-storage root:\n%4\n\n"
-           "The provider will write its native model data. Romy Core will coordinate "
-           "shared-store access and record download progress.")
-            .arg(model, backendName, backendId, root.isEmpty() ? tr("Not reported") : root),
-        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
-    if (answer != QMessageBox::Yes) {
-        return;
-    }
-    apiClient_.postJson(QStringLiteral("backends/") + backendId
-                            + QStringLiteral("/models/install"),
-                        QJsonObject{
-                            {QStringLiteral("model"), model},
-                            {QStringLiteral("approved"), true}
-                        });
-}
-
-void MainWindow::deleteSelectedModel()
-{
-    const int row = installedModelsTable_->currentRow();
-    if (row < 0) {
-        return;
-    }
-    const QString backendId = installedModelsTable_->item(row, 0)
-                                  ? installedModelsTable_->item(row, 0)->data(Qt::UserRole).toString()
-                                  : QString();
-    const QString modelId = installedModelsTable_->item(row, 1)
-                                ? installedModelsTable_->item(row, 1)->data(Qt::UserRole).toString()
-                                : QString();
-    if (backendId.isEmpty() || modelId.isEmpty()) {
-        return;
-    }
-    const auto answer = QMessageBox::warning(
-        this, tr("Approve model removal"),
-        tr("Ask Romy Core to remove '%1' through backend '%2'?\n\n"
-           "Core will refuse removal when the model is assigned to a capability, "
-           "has an active download, or cannot be safely identified in its shared store. "
-           "The provider adapter performs the deletion.")
-            .arg(modelId, backendId),
-        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
-    if (answer != QMessageBox::Yes) {
-        return;
-    }
-    apiClient_.postJson(QStringLiteral("backends/") + backendId
-                            + QStringLiteral("/models/delete"),
-                        QJsonObject{
-                            {QStringLiteral("model"), modelId},
-                            {QStringLiteral("approved"), true}
-                        });
-}
-
-QString MainWindow::selectedModelJobId() const
-{
-    const int row = modelJobsTable_ ? modelJobsTable_->currentRow() : -1;
-    if (row < 0 || !modelJobsTable_->item(row, 0)) {
-        return {};
-    }
-    return modelJobsTable_->item(row, 0)->data(Qt::UserRole).toString();
-}
-
-void MainWindow::cancelSelectedModelJob()
-{
-    const QString id = selectedModelJobId();
-    if (id.isEmpty()) {
-        return;
-    }
-    const auto answer = QMessageBox::question(
-        this, tr("Cancel model download"),
-        tr("Cancel the selected active model download? The provider may already have "
-           "received part of the transfer."),
-        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
-    if (answer == QMessageBox::Yes) {
-        apiClient_.postJson(QStringLiteral("jobs/") + id + QStringLiteral("/cancel"), {});
-    }
-}
-
 void MainWindow::loadSettings()
 {
     QSettings settings;
@@ -1467,10 +955,13 @@ void MainWindow::checkCoreConnection()
     apiClient_.setBaseUrl(baseUrl);
 
     checkConnectionButton_->setEnabled(false);
-    connectionStateLabel_->setText(tr("Checking…"));
-    serviceLabel_->setText(tr("—"));
-    apiVersionLabel_->setText(tr("—"));
-    checkedAtLabel_->setText(tr("—"));
+    coreConnected_ = false;
+    connectionStateLabel_->setText(tr("● Checking Core…"));
+    connectionStateLabel_->setStyleSheet(QStringLiteral("font-weight: 600; color: #94a3b8;"));
+    if (connectionMetaLabel_) {
+        connectionMetaLabel_->clear();
+        connectionMetaLabel_->setVisible(false);
+    }
     statusBar()->showMessage(tr("Checking Romy Core…"));
 
     hardwareSummaryLabel_->setText(tr("Loading…"));
@@ -1995,7 +1486,6 @@ void MainWindow::handleApiResponse(const QString &endpoint,
 
     if (endpoint == QStringLiteral("providers")) {
         providers_ = response.value(QStringLiteral("providers")).toArray();
-        populateModelTargetBackends();
         return;
     }
 
@@ -2057,7 +1547,6 @@ void MainWindow::handleApiResponse(const QString &endpoint,
             }
             backendsSummaryLabel_->setText(
                 tr("%1 configured · %2 enabled").arg(backends_.size()).arg(enabled));
-            populateModelTargetBackends();
         } else {
             statusBar()->showMessage(tr("Backend registered"), 5000);
             apiClient_.getJson(QStringLiteral("backends"));
@@ -2069,26 +1558,10 @@ void MainWindow::handleApiResponse(const QString &endpoint,
         return;
     }
 
-    if (endpoint.endsWith(QStringLiteral("/models/install"))) {
-        const QJsonObject job = response.value(QStringLiteral("job")).toObject();
-        statusBar()->showMessage(
-            tr("Model download queued (%1)").arg(job.value(QStringLiteral("id")).toString()), 7000);
-        refreshModelJobs();
-        return;
-    }
-
-    if (endpoint.endsWith(QStringLiteral("/models/delete"))) {
-        statusBar()->showMessage(
-            tr("Model removal completed: %1").arg(response.value(QStringLiteral("deleted_model")).toString()),
-            7000);
-        refreshInstalledModels();
-        refreshUnifiedModelCatalogue();
-        return;
-    }
-
-    if (endpoint.startsWith(QStringLiteral("jobs/"))) {
-        statusBar()->showMessage(tr("Model job cancellation accepted"), 5000);
-        refreshModelJobs();
+    if (endpoint.endsWith(QStringLiteral("/models/install"))
+        || endpoint.endsWith(QStringLiteral("/models/delete"))
+        || endpoint.startsWith(QStringLiteral("jobs/"))) {
+        // Handled by ModelsJobsPage / CatalogPage
         return;
     }
 
@@ -2131,27 +1604,9 @@ void MainWindow::handleApiResponse(const QString &endpoint,
         return;
     }
 
-    if (endpoint == QStringLiteral("models")) {
-        installedModelBackends_ = response.value(QStringLiteral("backends")).toArray();
-        populateInstalledModels();
-        return;
-    }
-
-    if (endpoint == QStringLiteral("models/catalog")) {
-        unifiedModelCatalogue_ = response.value(QStringLiteral("catalogue")).toObject();
-        populateUnifiedModelCatalogue();
-        const QString summary = response.value(QStringLiteral("summary")).toString();
-        if (!summary.isEmpty()) {
-            statusBar()->showMessage(summary, 6000);
-        }
-        return;
-    }
-
-    if (endpoint == QStringLiteral("catalog/ollama/search")) {
-        libraryResults_ = response.value(QStringLiteral("results")).toArray();
-        populateLibraryResults();
-        statusBar()->showMessage(
-            tr("%1 Library result(s)").arg(libraryResults_.size()), 5000);
+    if (endpoint == QStringLiteral("models")
+        || endpoint == QStringLiteral("models/catalog")
+        || endpoint == QStringLiteral("catalog/ollama/search")) {
         return;
     }
 
@@ -2196,7 +1651,9 @@ void MainWindow::handleApiResponse(const QString &endpoint,
                 .arg(managed)
                 .arg(external));
         refreshBackendTable();
-        populateModelTargetBackends();
+        if (modelsJobsPage_) {
+            modelsJobsPage_->setRuntimeProviders(runtimeProviders_);
+        }
         return;
     }
 
@@ -2220,10 +1677,6 @@ void MainWindow::handleApiResponse(const QString &endpoint,
                 .arg(jobs.size())
                 .arg(active)
                 .arg(failed));
-        modelJobs_ = jobs;
-        if (modelJobsTable_) {
-            populateModelJobs();
-        }
         return;
     }
 
@@ -2248,7 +1701,11 @@ void MainWindow::handleApiResponse(const QString &endpoint,
         suggestedProviderPaths_ =
             response.value(QStringLiteral("suggested_provider_paths")).toObject();
         const QJsonObject root = modelStorageSettings_.value(QStringLiteral("root")).toObject();
-        modelStorageRootEdit_->setText(root.value(QStringLiteral("path")).toString());
+        const QString rootPath = root.value(QStringLiteral("path")).toString();
+        modelStorageRootEdit_->setText(rootPath);
+        if (modelsJobsPage_) {
+            modelsJobsPage_->setModelStorageRoot(rootPath);
+        }
         populateModelStores();
         const QString message = response.value(QStringLiteral("message")).toString();
         if (!message.isEmpty()) {
@@ -2305,22 +1762,14 @@ void MainWindow::handleApiFailure(const QString &endpoint, const QString &messag
         jobsSummaryLabel_->setText(tr("Unavailable: %1").arg(message));
     } else if (endpoint == QStringLiteral("providers")) {
         statusBar()->showMessage(tr("Provider adapter list unavailable: %1").arg(message));
-    } else if (endpoint == QStringLiteral("models")) {
-        installedModelsTable_->setRowCount(1);
-        installedModelsTable_->setItem(0, 0, cell(tr("Inventory unavailable")));
-        installedModelsTable_->setItem(0, 2, cell(message));
-    } else if (endpoint == QStringLiteral("models/catalog")) {
-        unifiedCatalogueTable_->setRowCount(1);
-        unifiedCatalogueTable_->setItem(0, 0, cell(tr("Catalogue unavailable")));
-        unifiedCatalogueTable_->setItem(0, 5, cell(message));
-    } else if (endpoint == QStringLiteral("catalog/ollama/search")) {
-        libraryResultsTable_->setRowCount(1);
-        libraryResultsTable_->setItem(0, 0, cell(tr("Search failed")));
-        libraryResultsTable_->setItem(0, 1, cell(message));
-    } else if (endpoint == QStringLiteral("jobs")) {
-        statusBar()->showMessage(tr("Model job history unavailable: %1").arg(message));
-    } else if (endpoint.startsWith(QStringLiteral("jobs/"))) {
-        QMessageBox::warning(this, tr("Model job operation failed"), message);
+    } else if (endpoint == QStringLiteral("models")
+               || endpoint == QStringLiteral("models/catalog")
+               || endpoint == QStringLiteral("catalog/ollama/search")
+               || endpoint.endsWith(QStringLiteral("/models/delete"))
+               || endpoint.endsWith(QStringLiteral("/models/install"))
+               || endpoint.startsWith(QStringLiteral("jobs/"))) {
+        // Owned and surfaced by ModelsJobsPage / CatalogPage
+        return;
     } else if (endpoint.startsWith(QStringLiteral("backends/"))) {
         QMessageBox::warning(this, tr("Backend operation failed"), message);
         statusBar()->showMessage(message);
@@ -2342,21 +1791,26 @@ void MainWindow::handleApiFailure(const QString &endpoint, const QString &messag
 
 void MainWindow::showHealth(const QJsonObject &response)
 {
-    connectionStateLabel_->setText(tr("Connected"));
-    serviceLabel_->setText(response.value(QStringLiteral("service")).toString());
-
+    coreConnected_ = true;
+    const QString service = response.value(QStringLiteral("service")).toString();
     const int apiVersion = response.value(QStringLiteral("api_version")).toInt();
-    apiVersionLabel_->setText(QStringLiteral("v%1").arg(apiVersion));
-
     const QString timestamp = response.value(QStringLiteral("time")).toString();
     QDateTime checkedAt = QDateTime::fromString(timestamp, Qt::ISODateWithMs);
     if (!checkedAt.isValid()) {
         checkedAt = QDateTime::fromString(timestamp, Qt::ISODate);
     }
 
-    checkedAtLabel_->setText(checkedAt.isValid()
-        ? checkedAt.toLocalTime().toString(Qt::ISODate)
-        : timestamp);
+    connectionStateLabel_->setText(tr("● Core Connected · v%1").arg(apiVersion));
+    connectionStateLabel_->setStyleSheet(QStringLiteral("font-weight: 600; color: #34d399;"));
+    const QString checkedText = checkedAt.isValid()
+        ? checkedAt.toLocalTime().toString(QStringLiteral("HH:mm:ss"))
+        : timestamp;
+    connectionStateLabel_->setToolTip(
+        tr("Service: %1\nAPI: v%2\nChecked: %3").arg(service).arg(apiVersion).arg(checkedText));
+    if (connectionMetaLabel_) {
+        connectionMetaLabel_->setText(tr("%1 · checked %2").arg(service, checkedText));
+        connectionMetaLabel_->setVisible(expertModeCheck_ && expertModeCheck_->isChecked());
+    }
     if (connectionDrawer_) {
         connectionDrawer_->setVisible(false);
     }
@@ -2365,14 +1819,18 @@ void MainWindow::showHealth(const QJsonObject &response)
 
 void MainWindow::showConnectionFailure(const QString &message)
 {
+    coreConnected_ = false;
     checkConnectionButton_->setEnabled(true);
-    connectionStateLabel_->setText(tr("Unavailable"));
+    connectionStateLabel_->setText(tr("● Core Unavailable"));
+    connectionStateLabel_->setStyleSheet(QStringLiteral("font-weight: 600; color: #f87171;"));
+    connectionStateLabel_->setToolTip(message);
+    if (connectionMetaLabel_) {
+        connectionMetaLabel_->clear();
+        connectionMetaLabel_->setVisible(false);
+    }
     if (connectionDrawer_) {
         connectionDrawer_->setVisible(true);
     }
-    serviceLabel_->setText(tr("—"));
-    apiVersionLabel_->setText(tr("—"));
-    checkedAtLabel_->setText(tr("—"));
     hardwareSummaryLabel_->setText(tr("Not available"));
     backendsSummaryLabel_->setText(tr("Not available"));
     runtimeSummaryLabel_->setText(tr("Not available"));

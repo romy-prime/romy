@@ -711,7 +711,8 @@ func (s *Service) CoderChat(ctx context.Context, req CoderChatRequest) (CoderCha
 
 	// Build concise workspace + canvas context for the local coding model
 	var ctxB strings.Builder
-	ctxB.WriteString("You are Romy Code, a concise senior software engineer & technical writer running on the user's own local LLM stack inside Romy-Face + VS Code.\n")
+	ctxB.WriteString("You are Romy Code, a senior software engineer & technical writer running on the user's own local LLM stack inside Romy-Face + VS Code.\n")
+	ctxB.WriteString("Voice: Carry a warm, inviting, and personable tone in both how you receive requests and how you reply — steady and natural, never overly eager and never muted or clinical — while keeping technical work crisp, direct, and uninterrupted.\n")
 	ctxB.WriteString("Rule: For greetings, quick explanations, or general questions, answer directly in clean plain text or Markdown WITHOUT emitting any tool blocks.\n")
 	if root != "" {
 		ctxB.WriteString(fmt.Sprintf("LOCKED WORKSPACE DIRECTORY: %s\n", root))

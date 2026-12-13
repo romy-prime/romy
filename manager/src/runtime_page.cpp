@@ -17,6 +17,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSplitter>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QUrl>
@@ -60,21 +61,26 @@ RuntimePage::RuntimePage(CoreApiClient *api, QWidget *parent)
     : QWidget(parent), api_(api)
 {
     auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(8, 8, 8, 8);
+    layout->setSpacing(8);
 
-    auto *intro = new QLabel(
-        tr("Romy supervises only provider processes it explicitly starts. External "
-           "registrations are shown for awareness and never receive lifecycle controls. "
-           "Runtime configuration changes are accepted by Core only when the managed "
-           "process is stopped."),
-        this);
-    intro->setWordWrap(true);
-    layout->addWidget(intro);
-
+    auto *headerRow = new QHBoxLayout;
     modeLabel_ = new QLabel(tr("Runtime mode: not loaded"), this);
+    modeLabel_->setObjectName(QStringLiteral("pageSubtitle"));
     modeLabel_->setWordWrap(true);
-    layout->addWidget(modeLabel_);
+    headerRow->addWidget(modeLabel_, 1);
+    layout->addLayout(headerRow);
 
-    table_ = new QTableWidget(this);
+    auto *splitter = new QSplitter(Qt::Vertical, this);
+    splitter->setChildrenCollapsible(true);
+    splitter->setHandleWidth(9);
+
+    auto *topPane = new QWidget(splitter);
+    auto *topLayout = new QVBoxLayout(topPane);
+    topLayout->setContentsMargins(0, 0, 0, 0);
+    topLayout->setSpacing(6);
+
+    table_ = new QTableWidget(topPane);
     table_->setColumnCount(9);
     table_->setHorizontalHeaderLabels({
         tr("Backend"), tr("Provider"), tr("Ownership"), tr("State"), tr("PID"),
@@ -94,15 +100,17 @@ RuntimePage::RuntimePage(CoreApiClient *api, QWidget *parent)
     table_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Stretch);
     table_->horizontalHeader()->setSectionResizeMode(7, QHeaderView::ResizeToContents);
     table_->horizontalHeader()->setSectionResizeMode(8, QHeaderView::Stretch);
-    layout->addWidget(table_, 2);
+    topLayout->addWidget(table_, 1);
 
     auto *actions = new QHBoxLayout;
-    registerButton_ = new QPushButton(tr("Register managed runtime…"), this);
-    startButton_ = new QPushButton(tr("Start managed runtime…"), this);
-    stopButton_ = new QPushButton(tr("Stop managed runtime…"), this);
-    editButton_ = new QPushButton(tr("Edit registration…"), this);
-    removeButton_ = new QPushButton(tr("Remove registration…"), this);
-    auto *refreshButton = new QPushButton(tr("Refresh"), this);
+    registerButton_ = new QPushButton(tr("Register…"), topPane);
+    startButton_ = new QPushButton(tr("Start"), topPane);
+    stopButton_ = new QPushButton(tr("Stop"), topPane);
+    stopButton_->setObjectName(QStringLiteral("dangerBtn"));
+    editButton_ = new QPushButton(tr("Edit…"), topPane);
+    removeButton_ = new QPushButton(tr("Remove…"), topPane);
+    removeButton_->setObjectName(QStringLiteral("dangerBtn"));
+    auto *refreshButton = new QPushButton(tr("Refresh"), topPane);
     actions->addWidget(registerButton_);
     actions->addWidget(startButton_);
     actions->addWidget(stopButton_);
@@ -110,16 +118,23 @@ RuntimePage::RuntimePage(CoreApiClient *api, QWidget *parent)
     actions->addWidget(removeButton_);
     actions->addStretch(1);
     actions->addWidget(refreshButton);
-    layout->addLayout(actions);
+    topLayout->addLayout(actions);
 
-    details_ = new QPlainTextEdit(this);
+    details_ = new QPlainTextEdit(splitter);
     details_->setReadOnly(true);
     details_->setPlaceholderText(tr("Select a runtime to inspect its process status and saved configuration."));
     details_->setMaximumBlockCount(300);
-    details_->setMinimumHeight(150);
-    layout->addWidget(details_, 1);
+    details_->setMinimumHeight(110);
+
+    splitter->addWidget(topPane);
+    splitter->addWidget(details_);
+    splitter->setStretchFactor(0, 3);
+    splitter->setStretchFactor(1, 2);
+    splitter->setSizes({360, 180});
+    layout->addWidget(splitter, 1);
 
     statusLabel_ = new QLabel(tr("Runtime information has not been loaded."), this);
+    statusLabel_->setObjectName(QStringLiteral("pageSubtitle"));
     statusLabel_->setWordWrap(true);
     layout->addWidget(statusLabel_);
 

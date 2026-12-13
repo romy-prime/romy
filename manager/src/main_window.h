@@ -22,6 +22,7 @@ class CatalogPage;
 class HomePage;
 class ImportsPage;
 class MemoryPage;
+class ModelsJobsPage;
 class PipelinesPage;
 class RuntimePage;
 
@@ -42,7 +43,6 @@ private:
     QWidget *buildAdvancedPage();
     QWidget *buildOverviewPage();
     QWidget *buildBackendsPage();
-    QWidget *buildModelsPage();
     QWidget *buildStoragePage();
     QWidget *buildStorageLocationsPage();
     QWidget *buildModelStoragePage();
@@ -53,20 +53,7 @@ private:
     void checkCoreConnection();
     void refreshOverview();
     void refreshStorage();
-    void refreshModels();
-    void refreshInstalledModels();
-    void refreshUnifiedModelCatalogue();
-    void refreshModelJobs();
-    void searchLibraryModels();
-    void populateModelTargetBackends();
-    void populateInstalledModels();
-    void populateUnifiedModelCatalogue();
-    void populateLibraryResults();
-    void populateModelJobs();
-    void installSelectedModel();
-    void deleteSelectedModel();
-    void cancelSelectedModelJob();
-    QString selectedModelJobId() const;
+    void openInstalledModels();
 
     void refreshBackendTable();
     void refreshDiscoveredTable();
@@ -102,13 +89,12 @@ private:
     QLineEdit *apiBaseUrlEdit_ = nullptr;
     QPushButton *checkConnectionButton_ = nullptr;
     QLabel *connectionStateLabel_ = nullptr;
-    QLabel *serviceLabel_ = nullptr;
-    QLabel *apiVersionLabel_ = nullptr;
-    QLabel *checkedAtLabel_ = nullptr;
+    QLabel *connectionMetaLabel_ = nullptr;
     QLabel *hardwareSummaryLabel_ = nullptr;
     QLabel *backendsSummaryLabel_ = nullptr;
     QLabel *runtimeSummaryLabel_ = nullptr;
     QLabel *jobsSummaryLabel_ = nullptr;
+    bool coreConnected_ = false;
 
     QListWidget *navList_ = nullptr;
     QCheckBox *expertModeCheck_ = nullptr;
@@ -122,6 +108,7 @@ private:
     MemoryPage *memoryPage_ = nullptr;
     AssignmentsPage *assignmentsPage_ = nullptr;
     ImportsPage *importsPage_ = nullptr;
+    ModelsJobsPage *modelsJobsPage_ = nullptr;
     RuntimePage *runtimePage_ = nullptr;
     QTableWidget *backendsTable_ = nullptr;
     QPushButton *editBackendButton_ = nullptr;
@@ -138,22 +125,6 @@ private:
     QJsonArray providers_;
     QJsonArray connectorTypes_;
     QJsonArray runtimeProviders_;
-
-    QTableWidget *installedModelsTable_ = nullptr;
-    QTableWidget *unifiedCatalogueTable_ = nullptr;
-    QTableWidget *libraryResultsTable_ = nullptr;
-    QTableWidget *modelJobsTable_ = nullptr;
-    QComboBox *modelTargetBackendCombo_ = nullptr;
-    QLineEdit *librarySearchEdit_ = nullptr;
-    QLineEdit *modelNameEdit_ = nullptr;
-    QPushButton *installModelButton_ = nullptr;
-    QPushButton *deleteSelectedModelButton_ = nullptr;
-    QPushButton *cancelModelJobButton_ = nullptr;
-    QJsonArray installedModelBackends_;
-    QJsonArray libraryResults_;
-    QJsonArray modelJobs_;
-    QJsonObject unifiedModelCatalogue_;
-    QTimer *modelJobsTimer_ = nullptr;
 
     QLineEdit *fastWorkspacePathEdit_ = nullptr;
     QLineEdit *renderStagingPathEdit_ = nullptr;

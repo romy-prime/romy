@@ -23,6 +23,9 @@ public:
     void refresh();
     void setExpertMode(bool enabled);
 
+signals:
+    void openInstalledModelsRequested();
+
 private:
     void handleResponse(const QString &endpoint, const QJsonObject &response);
     void handleFailure(const QString &endpoint, const QString &message);
@@ -37,6 +40,14 @@ private:
     void showCoachReviewDialog(const QJsonObject &review);
     void searchOllamaLibrary();
     void installLibrarySelection();
+    void dispatchNextReviewUninstall();
+
+    struct PendingReviewUninstall
+    {
+        QString name;
+        QString provider;
+        QString installRef;
+    };
 
     QJsonObject selectedCatalogEntry() const;
     QJsonObject selectedLibraryEntry() const;
@@ -52,6 +63,7 @@ private:
     QSplitter *splitter_ = nullptr;
     QPushButton *installCatalogButton_ = nullptr;
     QPushButton *cancelDownloadButton_ = nullptr;
+    QPushButton *manageInstalledButton_ = nullptr;
     QPushButton *coachReviewButton_ = nullptr;
 
     QLineEdit *librarySearchEdit_ = nullptr;
@@ -66,4 +78,8 @@ private:
     QTimer *installPollTimer_ = nullptr;
     QString pendingHighlightId_;
     bool reopenReviewAfterUninstall_ = false;
+    QList<PendingReviewUninstall> reviewUninstallQueue_;
+    QStringList reviewUninstallErrors_;
+    int reviewUninstallDone_ = 0;
+    int reviewUninstallTotal_ = 0;
 };

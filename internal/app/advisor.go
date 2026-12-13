@@ -353,7 +353,7 @@ func (s *Service) AdvisorReview(ctx context.Context) advisor.ModelStoreReview {
 		cCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		sys := `You are Romy's Coach reviewing the user's installed local AI model store.
-Write a crisp, helpful 3-4 sentence plain-English summary highlighting:
+Write a warm, personable, grounded 3-4 sentence plain-English summary (neither overly eager nor clinical) highlighting:
 1) How well their current models cover their workflows (chat, coding, images, Coach routing),
 2) Any overlapping or oversized models they can safely trim to save SSD space, and
 3) One practical tip to keep their setup fast. No markdown headings or filler.`

@@ -64,9 +64,9 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     layout->setSpacing(12);
 
     hardwareBanner_ = new QLabel(
-        tr("Software Center: Green runs on all of your machine's compute pipes · "
-           "Orange runs on specific pipe(s) only · Red won't run on your hardware and is pushed to the bottom."),
+        tr("Green runs on all compute pipes · Orange runs on specific pipe(s) · Red won't run on your hardware."),
         this);
+    hardwareBanner_->setObjectName(QStringLiteral("pageSubtitle"));
     hardwareBanner_->setWordWrap(true);
     layout->addWidget(hardwareBanner_);
 
@@ -102,18 +102,6 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     splitter_ = new QSplitter(Qt::Vertical, this);
     splitter_->setChildrenCollapsible(true);
     splitter_->setHandleWidth(9);
-    splitter_->setStyleSheet(QStringLiteral(
-        "QSplitter::handle:vertical {"
-        "  background: #1e293b;"
-        "  border-top: 1px solid #334155;"
-        "  border-bottom: 1px solid #334155;"
-        "  border-radius: 3px;"
-        "  margin: 2px 32px;"
-        "}"
-        "QSplitter::handle:vertical:hover {"
-        "  background: #38bdf8;"
-        "  border-color: #7dd3fc;"
-        "}"));
 
     // Hardware-Gated Curated Sources Catalog
     auto *catGroup = new QGroupBox(tr("Hardware-Gated Sources Catalog (Models, Apps && Tools)"), splitter_);
@@ -140,12 +128,15 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     cancelDownloadButton_ = new QPushButton(tr("Cancel Download"), catGroup);
     cancelDownloadButton_->setEnabled(false);
     cancelDownloadButton_->setVisible(false);
+    manageInstalledButton_ = new QPushButton(tr("Manage Installed…"), catGroup);
+    manageInstalledButton_->setToolTip(tr("Open deduplicated Installed Models inventory to filter and bulk-remove models."));
     coachReviewButton_ = new QPushButton(tr("Review Installed Models with Coach…"), catGroup);
     coachReviewButton_->setObjectName(QStringLiteral("primaryBtn"));
     coachReviewButton_->setToolTip(tr("Have Coach inspect your installed models for overlaps, trim opportunities, and workflow breakdowns."));
     catActions->addWidget(installCatalogButton_);
     catActions->addWidget(cancelDownloadButton_);
     catActions->addStretch(1);
+    catActions->addWidget(manageInstalledButton_);
     catActions->addWidget(coachReviewButton_);
 
     catLayout->addWidget(catalogTable_, 1);
@@ -196,6 +187,7 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     connect(catalogTable_, &QTableWidget::itemSelectionChanged, this, &CatalogPage::updateActionButtons);
     connect(installCatalogButton_, &QPushButton::clicked, this, &CatalogPage::installSelectedItem);
     connect(cancelDownloadButton_, &QPushButton::clicked, this, &CatalogPage::cancelSelectedDownload);
+    connect(manageInstalledButton_, &QPushButton::clicked, this, &CatalogPage::openInstalledModelsRequested);
     connect(coachReviewButton_, &QPushButton::clicked, this, &CatalogPage::requestCoachReview);
     connect(searchBtn, &QPushButton::clicked, this, &CatalogPage::searchOllamaLibrary);
     connect(librarySearchEdit_, &QLineEdit::returnPressed, this, &CatalogPage::searchOllamaLibrary);
@@ -356,6 +348,11 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
     }
 
     if (endpoint == QStringLiteral("advisor/catalog/uninstall")) {
+        if (reviewUninstallTotal_ > 0) {
+            ++reviewUninstallDone_;
+            dispatchNextReviewUninstall();
+            return;
+        }
         statusLabel_->setText(response.value(QStringLiteral("message")).toString(tr("Model removed from store.")));
         refresh();
         if (reopenReviewAfterUninstall_) {
@@ -391,6 +388,12 @@ void CatalogPage::handleFailure(const QString &endpoint, const QString &message)
     if (endpoint == QStringLiteral("advisor/review")) {
         coachReviewButton_->setEnabled(true);
         coachReviewButton_->setText(tr("Review Installed Models with Coach…"));
+    }
+    if (endpoint == QStringLiteral("advisor/catalog/uninstall") && reviewUninstallTotal_ > 0) {
+        reviewUninstallErrors_.append(message);
+        ++reviewUninstallDone_;
+        dispatchNextReviewUninstall();
+        return;
     }
     if (endpoint == QStringLiteral("advisor/catalog")
         || endpoint == QStringLiteral("advisor/catalog/install")
@@ -814,9 +817,16 @@ void CatalogPage::showCoachReviewDialog(const QJsonObject &review)
             + QStringLiteral("  —  ") + it.value(QStringLiteral("verdict_reason")).toString();
 
         auto *nameCell = roItem(it.value(QStringLiteral("name")).toString());
+        const bool canUninstall = it.value(QStringLiteral("can_uninstall")).toBool();
         nameCell->setData(Qt::UserRole, it.value(QStringLiteral("provider")).toString());
         nameCell->setData(Qt::UserRole + 1, it.value(QStringLiteral("install_ref")).toString());
-        nameCell->setData(Qt::UserRole + 2, it.value(QStringLiteral("can_uninstall")).toBool());
+        nameCell->setData(Qt::UserRole + 2, canUninstall);
+        nameCell->setData(Qt::UserRole + 3, verdict);
+        nameCell->setData(Qt::UserRole + 4, it.value(QStringLiteral("size_bytes")).toDouble());
+        if (canUninstall) {
+            nameCell->setFlags(nameCell->flags() | Qt::ItemIsUserCheckable);
+            nameCell->setCheckState(Qt::Unchecked);
+        }
 
         auto *verdictCell = roItem(verdictLbl);
         verdictCell->setForeground(QBrush(vColor));
@@ -828,66 +838,195 @@ void CatalogPage::showCoachReviewDialog(const QJsonObject &review)
         table->setItem(row, 4, verdictCell);
         table->setItem(row, 5, roItem(helpAndWhy));
     }
+    table->setSelectionMode(QAbstractItemView::ExtendedSelection);
     itemsLay->addWidget(table, 1);
 
     auto *btnRow = new QHBoxLayout;
-    auto *trimBtn = new QPushButton(tr("Remove / Trim Selected Model…"), itemsBox);
+    auto *checkTrimBtn = new QPushButton(tr("Check Trim Candidates"), itemsBox);
+    auto *clearCheckBtn = new QPushButton(tr("Clear Checks"), itemsBox);
+    clearCheckBtn->setEnabled(false);
+    auto *trimBtn = new QPushButton(tr("Remove Selected…"), itemsBox);
+    trimBtn->setObjectName(QStringLiteral("dangerBtn"));
     trimBtn->setEnabled(false);
     auto *closeBtn = new QPushButton(tr("Close"), &dlg);
-    btnRow->addWidget(trimBtn);
+    btnRow->addWidget(checkTrimBtn);
+    btnRow->addWidget(clearCheckBtn);
     btnRow->addStretch(1);
+    btnRow->addWidget(trimBtn);
     btnRow->addWidget(closeBtn);
     itemsLay->addLayout(btnRow);
     layout->addWidget(itemsBox, 1);
 
-    connect(table, &QTableWidget::itemSelectionChanged, &dlg, [table, trimBtn]() {
-        const int r = table->currentRow();
-        if (r < 0) {
+    auto collectCheckedOrSelected = [table]() -> QList<int> {
+        QList<int> checked;
+        for (int r = 0; r < table->rowCount(); ++r) {
+            auto *it = table->item(r, 0);
+            if (it && it->data(Qt::UserRole + 2).toBool() && it->checkState() == Qt::Checked) {
+                checked.append(r);
+            }
+        }
+        if (!checked.isEmpty()) {
+            return checked;
+        }
+        QList<int> selected;
+        for (const QModelIndex &idx : table->selectionModel()->selectedRows()) {
+            auto *it = table->item(idx.row(), 0);
+            if (it && it->data(Qt::UserRole + 2).toBool()) {
+                selected.append(idx.row());
+            }
+        }
+        return selected;
+    };
+
+    auto refreshTrimButton = [table, trimBtn, clearCheckBtn, collectCheckedOrSelected]() {
+        int checkedCount = 0;
+        for (int r = 0; r < table->rowCount(); ++r) {
+            auto *it = table->item(r, 0);
+            if (it && it->checkState() == Qt::Checked) {
+                ++checkedCount;
+            }
+        }
+        clearCheckBtn->setEnabled(checkedCount > 0);
+        const QList<int> targets = collectCheckedOrSelected();
+        if (targets.isEmpty()) {
             trimBtn->setEnabled(false);
-            trimBtn->setText(tr("Remove / Trim Selected Model…"));
+            const int cur = table->currentRow();
+            const bool protectedRow = cur >= 0 && table->item(cur, 0)
+                && !table->item(cur, 0)->data(Qt::UserRole + 2).toBool();
+            trimBtn->setText(protectedRow
+                ? tr("Protected (Active Assignment / Tool)")
+                : tr("Remove Selected…"));
             return;
         }
-        auto *it = table->item(r, 0);
-        const bool canRemove = it && it->data(Qt::UserRole + 2).toBool();
-        trimBtn->setEnabled(canRemove);
-        trimBtn->setText(canRemove
-            ? tr("Remove %1…").arg(it->text())
-            : tr("Protected (Active Assignment / Tool)"));
+        double bytes = 0.0;
+        for (int r : targets) {
+            bytes += table->item(r, 0)->data(Qt::UserRole + 4).toDouble();
+        }
+        trimBtn->setEnabled(true);
+        if (targets.size() == 1) {
+            trimBtn->setText(tr("Remove %1 (%2)…").arg(table->item(targets.first(), 0)->text(), fmtSize(bytes)));
+        } else {
+            trimBtn->setText(tr("Remove %1 Models (%2)…").arg(targets.size()).arg(fmtSize(bytes)));
+        }
+    };
+
+    connect(table, &QTableWidget::itemSelectionChanged, &dlg, refreshTrimButton);
+    connect(table, &QTableWidget::itemChanged, &dlg, [refreshTrimButton](QTableWidgetItem *it) {
+        if (it && it->column() == 0) {
+            refreshTrimButton();
+        }
+    });
+    connect(checkTrimBtn, &QPushButton::clicked, &dlg, [table, refreshTrimButton]() {
+        for (int r = 0; r < table->rowCount(); ++r) {
+            auto *it = table->item(r, 0);
+            if (!it || !it->data(Qt::UserRole + 2).toBool()) {
+                continue;
+            }
+            const QString v = it->data(Qt::UserRole + 3).toString();
+            if (v == QStringLiteral("trim_candidate") || v == QStringLiteral("incompatible")) {
+                it->setCheckState(Qt::Checked);
+            }
+        }
+        refreshTrimButton();
+    });
+    connect(clearCheckBtn, &QPushButton::clicked, &dlg, [table, refreshTrimButton]() {
+        for (int r = 0; r < table->rowCount(); ++r) {
+            if (auto *it = table->item(r, 0); it && (it->flags() & Qt::ItemIsUserCheckable)) {
+                it->setCheckState(Qt::Unchecked);
+            }
+        }
+        refreshTrimButton();
     });
 
-    connect(trimBtn, &QPushButton::clicked, &dlg, [this, table, &dlg]() {
-        const int r = table->currentRow();
-        if (r < 0 || !api_) {
+    connect(trimBtn, &QPushButton::clicked, &dlg, [this, table, &dlg, collectCheckedOrSelected]() {
+        if (!api_) {
             return;
         }
-        auto *it = table->item(r, 0);
-        if (!it || !it->data(Qt::UserRole + 2).toBool()) {
+        const QList<int> rows = collectCheckedOrSelected();
+        if (rows.isEmpty()) {
             return;
         }
-        const QString name = it->text();
-        const QString provider = it->data(Qt::UserRole).toString();
-        const QString ref = it->data(Qt::UserRole + 1).toString();
+        QList<PendingReviewUninstall> batch;
+        QStringList names;
+        double bytes = 0.0;
+        for (int r : rows) {
+            auto *it = table->item(r, 0);
+            if (!it || !it->data(Qt::UserRole + 2).toBool()) {
+                continue;
+            }
+            PendingReviewUninstall item;
+            item.name = it->text();
+            item.provider = it->data(Qt::UserRole).toString();
+            item.installRef = it->data(Qt::UserRole + 1).toString();
+            bytes += it->data(Qt::UserRole + 4).toDouble();
+            names << QStringLiteral("• %1 (%2)").arg(item.name, item.installRef);
+            batch.append(item);
+        }
+        if (batch.isEmpty()) {
+            return;
+        }
         const auto ans = QMessageBox::question(
             &dlg,
-            tr("Confirm Trim / Remove Model"),
-            tr("Delete '%1' (%2) from your Romy-managed model store to reclaim disk space?").arg(name, ref),
+            tr("Confirm Trim / Remove"),
+            tr("Delete %1 model(s) (%2) from your Romy-managed model store?\n\n%3")
+                .arg(batch.size())
+                .arg(fmtSize(bytes), names.join(QLatin1Char('\n'))),
             QMessageBox::Yes | QMessageBox::Cancel,
             QMessageBox::Cancel);
         if (ans != QMessageBox::Yes) {
             return;
         }
         reopenReviewAfterUninstall_ = true;
-        QJsonObject payload{
-            {QStringLiteral("provider"), provider},
-            {QStringLiteral("install_ref"), ref},
-            {QStringLiteral("approved"), true},
-        };
-        api_->postJson(QStringLiteral("advisor/catalog/uninstall"), payload);
+        reviewUninstallQueue_ = batch;
+        reviewUninstallErrors_.clear();
+        reviewUninstallDone_ = 0;
+        reviewUninstallTotal_ = batch.size();
         dlg.accept();
+        dispatchNextReviewUninstall();
     });
     connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
 
     dlg.exec();
+}
+
+void CatalogPage::dispatchNextReviewUninstall()
+{
+    if (!api_) {
+        return;
+    }
+    if (reviewUninstallQueue_.isEmpty()) {
+        const int total = reviewUninstallTotal_;
+        const QStringList errs = reviewUninstallErrors_;
+        reviewUninstallTotal_ = 0;
+        reviewUninstallDone_ = 0;
+        reviewUninstallErrors_.clear();
+        statusLabel_->setText(
+            errs.isEmpty()
+                ? tr("Removed %1 model(s) from store.").arg(total)
+                : tr("Finished trimming %1 model(s) with %2 error(s).").arg(total).arg(errs.size()));
+        if (!errs.isEmpty()) {
+            QMessageBox::warning(this, tr("Trim Completed with Errors"), errs.join(QLatin1Char('\n')));
+        }
+        refresh();
+        if (reopenReviewAfterUninstall_) {
+            reopenReviewAfterUninstall_ = false;
+            requestCoachReview();
+        }
+        return;
+    }
+
+    const PendingReviewUninstall next = reviewUninstallQueue_.takeFirst();
+    statusLabel_->setText(
+        tr("Removing %1 of %2: %3…")
+            .arg(reviewUninstallDone_ + 1)
+            .arg(reviewUninstallTotal_)
+            .arg(next.name));
+    QJsonObject payload{
+        {QStringLiteral("provider"), next.provider},
+        {QStringLiteral("install_ref"), next.installRef},
+        {QStringLiteral("approved"), true},
+    };
+    api_->postJson(QStringLiteral("advisor/catalog/uninstall"), payload);
 }
 
 void CatalogPage::installSelectedItem()

@@ -33,7 +33,10 @@ AssignmentsPage::AssignmentsPage(CoreApiClient *api, QWidget *parent)
     : QWidget(parent), api_(api)
 {
     auto *layout = new QVBoxLayout(this);
-    auto *intro = new QLabel(tr("Assign installed models to Romy functions using Romy-managed runtimes only. External services are awareness-only and are never queried or used as function targets; model import is their only permitted interaction."), this);
+    layout->setContentsMargins(8, 8, 8, 8);
+    layout->setSpacing(8);
+    auto *intro = new QLabel(tr("Assign installed models to Romy functions on Romy-managed runtimes."), this);
+    intro->setObjectName(QStringLiteral("pageSubtitle"));
     intro->setWordWrap(true);
     layout->addWidget(intro);
     table_ = new QTableWidget(this);
@@ -52,10 +55,12 @@ AssignmentsPage::AssignmentsPage(CoreApiClient *api, QWidget *parent)
     auto *actions = new QHBoxLayout;
     auto *assign = new QPushButton(tr("Assign / change…"), this);
     auto *clear = new QPushButton(tr("Clear assignment…"), this);
+    clear->setObjectName(QStringLiteral("dangerBtn"));
     auto *reload = new QPushButton(tr("Refresh"), this);
     actions->addWidget(assign); actions->addWidget(clear); actions->addStretch(); actions->addWidget(reload);
     layout->addLayout(actions);
     status_ = new QLabel(tr("Not loaded"), this);
+    status_->setObjectName(QStringLiteral("pageSubtitle"));
     status_->setWordWrap(true);
     layout->addWidget(status_);
     connect(assign, &QPushButton::clicked, this, &AssignmentsPage::assignSelected);

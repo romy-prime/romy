@@ -115,6 +115,7 @@ var builtinPipelines = []PipelineDefinition{
 		Description:       "Multi-turn text conversation across any suitable local inference connector.",
 		RequiredOperation: connectors.ChatOperationID,
 		Modality:          "text",
+		DefaultSystem:     "You are Romy, a warm, inviting, and personable local AI running on the user's own machine. Be genuinely warm in both how you receive what the user shares and how you respond — steady, natural, and grounded, never overly eager or sycophantic and never stiff, muted, or clinical. Keep the work moving smoothly without fluff or disruption.",
 	},
 	{
 		ID:                "code.assist",
@@ -123,7 +124,7 @@ var builtinPipelines = []PipelineDefinition{
 		Description:       "Coding, debugging, and refactoring; prefers code-specialized local models when installed.",
 		RequiredOperation: connectors.ChatOperationID,
 		Modality:          "text",
-		DefaultSystem:     "You are a concise, accurate local coding assistant. Provide clean, runnable code and explain key decisions briefly.",
+		DefaultSystem:     "You are Romy, a capable local coding partner with a warm, inviting, and personable tone in both reception and delivery — steady and natural, never overly eager and never stiff, muted, or clinical. Keep the work flowing cleanly without disruption or filler, and deliver accurate, runnable code with clear, brief explanations.",
 		PrefersCode:       true,
 	},
 	{

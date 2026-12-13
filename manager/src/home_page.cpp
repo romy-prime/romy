@@ -162,12 +162,8 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     choicesLayout->addLayout(grid);
 
     auto *quickBtns = new QHBoxLayout;
-    auto *changeStorageBtn = new QPushButton(tr("Run Setup Wizard…"), choicesCard);
-    auto *chooseModelsBtn = new QPushButton(tr("Browse Models && Tools…"), choicesCard);
     importsBtn_ = new QPushButton(tr("Imports && Ownership…"), choicesCard);
     advancedBtn_ = new QPushButton(tr("Advanced Runtimes…"), choicesCard);
-    quickBtns->addWidget(changeStorageBtn);
-    quickBtns->addWidget(chooseModelsBtn);
     quickBtns->addWidget(importsBtn_);
     quickBtns->addWidget(advancedBtn_);
     quickBtns->addStretch(1);
@@ -236,9 +232,7 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     connect(refreshBtn, &QPushButton::clicked, this, &HomePage::refresh);
     connect(wizardButton_, &QPushButton::clicked, this, &HomePage::launchSetupWizard);
     connect(startWizardBtn, &QPushButton::clicked, this, &HomePage::launchSetupWizard);
-    connect(changeStorageBtn, &QPushButton::clicked, this, &HomePage::launchSetupWizard);
     connect(catalogBtn, &QPushButton::clicked, this, &HomePage::openCatalogRequested);
-    connect(chooseModelsBtn, &QPushButton::clicked, this, &HomePage::openCatalogRequested);
     connect(pipelinesBtn, &QPushButton::clicked, this, &HomePage::openPipelinesRequested);
     connect(importsBtn_, &QPushButton::clicked, this, &HomePage::openImportsRequested);
     connect(advancedBtn_, &QPushButton::clicked, this, &HomePage::openAdvancedRuntimeRequested);
