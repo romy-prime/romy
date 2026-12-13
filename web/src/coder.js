@@ -781,7 +781,7 @@ function renderChatMessages(messages) {
     if (m.tool_events && m.tool_events.length) {
       toolsHtml = `<div class="coder-task-list coder-task-list-compact">${m.tool_events
         .map((t) => {
-          const isWarn = !t.ok && (t.tool === "architect_audit" || /paused|self-heal|flagged/i.test(t.summary || ""));
+          const isWarn = !t.ok && (t.tool === "architect_audit" || /paused|self-heal|flagged|inconclusive/i.test(t.summary || ""));
           const dotCls = t.ok ? "dot-pass" : isWarn ? "dot-warn" : "dot-fail";
           return `<div class="coder-task-row" title="${escapeHtml(t.args || "")}">
             <span class="coder-status-dot ${dotCls}"></span>

@@ -228,16 +228,22 @@ func TestComputePipeBonusHardwareAdaptive(t *testing.T) {
 }
 
 func TestParseAuditDefectsBlocksRubberStampPass(t *testing.T) {
-	// Even if a model writes VERDICT: PASS at the bottom, any [MISSING] or [BUG] line must fail!
-	report := "R1: [OK] — add_use_flag implemented\nR2: [MISSING] — package.mask is not handled in main()\nR3: [BUG] — glob('env/*/') matches directories instead of *.conf files\nVERDICT: PASS"
-	passed, defects := parseAuditDefects(report)
-	if passed || len(defects) != 2 {
-		t.Fatalf("expected rubber-stamp PASS blocked with 2 defects, got passed=%v defects=%v", passed, defects)
+	// Empty response (e.g. thinking-only model output) must NEVER report passed!
+	if passed, verified, _ := parseAuditDefects(""); passed || verified {
+		t.Fatalf("expected empty audit response to be unverified/not passed, got passed=%v verified=%v", passed, verified)
+	}
+
+	// Even if a model writes VERDICT: PASS at the bottom (and uses Markdown bold),
+	// any [MISSING] or [BUG] line must fail!
+	report := "* **R1:** [OK] — add_use_flag implemented\n* **R2:** [MISSING] — package.mask is not handled in main()\n* **R3:** [BUG] — glob('env/*/') matches directories instead of *.conf files\n**VERDICT: PASS**"
+	passed, verified, defects := parseAuditDefects(report)
+	if passed || !verified || len(defects) != 2 {
+		t.Fatalf("expected rubber-stamp PASS blocked with 2 defects, got passed=%v verified=%v defects=%v", passed, verified, defects)
 	}
 
 	clean := "R1: [OK] — add_use_flag implemented\nR2: [OK] — package.mask implemented\nVERDICT: PASS"
-	passed2, defects2 := parseAuditDefects(clean)
-	if !passed2 || len(defects2) != 0 {
-		t.Fatalf("expected clean audit to pass, got passed=%v defects=%v", passed2, defects2)
+	passed2, verified2, defects2 := parseAuditDefects(clean)
+	if !passed2 || !verified2 || len(defects2) != 0 {
+		t.Fatalf("expected clean audit to pass, got passed=%v verified=%v defects=%v", passed2, verified2, defects2)
 	}
 }

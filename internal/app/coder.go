@@ -792,11 +792,13 @@ func (s *Service) RewriteCoderPrompt(ctx context.Context, req CoderPromptRewrite
 
 	sysPrompt := "You are a prompt clarity helper for a software design & coding chat. Rewrite the user's draft message so their exact meaning, goal, and technical intent are crystal clear, well-structured, and ready to send to a senior coding LLM. Fix all typos, spelling, and awkward phrasing. Strictly preserve every file path, URL, command, symbol name, and technical requirement. Do NOT answer the prompt, do NOT invent requirements the user did not ask for, and do NOT add preamble or commentary. Output ONLY the improved prompt text."
 
+	thinkFalse := false
 	resp, err := s.GenerateChat(rCtx, backendID, connectors.ChatRequest{
 		Model:       model,
 		Temperature: &temp,
 		MaxTokens:   &maxTok,
 		KeepAlive:   "60s",
+		Think:       &thinkFalse,
 		Messages: []connectors.ChatMessage{
 			{Role: "system", Content: sysPrompt},
 			{Role: "user", Content: working},
@@ -1003,12 +1005,14 @@ func (s *Service) CoderChatStream(ctx context.Context, req CoderChatRequest, emi
 			specPrompt.WriteString(prompt)
 
 			temp := 0.1
-			maxTok := 1100
+			maxTok := 1200
+			thinkFalse := false
 			specResp, specErr := s.GenerateChat(specCtx, specBackend, connectors.ChatRequest{
 				Model:       specModel,
 				Temperature: &temp,
 				MaxTokens:   &maxTok,
 				KeepAlive:   "15s",
+				Think:       &thinkFalse,
 				Messages: []connectors.ChatMessage{
 					{Role: "user", Content: specPrompt.String()},
 				},
@@ -1483,23 +1487,29 @@ To edit the shared Canvas directly, you may also emit:
 			auditPrompt.WriteString("\n\nCANDIDATE IMPLEMENTATION:\n")
 			auditPrompt.WriteString(truncateStr(finalReply, 9500))
 			temp := 0.05
-			maxTok := 700
+			maxTok := 1000
+			thinkFalse := false
 			auditResp, auditErr := s.GenerateChat(auditCtx, auditBackend, connectors.ChatRequest{
 				Model:       auditModel,
 				Temperature: &temp,
 				MaxTokens:   &maxTok,
 				KeepAlive:   "15s",
+				Think:       &thinkFalse,
 				Messages:    []connectors.ChatMessage{{Role: "user", Content: auditPrompt.String()}},
 			})
 			auditCancel()
 			aMS := time.Since(aStart).Milliseconds()
+			auditVerdict := ""
+			auditVerified := false
 			if auditErr == nil {
-				verdict := strings.TrimSpace(thinkTagRe.ReplaceAllString(auditResp.Message.Content, ""))
-				if _, auditDefects := parseAuditDefects(verdict); len(auditDefects) > 0 {
+				auditVerdict = strings.TrimSpace(thinkTagRe.ReplaceAllString(auditResp.Message.Content, ""))
+				passed, verified, auditDefects := parseAuditDefects(auditVerdict)
+				auditVerified = verified && passed
+				if len(auditDefects) > 0 {
 					defects = append(defects, auditDefects...)
 				}
 			}
-			if len(defects) == 0 && auditErr == nil {
+			if len(defects) == 0 && auditErr == nil && auditVerified {
 				summary := fmt.Sprintf("Passed %s [%s] blueprint audit & syntax check (%.1fs)", auditModel, nonEmptyCoder(auditTag, "fast"), float64(aMS)/1000.0)
 				architectStages = append(architectStages, ArchitectStage{
 					Stage:      "audit",
@@ -1508,10 +1518,26 @@ To edit the shared Canvas directly, you may also emit:
 					Model:      auditModel,
 					ComputeTag: auditTag,
 					Summary:    summary,
+					Preview:    truncateStr(auditVerdict, 320),
 					OK:         true,
 					LatencyMS:  aMS,
 				})
-				te := coder.ToolEvent{Tool: "architect_audit", Summary: summary, OK: true}
+				te := coder.ToolEvent{Tool: "architect_audit", Args: truncateStr(auditVerdict, 600), Summary: summary, OK: true}
+				allTools = append(allTools, te)
+				sendEv(CoderStreamEvent{Event: "tool", Tool: &te})
+			} else if len(defects) == 0 && !auditVerified {
+				summary := fmt.Sprintf("Audit inconclusive from %s [%s] (empty/unstructured response, %.1fs)", auditModel, nonEmptyCoder(auditTag, "fast"), float64(aMS)/1000.0)
+				architectStages = append(architectStages, ArchitectStage{
+					Stage:      "audit",
+					Label:      "CUDA Audit",
+					BackendID:  auditBackend,
+					Model:      auditModel,
+					ComputeTag: auditTag,
+					Summary:    summary,
+					OK:         false,
+					LatencyMS:  aMS,
+				})
+				te := coder.ToolEvent{Tool: "architect_audit", Args: truncateStr(auditVerdict, 400), Summary: summary, OK: false}
 				allTools = append(allTools, te)
 				sendEv(CoderStreamEvent{Event: "tool", Tool: &te})
 			} else if len(defects) > 0 && ctx.Err() == nil {
@@ -1822,41 +1848,59 @@ func checkPythonCodeBlocksSyntax(ctx context.Context, markdown string) string {
 }
 
 // parseAuditDefects inspects a line-by-line R1..Rn audit report and returns
-// passed=false plus every flagged [MISSING]/[BUG] line so an auditor cannot
-// rubber-stamp PASS while admitting a requirement is missing or broken.
-func parseAuditDefects(report string) (bool, []string) {
+// (passed, verified, defects). It strips Markdown bold/code formatting so
+// lines like "**R2:** [MISSING]" are always caught, blocks rubber-stamp PASS
+// whenever any requirement is flagged MISSING/BUG, and returns verified=false
+// when the report is empty or lacks any explicit PASS/OK confirmation.
+func parseAuditDefects(report string) (passed bool, verified bool, defects []string) {
 	trimmed := strings.TrimSpace(report)
 	if trimmed == "" {
-		return true, nil
+		return false, false, nil
 	}
-	var defects []string
 	explicitFail := false
+	explicitPass := false
+	okCount := 0
 	for _, rawLine := range strings.Split(trimmed, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" {
 			continue
 		}
-		upper := strings.ToUpper(line)
+		plain := strings.NewReplacer("*", "", "`", "").Replace(line)
+		plain = strings.TrimSpace(strings.TrimLeft(plain, "-• "))
+		upper := strings.ToUpper(plain)
 		if strings.HasPrefix(upper, "VERDICT:") {
 			if strings.Contains(upper, "FAIL") {
 				explicitFail = true
+			} else if strings.Contains(upper, "PASS") {
+				explicitPass = true
 			}
+			continue
+		}
+		if upper == "PASS" {
+			explicitPass = true
 			continue
 		}
 		if strings.HasPrefix(upper, "FAIL:") || upper == "FAIL" {
 			explicitFail = true
-			if rest := strings.TrimSpace(line[min(len(line), 5):]); rest != "" {
+			if rest := strings.TrimSpace(plain[min(len(plain), 5):]); rest != "" {
 				defects = append(defects, rest)
 			}
 			continue
 		}
 		if strings.Contains(upper, "[MISSING]") || strings.Contains(upper, "[BUG]") ||
-			strings.Contains(upper, ": MISSING") || strings.Contains(upper, ": BUG") {
-			defects = append(defects, line)
+			strings.Contains(upper, ": MISSING") || strings.Contains(upper, ": BUG") ||
+			strings.Contains(upper, " - MISSING") || strings.Contains(upper, " - BUG") {
+			defects = append(defects, plain)
+			continue
+		}
+		if strings.Contains(upper, "[OK]") || strings.Contains(upper, ": OK") {
+			okCount++
 		}
 	}
 	if explicitFail && len(defects) == 0 {
 		defects = append(defects, trimmed)
 	}
-	return len(defects) == 0 && !explicitFail, defects
+	verified = explicitPass || explicitFail || okCount > 0 || len(defects) > 0
+	passed = verified && !explicitFail && len(defects) == 0
+	return passed, verified, defects
 }
