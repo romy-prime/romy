@@ -52,10 +52,10 @@ func TestQualityFirstModelAndPipeRanking(t *testing.T) {
 	}
 
 	// 32B on CPU must outrank 7B on CUDA, 1.5B on CUDA, and codellama on CUDA (quality > speed).
-	score32CPU := q32 + computePipeBonus("CPU", tier32)
-	score7CUDA := q7 + computePipeBonus("CUDA", tier7)
-	scoreSmallCUDA := qSmall + computePipeBonus("CUDA", tierSmall)
-	scoreLlamaCUDA := qCodeLlama + computePipeBonus("CUDA", "fast-7b")
+	score32CPU := q32 + computePipeBonus("CPU", tier32, 8)
+	score7CUDA := q7 + computePipeBonus("CUDA", tier7, 8)
+	scoreSmallCUDA := qSmall + computePipeBonus("CUDA", tierSmall, 8)
+	scoreLlamaCUDA := qCodeLlama + computePipeBonus("CUDA", "fast-7b", 8)
 
 	if !(score32CPU > score7CUDA && score7CUDA > scoreSmallCUDA && score7CUDA > scoreLlamaCUDA) {
 		t.Fatalf("expected quality-first order 32b(CPU)=%d > 7b(CUDA)=%d > 1.5b(CUDA)=%d & codellama(CUDA)=%d",

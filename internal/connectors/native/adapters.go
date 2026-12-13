@@ -331,7 +331,7 @@ func (a LlamaCPP) client() *http.Client { return clientOrDefault(a.HTTPClient) }
 
 // Builtins returns the built-in executable connector adapters.
 func Builtins() []connectors.Adapter {
-	return []connectors.Adapter{Ollama{}, LlamaCPP{}, ComfyUI{}}
+	return []connectors.Adapter{Ollama{}, LlamaCPP{}, ComfyUI{}, VLLM{}, SGLang{}}
 }
 
 func clientOrDefault(client *http.Client) *http.Client {

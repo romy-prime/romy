@@ -18,8 +18,23 @@ func TestBuiltinRegistryDescribesOllamaAndLlamaCPP(t *testing.T) {
 	if len(llama.Sources) == 0 {
 		t.Fatal("llama.cpp profile must identify its fact sources")
 	}
-	if len(registry.List()) != 3 {
-		t.Fatalf("expected three built-in definitions (comfyui, llama.cpp, ollama), got %d", len(registry.List()))
+	if len(registry.List()) != 5 {
+		t.Fatalf("expected five built-in definitions (comfyui, llama.cpp, ollama, sglang, vllm), got %d", len(registry.List()))
+	}
+	for _, id := range []string{"vllm", "sglang"} {
+		def, ok := registry.Get(id)
+		if !ok {
+			t.Fatalf("%s definition missing", id)
+		}
+		if len(def.Sources) == 0 {
+			t.Fatalf("%s profile must identify its fact sources", id)
+		}
+		if findOperation(def, "inference.chat").Bindings[0].Path != "/v1/chat/completions" {
+			t.Fatalf("%s chat mapping missing", id)
+		}
+		if findOperation(def, "resource.models.install").Support != SupportUnsupported {
+			t.Fatalf("%s install must not be represented as Ollama pull", id)
+		}
 	}
 	comfy, ok := registry.Get("comfyui")
 	if !ok {

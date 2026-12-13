@@ -17,6 +17,7 @@ import (
 	"romy/internal/app"
 	"romy/internal/config"
 	"romy/internal/connectors"
+	"romy/internal/connectors/native"
 	"romy/web"
 )
 
@@ -67,6 +68,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/connectors/{id}/inference/chat", s.generateConnectorChat)
 	s.mux.HandleFunc("POST /api/v1/connectors/{id}/inference/chat/stream", s.generateConnectorChatStream)
 	s.mux.HandleFunc("POST /api/v1/connectors/{id}/media/generate", s.generateConnectorImage)
+	s.mux.HandleFunc("GET /api/v1/connectors/{id}/loras", s.listConnectorLoRAs)
+	s.mux.HandleFunc("POST /api/v1/connectors/{id}/loras", s.applyConnectorLoRAs)
 	s.mux.HandleFunc("GET /api/v1/pipelines", s.listPipelines)
 	s.mux.HandleFunc("POST /api/v1/pipelines/execute", s.executePipeline)
 	s.mux.HandleFunc("POST /api/v1/pipelines/execute/stream", s.executePipelineStream)
@@ -639,6 +642,51 @@ func (s *Server) checkConnectorHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "observation": observation})
+}
+
+func (s *Server) listConnectorLoRAs(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	adapters, err := s.app.ListConnectorLoRAs(ctx, r.PathValue("id"))
+	if err != nil {
+		status := http.StatusBadGateway
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "not found") {
+			status = http.StatusNotFound
+		} else if strings.Contains(msg, "external") || strings.Contains(msg, "disabled") || strings.Contains(msg, "supported on") {
+			status = http.StatusConflict
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "adapters": adapters})
+}
+
+func (s *Server) applyConnectorLoRAs(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Adapters []native.LoRAAdapterState `json:"adapters"`
+	}
+	if err := decodeBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	adapters, err := s.app.ApplyConnectorLoRAs(ctx, r.PathValue("id"), req.Adapters)
+	if err != nil {
+		status := http.StatusBadGateway
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "not found") {
+			status = http.StatusNotFound
+		} else if strings.Contains(msg, "external") || strings.Contains(msg, "disabled") || strings.Contains(msg, "supported on") {
+			status = http.StatusConflict
+		} else if strings.Contains(msg, "invalid") {
+			status = http.StatusBadRequest
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "adapters": adapters})
 }
 
 func (s *Server) discoverConnectors(w http.ResponseWriter, r *http.Request) {

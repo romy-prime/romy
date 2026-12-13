@@ -161,11 +161,13 @@ func TestCoderChatMultiPipeArchitectModeStages(t *testing.T) {
 				joined += m.Content + "\n"
 			}
 			reply := "Implemented cleanly."
-			if strings.Contains(joined, "Extract a crisp 5-to-7 bullet technical specification") {
-				reply = "- Invariant 1: Handle empty dependency graph cleanly.\n- Invariant 2: Detect cycles and raise ValueError."
-			} else if strings.Contains(joined, "MULTI-PIPE ARCHITECT ENGINEERING CHECKLIST") {
+			if strings.Contains(joined, "Extract a crisp technical specification") {
+				reply = "1. REQUIREMENTS:\n- R1: Handle empty dependency graph cleanly.\n- R2: Detect cycles and raise ValueError."
+			} else if strings.Contains(joined, "strict senior code auditor") {
+				reply = "PASS"
+			} else if strings.Contains(joined, "MANDATORY IMPLEMENTATION BLUEPRINT") && strings.Contains(joined, "MULTI-PIPE ARCHITECT ENGINEERING CHECKLIST") {
 				seenSpecInCoder = true
-				reply = "Here is the complete dependency planner satisfying both checklist invariants."
+				reply = "Here is the complete dependency planner:\n```python\ndef plan(graph):\n    return []\n```"
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"message": map[string]any{"role": "assistant", "content": reply},
@@ -196,5 +198,31 @@ func TestCoderChatMultiPipeArchitectModeStages(t *testing.T) {
 	}
 	if !seenSpecInCoder {
 		t.Fatalf("expected Stage 2 spec checklist to be injected into Stage 3 heavy coder prompt")
+	}
+	foundAudit := false
+	for _, st := range resp.ArchitectStages {
+		if st.Stage == "audit" && st.OK {
+			foundAudit = true
+		}
+	}
+	if !foundAudit {
+		t.Fatalf("expected Stage 4 CUDA audit stage to pass, got %+v", resp.ArchitectStages)
+	}
+}
+
+func TestComputePipeBonusHardwareAdaptive(t *testing.T) {
+	// On an everyday 8 GB GPU: <=3B helpers prefer Vulkan iGPU, heavy 24B-32B stay on CPU.
+	if computePipeBonus("VULKAN", "small", 8) <= computePipeBonus("CUDA", "small", 8) {
+		t.Fatalf("expected <=3B small helpers to prefer Vulkan iGPU on 8 GB systems")
+	}
+	if computePipeBonus("CPU", "heavy-32b", 8) <= computePipeBonus("CUDA", "heavy-32b", 8) {
+		t.Fatalf("expected heavy-32b to prefer CPU over 8 GB CUDA to prevent VRAM thrashing")
+	}
+	if computePipeBonus("CUDA", "fast-7b", 8) <= computePipeBonus("VULKAN", "fast-7b", 8) {
+		t.Fatalf("expected fast-7b to prefer 8 GB CUDA over 2-CU Vulkan iGPU")
+	}
+	// On a 24 GB+ GPU: heavy 24B-32B automatically promote to CUDA.
+	if computePipeBonus("CUDA", "heavy-32b", 24) <= computePipeBonus("CPU", "heavy-32b", 24) {
+		t.Fatalf("expected heavy-32b to promote to CUDA when >=20 GiB VRAM is detected")
 	}
 }

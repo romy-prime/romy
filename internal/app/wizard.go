@@ -737,10 +737,13 @@ func (s *Service) buildWizardPipePlans(cfg config.Config, profile advisor.Hardwa
 			env["CUDA_VISIBLE_DEVICES"] = "0"
 		case "vulkan":
 			env["OLLAMA_VULKAN"] = "1"
+			env["CUDA_VISIBLE_DEVICES"] = "-1"
+			env["ROCR_VISIBLE_DEVICES"] = "-1"
 		case "cpu":
 			env["OLLAMA_NUM_GPU"] = "0"
-			env["CUDA_VISIBLE_DEVICES"] = ""
-			env["ROCR_VISIBLE_DEVICES"] = ""
+			env["OLLAMA_VULKAN"] = "0"
+			env["CUDA_VISIBLE_DEVICES"] = "-1"
+			env["ROCR_VISIBLE_DEVICES"] = "-1"
 		}
 
 		plans = append(plans, WizardPipePlan{

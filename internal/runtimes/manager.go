@@ -143,7 +143,7 @@ func (m *Manager) UpdateSettings(settings config.RuntimeSettings) error {
 		}
 		if runtime.Management == managementManaged {
 			if !isSupportedManagedProvider(backend.Provider) {
-				return fmt.Errorf("Romy-managed process supervision currently supports Ollama, llama.cpp, and ComfyUI runtimes; backend %q uses %q", backend.ID, backend.Provider)
+				return fmt.Errorf("Romy-managed process supervision currently supports Ollama, llama.cpp, ComfyUI, vLLM, and SGLang runtimes; backend %q uses %q", backend.ID, backend.Provider)
 			}
 			host, port, _, err := managedLocalEndpoint(backend.BaseURL)
 			if err != nil {
@@ -444,6 +444,16 @@ func (m *Manager) Start(ctx context.Context, backendID string) (ProviderStatus, 
 			return ProviderStatus{}, fmt.Errorf("runtime OLLAMA_HOST override %q does not match backend endpoint %q", configuredHost, endpoint)
 		}
 		env["OLLAMA_HOST"] = endpoint
+		// Enforce true CPU-only isolation when OLLAMA_NUM_GPU=0: Ollama/NVML can
+		// still claim an idle NVIDIA GPU if CUDA_VISIBLE_DEVICES is "" instead of "-1".
+		if strings.TrimSpace(env["OLLAMA_NUM_GPU"]) == "0" {
+			if v, ok := env["CUDA_VISIBLE_DEVICES"]; !ok || strings.TrimSpace(v) == "" {
+				env["CUDA_VISIBLE_DEVICES"] = "-1"
+			}
+			if v, ok := env["ROCR_VISIBLE_DEVICES"]; !ok || strings.TrimSpace(v) == "" {
+				env["ROCR_VISIBLE_DEVICES"] = "-1"
+			}
+		}
 	case "llama.cpp":
 		args, err = prepareLlamaCPPLaunch(host, port, args, registration.Environment, env)
 		if err != nil {
@@ -457,6 +467,12 @@ func (m *Manager) Start(ctx context.Context, backendID string) (ProviderStatus, 
 			return ProviderStatus{}, err
 		}
 		startupTimeout = 60 * time.Second
+	case "vllm", "sglang":
+		args, err = prepareOpenAIServerLaunch(host, port, args)
+		if err != nil {
+			return ProviderStatus{}, err
+		}
+		startupTimeout = 120 * time.Second
 	}
 	if registration.LogPath == "" {
 		registration.LogPath = filepath.Join(config.DefaultStateDir(), "runtime", backendID+".log")
@@ -644,7 +660,7 @@ func (m *Manager) statusFor(backend config.Backend, runtime config.ProviderRunti
 
 func isSupportedManagedProvider(provider string) bool {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "ollama", "llama.cpp", "comfyui":
+	case "ollama", "llama.cpp", "comfyui", "vllm", "sglang":
 		return true
 	default:
 		return false
@@ -654,7 +670,7 @@ func isSupportedManagedProvider(provider string) bool {
 func (m *Manager) providerResponds(ctx context.Context, provider, baseURL string) bool {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	operationID := "connector.version"
-	if provider == "llama.cpp" || provider == "comfyui" {
+	if provider == "llama.cpp" || provider == "comfyui" || provider == "vllm" || provider == "sglang" {
 		operationID = "connector.health"
 	}
 	operation, err := connectors.BuiltinEndpointRegistry().Resolve(
@@ -681,8 +697,8 @@ func (m *Manager) providerResponds(ctx context.Context, provider, baseURL string
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 	_ = resp.Body.Close()
-	if provider == "llama.cpp" {
-		// llama-server returns 503 while still loading the GGUF model and 200 when ready.
+	if provider == "llama.cpp" || provider == "vllm" || provider == "sglang" {
+		// OpenAI-compatible inference servers return 503 while loading weights and 200 when ready.
 		return resp.StatusCode == http.StatusOK
 	}
 	return resp.StatusCode >= 200 && resp.StatusCode < 300
@@ -797,10 +813,80 @@ func prepareLlamaCPPLaunch(host, port string, args []string, overrides, env map[
 			return nil, fmt.Errorf("llama.cpp models-dir %q is not an accessible directory", resolved)
 		}
 	}
+	// Validate optional speculative-decoding draft GGUF (-md / --model-draft / LLAMA_ARG_MODEL_DRAFT).
+	draftModel := ""
+	if v, ok := findFlagValue(args, "-md", "--model-draft"); ok {
+		draftModel = strings.TrimSpace(v)
+	}
+	if draftModel == "" && overrides != nil {
+		draftModel = strings.TrimSpace(overrides["LLAMA_ARG_MODEL_DRAFT"])
+	}
+	if draftModel != "" {
+		resolved, err := config.ExpandUserPath(draftModel)
+		if err != nil {
+			return nil, fmt.Errorf("llama.cpp draft model path %q: %w", draftModel, err)
+		}
+		info, statErr := os.Stat(resolved)
+		if statErr != nil || info.IsDir() {
+			return nil, fmt.Errorf("llama.cpp draft model file %q is not an accessible GGUF file", resolved)
+		}
+	}
+	// Validate any configured LoRA adapter GGUF paths (--lora / --lora-scaled).
+	for _, loraPath := range findAllFlagValues(args, "--lora", "--lora-scaled") {
+		resolved, err := config.ExpandUserPath(loraPath)
+		if err != nil {
+			return nil, fmt.Errorf("llama.cpp LoRA adapter path %q: %w", loraPath, err)
+		}
+		info, statErr := os.Stat(resolved)
+		if statErr != nil || info.IsDir() {
+			return nil, fmt.Errorf("llama.cpp LoRA adapter file %q is not an accessible file", resolved)
+		}
+	}
 	// Always set authoritative host/port in environment and CLI flags so
 	// llama-server binds strictly to backend.BaseURL regardless of version.
 	env["LLAMA_ARG_HOST"] = host
 	env["LLAMA_ARG_PORT"] = port
+	outArgs := append([]string(nil), args...)
+	if _, hasHost := findFlagValue(outArgs, "--host"); !hasHost {
+		outArgs = append(outArgs, "--host", host)
+	}
+	if _, hasPort := findFlagValue(outArgs, "--port"); !hasPort {
+		outArgs = append(outArgs, "--port", port)
+	}
+	return outArgs, nil
+}
+
+func findAllFlagValues(args []string, names ...string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		for _, name := range names {
+			if arg == name && i+1 < len(args) {
+				if v := strings.TrimSpace(args[i+1]); v != "" {
+					out = append(out, v)
+				}
+				i++
+				break
+			}
+			prefix := name + "="
+			if strings.HasPrefix(arg, prefix) {
+				if v := strings.TrimSpace(strings.TrimPrefix(arg, prefix)); v != "" {
+					out = append(out, v)
+				}
+				break
+			}
+		}
+	}
+	return out
+}
+
+func prepareOpenAIServerLaunch(host, port string, args []string) ([]string, error) {
+	if argHost, ok := findFlagValue(args, "--host"); ok && strings.TrimSpace(argHost) != host {
+		return nil, fmt.Errorf("runtime --host %q does not match backend host %q", argHost, host)
+	}
+	if argPort, ok := findFlagValue(args, "--port"); ok && strings.TrimSpace(argPort) != port {
+		return nil, fmt.Errorf("runtime --port %q does not match backend port %q", argPort, port)
+	}
 	outArgs := append([]string(nil), args...)
 	if _, hasHost := findFlagValue(outArgs, "--host"); !hasHost {
 		outArgs = append(outArgs, "--host", host)
@@ -837,7 +923,7 @@ func prepareComfyUILaunch(host, port string, args []string) ([]string, error) {
 
 func allowedEnvironmentKey(key string) bool {
 	key = strings.TrimSpace(key)
-	for _, prefix := range []string{"OLLAMA_", "LLAMA_", "COMFYUI_", "PYTORCH_", "TORCH_", "CUDA_", "ROCR_", "HIP_", "HSA_", "GGML_", "VK_", "VULKAN_"} {
+	for _, prefix := range []string{"OLLAMA_", "LLAMA_", "COMFYUI_", "VLLM_", "SGLANG_", "HF_", "HUGGING_FACE_", "PYTORCH_", "TORCH_", "CUDA_", "ROCR_", "HIP_", "HSA_", "GGML_", "VK_", "VULKAN_"} {
 		if strings.HasPrefix(key, prefix) {
 			return true
 		}

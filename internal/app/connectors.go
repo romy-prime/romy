@@ -10,6 +10,7 @@ import (
 
 	"romy/internal/config"
 	"romy/internal/connectors"
+	"romy/internal/connectors/native"
 )
 
 // ExecuteConnectorOperation is the Core dispatch boundary for native connector
@@ -231,4 +232,48 @@ func (s *Service) GenerateImage(ctx context.Context, backendID string, request c
 		return connectors.ImageGenerateResponse{}, fmt.Errorf("decode Romy media generation response: %w", err)
 	}
 	return response, nil
+}
+
+// ListConnectorLoRAs lists runtime LoRA adapters on a Romy-owned llama.cpp
+// connector instance. Non-owned external instances are rejected.
+func (s *Service) ListConnectorLoRAs(ctx context.Context, backendID string) ([]native.LoRAAdapterState, error) {
+	if s == nil {
+		return nil, errors.New("Romy Core service is not initialized")
+	}
+	backend, ok := s.GetBackend(backendID)
+	if !ok {
+		return nil, fmt.Errorf("connector instance %q not found", backendID)
+	}
+	if !backend.Enabled {
+		return nil, fmt.Errorf("connector instance %q is disabled", backendID)
+	}
+	if err := requireManagedBackend(s.Config.Snapshot(), backendID); err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(strings.TrimSpace(backend.Provider), "llama.cpp") {
+		return nil, fmt.Errorf("runtime LoRA adapter inspection is currently supported on Romy-owned llama.cpp connectors (got %q)", backend.Provider)
+	}
+	return (native.LlamaCPP{}).ListLoRAs(ctx, backend.BaseURL)
+}
+
+// ApplyConnectorLoRAs hot-swaps active LoRA adapter weights on a Romy-owned
+// llama.cpp connector instance without reloading the base GGUF model.
+func (s *Service) ApplyConnectorLoRAs(ctx context.Context, backendID string, updates []native.LoRAAdapterState) ([]native.LoRAAdapterState, error) {
+	if s == nil {
+		return nil, errors.New("Romy Core service is not initialized")
+	}
+	backend, ok := s.GetBackend(backendID)
+	if !ok {
+		return nil, fmt.Errorf("connector instance %q not found", backendID)
+	}
+	if !backend.Enabled {
+		return nil, fmt.Errorf("connector instance %q is disabled", backendID)
+	}
+	if err := requireManagedBackend(s.Config.Snapshot(), backendID); err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(strings.TrimSpace(backend.Provider), "llama.cpp") {
+		return nil, fmt.Errorf("runtime LoRA hot-swap is currently supported on Romy-owned llama.cpp connectors (got %q)", backend.Provider)
+	}
+	return (native.LlamaCPP{}).ApplyLoRAs(ctx, backend.BaseURL, updates)
 }

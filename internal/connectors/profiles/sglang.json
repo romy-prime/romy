@@ -1,0 +1,142 @@
+{
+  "id": "sglang",
+  "name": "SGLang inference server",
+  "category": "inference",
+  "definition_version": "1",
+  "description": "SGLang RadixAttention serving engine exposing health and OpenAI-compatible HTTP APIs for chat, completions, and structured generation.",
+  "integration_methods": [
+    "local-http-service",
+    "python-runtime"
+  ],
+  "protocols": [
+    "http-json",
+    "openai-compatible"
+  ],
+  "modalities": [
+    "text"
+  ],
+  "resources": [
+    "served-model"
+  ],
+  "operations": [
+    {
+      "id": "connector.health",
+      "support": "native",
+      "modality": "health",
+      "native_bindings": [
+        {
+          "protocol": "http-json",
+          "method": "GET",
+          "path": "/health"
+        }
+      ]
+    },
+    {
+      "id": "resource.models.list",
+      "support": "native",
+      "modality": "models",
+      "native_bindings": [
+        {
+          "protocol": "openai-compatible",
+          "method": "GET",
+          "path": "/v1/models",
+          "response_transform": "served-model-list-to-romy-resources",
+          "conditions": [
+            "Reports the served model exposed by the running SGLang server."
+          ]
+        }
+      ],
+      "limitations": [
+        "Reports only the currently served model, not every checkpoint on disk."
+      ]
+    },
+    {
+      "id": "inference.generate",
+      "support": "translated",
+      "modality": "text",
+      "request_schema": {
+        "id": "romy.inference.generate.request",
+        "version": "1"
+      },
+      "response_schema": {
+        "id": "romy.inference.generate.response",
+        "version": "1"
+      },
+      "native_bindings": [
+        {
+          "protocol": "openai-compatible",
+          "method": "POST",
+          "path": "/v1/completions",
+          "request_transform": "romy-generation-to-openai-completion",
+          "response_transform": "openai-completion-to-romy-generation"
+        }
+      ]
+    },
+    {
+      "id": "inference.chat",
+      "support": "translated",
+      "modality": "text",
+      "request_schema": {
+        "id": "romy.inference.chat.request",
+        "version": "1"
+      },
+      "response_schema": {
+        "id": "romy.inference.chat.response",
+        "version": "1"
+      },
+      "native_bindings": [
+        {
+          "protocol": "openai-compatible",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "request_transform": "romy-chat-to-openai-chat-completion",
+          "response_transform": "openai-chat-completion-to-romy-chat"
+        }
+      ]
+    },
+    {
+      "id": "inference.embed",
+      "support": "conditional",
+      "modality": "embeddings",
+      "native_bindings": [
+        {
+          "protocol": "openai-compatible",
+          "method": "POST",
+          "path": "/v1/embeddings",
+          "conditions": [
+            "Requires launching SGLang with --is-embedding and an embedding model."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "resource.models.install",
+      "support": "unsupported",
+      "modality": "models",
+      "limitations": [
+        "SGLang serves a model path configured at launch; no Ollama-style pull endpoint."
+      ]
+    },
+    {
+      "id": "resource.models.delete",
+      "support": "unsupported",
+      "modality": "models",
+      "limitations": [
+        "SGLang exposes no model deletion endpoint."
+      ]
+    }
+  ],
+  "limitations": [
+    "Requires GPU VRAM sized for the served model; does not perform llama.cpp-style CPU hybrid layer offload.",
+    "Structured output, speculative decoding, and tool calling depend on launch flags and model support."
+  ],
+  "sources": [
+    "https://docs.sglang.ai/backend/openai_api_completions.html"
+  ],
+  "lifecycle": {
+    "start": false,
+    "stop": false,
+    "install": false,
+    "update": false
+  }
+}

@@ -1,0 +1,144 @@
+{
+  "id": "vllm",
+  "name": "vLLM OpenAI-compatible server",
+  "category": "inference",
+  "definition_version": "1",
+  "description": "vLLM high-throughput PagedAttention inference server exposing health and OpenAI-compatible HTTP APIs, with optional multi-LoRA serving.",
+  "integration_methods": [
+    "local-http-service",
+    "python-runtime"
+  ],
+  "protocols": [
+    "http-json",
+    "openai-compatible"
+  ],
+  "modalities": [
+    "text"
+  ],
+  "resources": [
+    "served-model",
+    "lora-adapter"
+  ],
+  "operations": [
+    {
+      "id": "connector.health",
+      "support": "native",
+      "modality": "health",
+      "native_bindings": [
+        {
+          "protocol": "http-json",
+          "method": "GET",
+          "path": "/health"
+        }
+      ]
+    },
+    {
+      "id": "resource.models.list",
+      "support": "native",
+      "modality": "models",
+      "native_bindings": [
+        {
+          "protocol": "openai-compatible",
+          "method": "GET",
+          "path": "/v1/models",
+          "response_transform": "served-model-list-to-romy-resources",
+          "conditions": [
+            "Reports the active base model and any loaded LoRA adapter IDs exposed by the running vLLM server."
+          ]
+        }
+      ],
+      "limitations": [
+        "Reports only currently served model(s) and loaded LoRA adapters, not every model checkpoint on disk."
+      ]
+    },
+    {
+      "id": "inference.generate",
+      "support": "translated",
+      "modality": "text",
+      "request_schema": {
+        "id": "romy.inference.generate.request",
+        "version": "1"
+      },
+      "response_schema": {
+        "id": "romy.inference.generate.response",
+        "version": "1"
+      },
+      "native_bindings": [
+        {
+          "protocol": "openai-compatible",
+          "method": "POST",
+          "path": "/v1/completions",
+          "request_transform": "romy-generation-to-openai-completion",
+          "response_transform": "openai-completion-to-romy-generation"
+        }
+      ]
+    },
+    {
+      "id": "inference.chat",
+      "support": "translated",
+      "modality": "text",
+      "request_schema": {
+        "id": "romy.inference.chat.request",
+        "version": "1"
+      },
+      "response_schema": {
+        "id": "romy.inference.chat.response",
+        "version": "1"
+      },
+      "native_bindings": [
+        {
+          "protocol": "openai-compatible",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "request_transform": "romy-chat-to-openai-chat-completion",
+          "response_transform": "openai-chat-completion-to-romy-chat"
+        }
+      ]
+    },
+    {
+      "id": "inference.embed",
+      "support": "conditional",
+      "modality": "embeddings",
+      "native_bindings": [
+        {
+          "protocol": "openai-compatible",
+          "method": "POST",
+          "path": "/v1/embeddings",
+          "conditions": [
+            "Requires launching vLLM with an embedding-capable model."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "resource.models.install",
+      "support": "unsupported",
+      "modality": "models",
+      "limitations": [
+        "vLLM serves a configured local checkpoint or Hugging Face repo selected at launch; no Ollama-style pull endpoint."
+      ]
+    },
+    {
+      "id": "resource.models.delete",
+      "support": "unsupported",
+      "modality": "models",
+      "limitations": [
+        "vLLM exposes no model deletion endpoint."
+      ]
+    }
+  ],
+  "limitations": [
+    "Requires CUDA or ROCm GPU VRAM sized for the served model; does not perform llama.cpp-style partial CPU layer offload.",
+    "LoRA adapter hot-loading requires launching vLLM with --enable-lora and configuring VLLM_ALLOW_RUNTIME_LORA_UPDATING when dynamic loading is desired.",
+    "Structured outputs, tool calling, and multimodal inputs depend on the served model and launch flags."
+  ],
+  "sources": [
+    "https://docs.vllm.ai/en/latest/serving/openai_compatible_server.html"
+  ],
+  "lifecycle": {
+    "start": false,
+    "stop": false,
+    "install": false,
+    "update": false
+  }
+}

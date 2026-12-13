@@ -204,33 +204,115 @@ func classifyModelTier(model string) (tier string, qualityScore int) {
 	}
 }
 
-func computePipeBonus(computeTag, tier string) int {
+func computePipeBonus(computeTag, tier string, cudaVRAMGiB float64) int {
 	ct := strings.ToUpper(strings.TrimSpace(computeTag))
-	// Quality-first pipe affinity:
-	// Large 32B+ models belong on CPU (60 GiB RAM) or CUDA without VRAM thrash penalty;
-	// 7B/14B models fit cleanly in 8 GB CUDA VRAM.
-	if strings.HasPrefix(tier, "heavy-") {
+	// Universal hardware-adaptive pipe affinity across all GPU/iGPU/CPU tiers:
+	// - small (<=3B): prefer Vulkan iGPU so tiny helpers (Polish, routing, embeddings)
+	//   run at 10-23 tok/s with zero discrete GPU VRAM eviction and zero CPU load.
+	// - fast-7b / mid-14b: prefer CUDA when VRAM >= 5 GiB, else CPU; avoid 2-CU iGPU
+	//   compute starvation above 3B.
+	// - heavy-32b / heavy-70b: promote to CUDA automatically when detected CUDA VRAM
+	//   can hold the model cleanly (with headroom); otherwise stay on CPU so smaller
+	//   discrete GPUs (6-16 GB) never thrash VRAM with helper/spec stages.
+	switch tier {
+	case "small":
+		switch ct {
+		case "VULKAN":
+			return 26
+		case "CUDA":
+			return 22
+		case "CPU":
+			return 14
+		default:
+			return 10
+		}
+	case "heavy-70b":
+		if cudaVRAMGiB >= 44 {
+			switch ct {
+			case "CUDA":
+				return 28
+			case "CPU":
+				return 24
+			case "VULKAN":
+				return 8
+			default:
+				return 10
+			}
+		}
 		switch ct {
 		case "CPU":
-			return 26 // Full RAM headroom for 32B/70B heavy coding models
+			return 26
 		case "CUDA":
-			return 24
+			return 20
 		case "VULKAN":
-			return 16
+			return 8
 		default:
-			return 12
+			return 10
+		}
+	case "heavy-32b":
+		if cudaVRAMGiB >= 20 {
+			switch ct {
+			case "CUDA":
+				return 28
+			case "CPU":
+				return 24
+			case "VULKAN":
+				return 8
+			default:
+				return 10
+			}
+		}
+		switch ct {
+		case "CPU":
+			return 26
+		case "CUDA":
+			return 22
+		case "VULKAN":
+			return 8
+		default:
+			return 10
+		}
+	default: // fast-7b, mid-14b
+		if cudaVRAMGiB > 0 && cudaVRAMGiB < 5 {
+			switch ct {
+			case "CPU":
+				return 24
+			case "CUDA":
+				return 20
+			case "VULKAN":
+				return 12
+			default:
+				return 10
+			}
+		}
+		switch ct {
+		case "CUDA":
+			return 26
+		case "CPU":
+			return 18
+		case "VULKAN":
+			return 10
+		default:
+			return 10
 		}
 	}
-	switch ct {
-	case "CUDA":
-		return 24
-	case "VULKAN":
-		return 18
-	case "CPU":
-		return 16
-	default:
-		return 10
+}
+
+func (s *Service) detectedCUDAVRAMGiB(ctx context.Context) float64 {
+	if s == nil {
+		return 0
 	}
+	hw := s.Hardware(ctx)
+	var maxBytes uint64
+	for _, g := range hw.GPUs {
+		v := strings.ToLower(g.Vendor + " " + g.Driver + " " + g.RuntimeName)
+		if strings.Contains(v, "nvidia") || strings.Contains(v, "cuda") {
+			if g.VRAMTotalBytes > maxBytes {
+				maxBytes = g.VRAMTotalBytes
+			}
+		}
+	}
+	return float64(maxBytes) / float64(1024*1024*1024)
 }
 
 // CoderPools inspects all connection pools via Romy's Orchestrator for `code.assist`,
@@ -275,6 +357,7 @@ func (s *Service) CoderPools(ctx context.Context) CoderPoolSummary {
 		var suitable []scored
 		var unsuitable []PipelineCandidate
 
+		cudaVRAMGiB := s.detectedCUDAVRAMGiB(ctx)
 		for _, c := range cands {
 			if !c.Suitable || c.Model == "" {
 				unsuitable = append(unsuitable, c)
@@ -282,7 +365,7 @@ func (s *Service) CoderPools(ctx context.Context) CoderPoolSummary {
 			}
 			seenBackends[c.BackendID] = true
 			tier, qScore := classifyModelTier(c.Model)
-			total := qScore + computePipeBonus(c.ComputeTag, tier)
+			total := qScore + computePipeBonus(c.ComputeTag, tier, cudaVRAMGiB)
 			if sr, ok := smokeMap[c.BackendID+"::"+c.Model]; ok {
 				if sr.Usable {
 					// Quality-first weighting: real executed unit-test score dominates (zero speed bias!)
@@ -567,6 +650,25 @@ var (
 // pickPromptHelperTarget chooses a fast, responsive local LLM (preferring GPU / Coach / chat.general)
 // to rewrite & clarify user prompts without stalling on a 32B CPU coder model.
 func (s *Service) pickPromptHelperTarget(evals []PipelineEvaluation) (backendID, model, computeTag string) {
+	// 1. Prefer a lightweight <=3B helper on Vulkan iGPU first (measured 10-23 tok/s
+	// with zero discrete GPU VRAM eviction and zero CPU contention!).
+	for _, wantPipe := range []string{"chat.general", "text.proofread", "code.assist"} {
+		for _, ev := range evals {
+			if ev.Pipeline.ID != wantPipe {
+				continue
+			}
+			for i := range ev.Candidates {
+				c := &ev.Candidates[i]
+				if !c.Suitable || c.Model == "" || looksLikeGrammarOnlyModel(c.Model) {
+					continue
+				}
+				tier, _ := classifyModelTier(c.Model)
+				if strings.EqualFold(c.ComputeTag, "VULKAN") && tier == "small" {
+					return c.BackendID, c.Model, c.ComputeTag
+				}
+			}
+		}
+	}
 	if bid, mod := s.pickCoachClassifierTarget(evals); bid != "" && mod != "" {
 		return bid, mod, s.computeTagForBackend(bid)
 	}
@@ -575,7 +677,7 @@ func (s *Service) pickPromptHelperTarget(evals []PipelineEvaluation) (backendID,
 			if ev.Pipeline.ID != wantPipe {
 				continue
 			}
-			// Prefer fast GPU models first so the polish button feels snappy
+			// Fall back to fast CUDA helper models before CPU
 			var fallback *PipelineCandidate
 			for i := range ev.Candidates {
 				c := &ev.Candidates[i]
@@ -583,7 +685,7 @@ func (s *Service) pickPromptHelperTarget(evals []PipelineEvaluation) (backendID,
 					continue
 				}
 				tier, _ := classifyModelTier(c.Model)
-				if (strings.EqualFold(c.ComputeTag, "CUDA") || strings.EqualFold(c.ComputeTag, "VULKAN")) && !strings.HasPrefix(tier, "heavy-") {
+				if strings.EqualFold(c.ComputeTag, "CUDA") && !strings.HasPrefix(tier, "heavy-") {
 					return c.BackendID, c.Model, c.ComputeTag
 				}
 				if fallback == nil {
@@ -882,8 +984,11 @@ func (s *Service) CoderChatStream(ctx context.Context, req CoderChatRequest, emi
 			t0 := time.Now()
 			specCtx, specCancel := context.WithTimeout(ctx, 180*time.Second)
 			var specPrompt strings.Builder
-			specPrompt.WriteString("Extract a crisp 5-to-7 bullet technical specification & edge-case checklist (NO full code) for the senior engineer implementing this request.\n")
-			specPrompt.WriteString("Focus on contracts, data structures, failure/edge cases, concurrency/safety invariants, and concrete verification tests.\n\n")
+			specPrompt.WriteString("Extract a crisp technical specification & implementation blueprint (NO full code) for the senior engineer implementing this request.\n")
+			specPrompt.WriteString("Structure your blueprint into exactly 3 concise sections:\n")
+			specPrompt.WriteString("1. REQUIREMENTS (R1..Rn): List EVERY explicit feature, subcommand, CLI behavior, interactive prompt, file path rule, and constraint requested by the user — omit NOTHING.\n")
+			specPrompt.WriteString("2. PARSING & FILE CONTRACTS: Specify exact parsing rules (operators, version/slot stripping, flags, validation), exact file syntax for each target file, directory creation (exist_ok=True), and clean non-destructive read-modify-write behavior.\n")
+			specPrompt.WriteString("3. FORBIDDEN BUGS: List 4-6 concrete anti-patterns the implementer MUST avoid (e.g., never open('a') to append overrides, never drop unrelated lines when rewriting, never crash on missing parent directories, never omit promised commands).\n\n")
 			if recalledBlock != "" {
 				specPrompt.WriteString("RELEVANT KNOWLEDGE BASE CONTEXT:\n")
 				specPrompt.WriteString(truncateStr(recalledBlock, 2200))
@@ -896,7 +1001,7 @@ func (s *Service) CoderChatStream(ctx context.Context, req CoderChatRequest, emi
 			specPrompt.WriteString(prompt)
 
 			temp := 0.1
-			maxTok := 900
+			maxTok := 1100
 			specResp, specErr := s.GenerateChat(specCtx, specBackend, connectors.ChatRequest{
 				Model:       specModel,
 				Temperature: &temp,
@@ -1027,6 +1132,20 @@ To edit the shared Canvas directly, you may also emit:
 			continue
 		}
 		msgs = append(msgs, connectors.ChatMessage{Role: role, Content: hm.Content})
+	}
+	// In Architect Mode, attach the Stage 2 blueprint directly onto the final user
+	// turn sent to the Heavy Coder (without mutating saved chat history) so large
+	// coding models adhere strictly to every numbered requirement and anti-pattern guard.
+	if architectSpec != "" && len(msgs) > 0 {
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].Role == "user" {
+				msgs[i].Content = fmt.Sprintf(
+					"USER REQUEST:\n%s\n\nMANDATORY IMPLEMENTATION BLUEPRINT (satisfy EVERY numbered requirement R1..Rn, EVERY parsing/file contract, and EVERY forbidden-bug guard — emit complete, runnable code with zero omitted commands or placeholders):\n%s",
+					msgs[i].Content, architectSpec,
+				)
+				break
+			}
+		}
 	}
 
 	var finalReply string
@@ -1328,6 +1447,116 @@ To edit the shared Canvas directly, you may also emit:
 				})
 			}
 		}
+	} else if req.ArchitectMode && verifyCmd == "" && architectSpec != "" && ctx.Err() == nil && strings.Contains(finalReply, "```") {
+		// Stage 4 (Standalone Architect Mode): Fast safe syntax check + CUDA Requirements Audit
+		// catches missing subcommands, broken parsers, and destructive file-rewrite bugs even
+		// when no project folder or shell verify_command is configured.
+		auditBackend, auditModel, auditTag := s.pickArchitectSpecTarget(ctx, pools, evals)
+		if auditBackend != "" && auditModel != "" {
+			sendEv(CoderStreamEvent{
+				Event:   "stage",
+				Stage:   "audit",
+				Model:   auditModel,
+				Backend: auditBackend,
+				Label:   fmt.Sprintf("🔎 Stage 4: Auditing code against blueprint via %s [%s]…", auditModel, nonEmptyCoder(auditTag, "fast")),
+			})
+			aStart := time.Now()
+			var defects []string
+			if pyErr := checkPythonCodeBlocksSyntax(ctx, finalReply); pyErr != "" {
+				defects = append(defects, "Python syntax error: "+pyErr)
+			}
+			auditCtx, auditCancel := context.WithTimeout(ctx, 120*time.Second)
+			var auditPrompt strings.Builder
+			auditPrompt.WriteString("You are a strict senior code auditor. Check the CANDIDATE IMPLEMENTATION against EVERY requirement in the BLUEPRINT.\n")
+			auditPrompt.WriteString("If every requirement R1..Rn is genuinely implemented cleanly with valid parsing, file syntax, and no destructive bugs, respond with ONLY:\nPASS\n")
+			auditPrompt.WriteString("Otherwise respond with:\nFAIL:\n- <concise concrete defect 1>\n- <concise concrete defect 2>\n(List ONLY real missing features or logic/parsing/file bugs — never nitpick style.)\n\n")
+			auditPrompt.WriteString("BLUEPRINT:\n")
+			auditPrompt.WriteString(truncateStr(architectSpec, 2800))
+			auditPrompt.WriteString("\n\nCANDIDATE IMPLEMENTATION:\n")
+			auditPrompt.WriteString(truncateStr(finalReply, 9000))
+			temp := 0.05
+			maxTok := 450
+			auditResp, auditErr := s.GenerateChat(auditCtx, auditBackend, connectors.ChatRequest{
+				Model:       auditModel,
+				Temperature: &temp,
+				MaxTokens:   &maxTok,
+				KeepAlive:   "15s",
+				Messages:    []connectors.ChatMessage{{Role: "user", Content: auditPrompt.String()}},
+			})
+			auditCancel()
+			aMS := time.Since(aStart).Milliseconds()
+			if auditErr == nil {
+				verdict := strings.TrimSpace(thinkTagRe.ReplaceAllString(auditResp.Message.Content, ""))
+				upper := strings.ToUpper(verdict)
+				if strings.HasPrefix(upper, "FAIL") {
+					defects = append(defects, strings.TrimSpace(strings.TrimPrefix(verdict, "FAIL:")))
+				}
+			}
+			if len(defects) == 0 && auditErr == nil {
+				summary := fmt.Sprintf("Passed %s [%s] blueprint audit & syntax check (%.1fs)", auditModel, nonEmptyCoder(auditTag, "fast"), float64(aMS)/1000.0)
+				architectStages = append(architectStages, ArchitectStage{
+					Stage:      "audit",
+					Label:      "CUDA Audit",
+					BackendID:  auditBackend,
+					Model:      auditModel,
+					ComputeTag: auditTag,
+					Summary:    summary,
+					OK:         true,
+					LatencyMS:  aMS,
+				})
+				te := coder.ToolEvent{Tool: "architect_audit", Summary: summary, OK: true}
+				allTools = append(allTools, te)
+				sendEv(CoderStreamEvent{Event: "tool", Tool: &te})
+			} else if len(defects) > 0 && ctx.Err() == nil {
+				defectReport := strings.Join(defects, "\n")
+				auditSummary := fmt.Sprintf("%s [%s] flagged defects — running surgical self-heal (%.1fs)", auditModel, nonEmptyCoder(auditTag, "fast"), float64(aMS)/1000.0)
+				architectStages = append(architectStages, ArchitectStage{
+					Stage:      "audit",
+					Label:      "CUDA Audit",
+					BackendID:  auditBackend,
+					Model:      auditModel,
+					ComputeTag: auditTag,
+					Summary:    auditSummary,
+					Preview:    truncateStr(defectReport, 320),
+					OK:         false,
+					LatencyMS:  aMS,
+				})
+				te := coder.ToolEvent{Tool: "architect_audit", Args: truncateStr(defectReport, 400), Summary: auditSummary, OK: false}
+				allTools = append(allTools, te)
+				sendEv(CoderStreamEvent{Event: "tool", Tool: &te})
+
+				hStart := time.Now()
+				sendEv(CoderStreamEvent{Event: "delta", Delta: "\n\n---\n### 🩹 Architect Self-Heal (Fixing Audited Defects)\n\n", Model: chosenModel, Backend: chosenBackend})
+				healMsgs := append(append([]connectors.ChatMessage{}, msgs...),
+					connectors.ChatMessage{Role: "assistant", Content: finalReply},
+					connectors.ChatMessage{
+						Role: "user",
+						Content: fmt.Sprintf(
+							"CODE AUDIT FAILED with these concrete defects:\n%s\n\nRewrite the COMPLETE, corrected, directly runnable code fixing EVERY single defect above while keeping all working parts intact.",
+							truncateStr(defectReport, 2600),
+						),
+					},
+				)
+				if healReply, hErr := runSynthesisStep(healMsgs, "🩹 Stage 4b: Self-healing with"); hErr == nil && strings.TrimSpace(healReply) != "" {
+					finalReply = healReply
+					hMS := time.Since(hStart).Milliseconds()
+					healOK := checkPythonCodeBlocksSyntax(ctx, finalReply) == ""
+					healSummary := fmt.Sprintf("Self-healed audited defects via %s (%.1fs)", chosenModel, float64(hMS)/1000.0)
+					architectStages = append(architectStages, ArchitectStage{
+						Stage:     "self_heal",
+						Label:     "Audit Self-Heal",
+						BackendID: chosenBackend,
+						Model:     chosenModel,
+						Summary:   healSummary,
+						OK:        healOK,
+						LatencyMS: hMS,
+					})
+					hte := coder.ToolEvent{Tool: "architect_heal", Summary: healSummary, OK: healOK}
+					allTools = append(allTools, hte)
+					sendEv(CoderStreamEvent{Event: "tool", Tool: &hte})
+				}
+			}
+		}
 	}
 
 	// Capture turn into Layer 1 Transient Context so romy-learn can distill durable
@@ -1549,4 +1778,38 @@ func formatWebBridgeHits(res webacquire.WebBridgeResult) string {
 		b.WriteString("\n   " + strings.TrimSpace(h.Snippet) + "\n")
 	}
 	return b.String()
+}
+
+var pythonFenceBlockRe = regexp.MustCompile("(?s)```(?:python|py)\\s*\\n(.*?)```")
+
+// checkPythonCodeBlocksSyntax safely AST-parses any fenced ```python code blocks
+// via isolated `python3 -I` (zero code execution). Returns "" when valid or when
+// python3 is unavailable / no Python blocks exist.
+func checkPythonCodeBlocksSyntax(ctx context.Context, markdown string) string {
+	matches := pythonFenceBlockRe.FindAllStringSubmatch(markdown, -1)
+	if len(matches) == 0 {
+		return ""
+	}
+	if _, err := exec.LookPath("python3"); err != nil {
+		return ""
+	}
+	for i, m := range matches {
+		src := strings.TrimSpace(m[1])
+		if src == "" {
+			continue
+		}
+		pCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		cmd := exec.CommandContext(pCtx, "python3", "-I", "-c", "import ast, sys; ast.parse(sys.stdin.read())")
+		cmd.Stdin = strings.NewReader(src)
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if err != nil {
+			detail := strings.TrimSpace(string(out))
+			if detail == "" {
+				detail = err.Error()
+			}
+			return fmt.Sprintf("code block #%d: %s", i+1, truncateStr(detail, 260))
+		}
+	}
+	return ""
 }
