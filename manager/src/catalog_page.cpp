@@ -101,7 +101,7 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     // Resizable vertical splitter between Curated Catalog (top) and Ollama Library Search (bottom)
     splitter_ = new QSplitter(Qt::Vertical, this);
     splitter_->setChildrenCollapsible(true);
-    splitter_->setHandleWidth(9);
+    splitter_->setHandleWidth(6);
 
     // Hardware-Gated Curated Sources Catalog
     auto *catGroup = new QGroupBox(tr("Hardware-Gated Sources Catalog (Models, Apps && Tools)"), splitter_);

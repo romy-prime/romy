@@ -209,8 +209,8 @@ void MainWindow::applyTheme()
         "QTabWidget::pane { border: 1px solid #1e293b; border-radius: 7px; background-color: #0b1120; }"
         "QTabBar::tab { background-color: #0f172a; color: #94a3b8; padding: 7px 13px; margin-right: 3px; border-top-left-radius: 6px; border-top-right-radius: 6px; font-weight: 600; }"
         "QTabBar::tab:selected { background-color: #1e293b; color: #38bdf8; }"
-        "QSplitter::handle:vertical { background: #1e293b; border-top: 1px solid #334155; border-bottom: 1px solid #334155; border-radius: 3px; margin: 2px 36px; }"
-        "QSplitter::handle:vertical:hover { background: #38bdf8; border-color: #7dd3fc; }"
+        "QSplitter::handle { background-color: #1e293b; border-radius: 3px; }"
+        "QSplitter::handle:hover { background-color: #38bdf8; }"
         "QStatusBar { background-color: #0f172a; color: #94a3b8; border-top: 1px solid #1e293b; }"
     ));
 }
@@ -542,7 +542,7 @@ QWidget *MainWindow::buildBackendsPage()
 
     auto *splitter = new QSplitter(Qt::Vertical, page);
     splitter->setChildrenCollapsible(true);
-    splitter->setHandleWidth(9);
+    splitter->setHandleWidth(6);
 
     auto *backendsPane = new QWidget(splitter);
     auto *backendsPaneLayout = new QVBoxLayout(backendsPane);

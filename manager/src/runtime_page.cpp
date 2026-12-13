@@ -73,7 +73,7 @@ RuntimePage::RuntimePage(CoreApiClient *api, QWidget *parent)
 
     auto *splitter = new QSplitter(Qt::Vertical, this);
     splitter->setChildrenCollapsible(true);
-    splitter->setHandleWidth(9);
+    splitter->setHandleWidth(6);
 
     auto *topPane = new QWidget(splitter);
     auto *topLayout = new QVBoxLayout(topPane);

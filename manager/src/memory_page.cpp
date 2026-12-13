@@ -164,6 +164,7 @@ QWidget *MemoryPage::buildKnowledgeBuilderTab(QWidget *parent)
     root->setContentsMargins(6, 8, 6, 6);
 
     auto *splitter = new QSplitter(Qt::Horizontal, page);
+    splitter->setHandleWidth(6);
 
     // LEFT: Curated Topic Knowledge Bases
     auto *leftBox = new QGroupBox(tr("Topic Knowledge Bases"), splitter);
@@ -229,11 +230,12 @@ QWidget *MemoryPage::buildKnowledgeBuilderTab(QWidget *parent)
 
     kbTable_ = new QTableWidget(rightBox);
     setupTable(kbTable_, {tr("Title"), tr("Topic"), tr("Version"), tr("Source"), tr("Excerpt")});
-    kbTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    kbTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
     kbTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     kbTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
     kbTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
     kbTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
+    kbTable_->setColumnWidth(0, 280);
     connect(kbTable_, &QTableWidget::itemSelectionChanged, this, [this]() {
         const bool has = !selectedDocId().isEmpty();
         editDocBtn_->setEnabled(has);
