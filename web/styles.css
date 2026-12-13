@@ -875,8 +875,8 @@ tr:last-child td { border-bottom: none; }
   display: flex;
   flex-direction: column;
   height: calc(100vh - 104px);
-  max-width: 980px;
-  margin: 0 auto;
+  max-width: none;
+  margin: 0;
   width: 100%;
 }
 
@@ -2789,9 +2789,9 @@ body:has(.view-coder.active) {
 .coder-approvals {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   gap: 8px;
-  padding: 10px 24px;
+  padding: 10px 16px;
   border-bottom: 1px solid #1e293b;
   max-height: 250px;
   overflow-y: auto;
@@ -2800,7 +2800,7 @@ body:has(.view-coder.active) {
 }
 .coder-approvals > * {
   width: 100%;
-  max-width: 960px;
+  max-width: none;
 }
 .coder-approval-card {
   padding: 8px;
@@ -2852,15 +2852,15 @@ body:has(.view-coder.active) {
   margin-top: 4px;
 }
 .coder-chat-log {
-  padding: 16px 24px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
   gap: 14px;
-  align-items: center;
+  align-items: stretch;
 }
 .coder-msg {
   width: 100%;
-  max-width: 960px;
+  max-width: none;
   padding: 12px 16px;
   border-radius: 10px;
   font-size: 14px;
@@ -2903,15 +2903,15 @@ body:has(.view-coder.active) {
 }
 .coder-chat-composer {
   border-top: 1px solid #1e293b;
-  padding: 10px 24px 12px;
+  padding: 10px 16px 12px;
   display: flex;
-  justify-content: center;
+  justify-content: stretch;
   background: #0b1220;
   flex-shrink: 0;
 }
 .coder-chat-composer-inner {
   width: 100%;
-  max-width: 960px;
+  max-width: none;
   display: flex;
   flex-direction: column;
   gap: 8px;
