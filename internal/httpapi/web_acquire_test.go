@@ -240,6 +240,11 @@ func TestCredentialsAndWebAcquireHTTPAPI(t *testing.T) {
 		t.Fatalf("split-tunnel-batch leaked private keys in API response!")
 	}
 
+	connRes := doJSON(http.MethodPost, "/api/v1/network/wireguard/connect", map[string]any{"all": true})
+	if connRes.Code != http.StatusOK || !strings.Contains(connRes.Body.String(), `"ok":true`) {
+		t.Fatalf("POST connect failed: %d %s", connRes.Code, connRes.Body.String())
+	}
+
 	tdRes := doJSON(http.MethodPost, "/api/v1/network/wireguard/teardown", map[string]any{"all": true})
 	if tdRes.Code != http.StatusOK {
 		t.Fatalf("POST teardown failed: %d %s", tdRes.Code, tdRes.Body.String())

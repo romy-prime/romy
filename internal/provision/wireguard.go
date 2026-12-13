@@ -23,6 +23,7 @@ const (
 
 var managedWGConfRe = regexp.MustCompile(`^(romy-wg[0-9]{1,2})\.conf$`)
 var managedWGRemoveRe = regexp.MustCompile(`^remove-(romy-wg[0-9]{1,2})\.req$`)
+var managedWGConnectRe = regexp.MustCompile(`^connect-(romy-wg[0-9]{1,2})\.req$`)
 
 // WireGuardSyncReport summarizes one `romy-provision wg-sync` execution.
 type WireGuardSyncReport struct {
@@ -89,7 +90,9 @@ func SyncWireGuard(ctx context.Context, opts SyncWireGuardOptions) WireGuardSync
 
 	replaceAll := false
 	removeAll := false
+	connectAll := false
 	toRemove := map[string]bool{}
+	toConnect := map[string]bool{}
 	stagedConfs := map[string]string{} // iface -> path
 
 	for _, e := range entries {
@@ -103,9 +106,14 @@ func SyncWireGuard(ctx context.Context, opts SyncWireGuardOptions) WireGuardSync
 			replaceAll = true
 		case name == "remove-all.req":
 			removeAll = true
+		case name == "connect-all.req":
+			connectAll = true
 		case managedWGRemoveRe.MatchString(name):
 			m := managedWGRemoveRe.FindStringSubmatch(name)
 			toRemove[m[1]] = true
+		case managedWGConnectRe.MatchString(name):
+			m := managedWGConnectRe.FindStringSubmatch(name)
+			toConnect[m[1]] = true
 		case managedWGConfRe.MatchString(name):
 			m := managedWGConfRe.FindStringSubmatch(name)
 			stagedConfs[m[1]] = fullPath
@@ -220,6 +228,52 @@ func SyncWireGuard(ctx context.Context, opts SyncWireGuardOptions) WireGuardSync
 		rep.Activated = append(rep.Activated, iface)
 	}
 
+	// 3. Process connect/reconnect requests for existing installed /etc/wireguard/romy-wg*.conf files
+	// without deleting or re-importing configs.
+	if connectAll {
+		if existing, err := os.ReadDir(targetDir); err == nil {
+			for _, e := range existing {
+				if m := managedWGConfRe.FindStringSubmatch(e.Name()); len(m) == 2 {
+					iface := m[1]
+					if !toRemove[iface] && stagedConfs[iface] == "" {
+						toConnect[iface] = true
+					}
+				}
+			}
+		}
+		_ = os.Remove(filepath.Join(stagingDir, "connect-all.req"))
+	}
+	connectList := make([]string, 0, len(toConnect))
+	for iface := range toConnect {
+		_ = os.Remove(filepath.Join(stagingDir, "connect-"+iface+".req"))
+		if !toRemove[iface] && stagedConfs[iface] == "" {
+			connectList = append(connectList, iface)
+		}
+	}
+	sort.Strings(connectList)
+	for _, iface := range connectList {
+		targetPath := filepath.Join(targetDir, iface+".conf")
+		raw, err := os.ReadFile(targetPath)
+		if err != nil {
+			rep.Errors = append(rep.Errors, fmt.Sprintf("connect %s: missing %s (%v)", iface, targetPath, err))
+			rep.OK = false
+			continue
+		}
+		if err := webacquire.ValidateSplitTunnelConfig(string(raw)); err != nil {
+			rep.Errors = append(rep.Errors, fmt.Sprintf("connect %s: %v", iface, err))
+			rep.OK = false
+			continue
+		}
+		if !opts.SkipWGQuick {
+			teardownManagedInterface(ctx, iface)
+			if err := runWGQuick(ctx, "up", iface); err != nil {
+				rep.Errors = append(rep.Errors, fmt.Sprintf("wg-quick up %s: %v", iface, err))
+				rep.OK = false
+				continue
+			}
+		}
+		rep.Activated = append(rep.Activated, iface)
+	}
 	rep.CompletedAt = time.Now().UTC()
 	switch {
 	case len(rep.Errors) > 0:
@@ -230,6 +284,8 @@ func SyncWireGuard(ctx context.Context, opts SyncWireGuardOptions) WireGuardSync
 		rep.Message = fmt.Sprintf("Activated %d split-tunnel route(s): %s (workstation default route untouched).", len(rep.Activated), strings.Join(rep.Activated, ", "))
 	case len(rep.Removed) > 0:
 		rep.Message = fmt.Sprintf("Tore down and removed %d split-tunnel route(s): %s.", len(rep.Removed), strings.Join(rep.Removed, ", "))
+	case connectAll && len(connectList) == 0 && len(stagedConfs) == 0:
+		rep.Message = "No installed /etc/wireguard/romy-wg*.conf files found to connect."
 	default:
 		rep.Message = "WireGuard staging processed with no changes."
 	}

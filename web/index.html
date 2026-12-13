@@ -88,6 +88,9 @@
           <button class="icon-btn hidden" id="sidebar-expand-btn" type="button" title="Show conversations" aria-label="Show conversations">☰</button>
           <div class="workspace-switcher" id="workspace-switcher" role="tablist" aria-label="Workspace">
             <button type="button" class="ws-tab active" data-view="studio" role="tab" aria-selected="true">✦ Chat</button>
+            <button type="button" class="ws-tab" data-view="coder" role="tab" aria-selected="false">
+              💻 Code &amp; Canvas
+            </button>
             <button type="button" class="ws-tab" data-view="kb" role="tab" aria-selected="false">
               ◈ Knowledge Bases
               <span class="ws-tab-count" id="topbar-kb-count">0</span>
@@ -645,6 +648,7 @@
                 <div class="connector-pills">
                   <span class="pill pill-unknown" id="conn-wg-autosync-badge">auto-sync: off</span>
                   <span class="pill pill-ok" id="conn-wg-pool-badge">0 UP</span>
+                  <button type="button" class="btn btn-primary btn-sm" id="conn-wg-connect-all-btn" title="Bring up / reconnect all installed /etc/wireguard/romy-wg*.conf split-tunnel routes">⚡ Connect All</button>
                   <button type="button" class="btn btn-danger btn-sm" id="conn-wg-reset-all-btn" title="Tear down and clean up all romy-wg* routes">Reset All romy-wg*</button>
                 </div>
               </div>
@@ -1872,6 +1876,158 @@
               <span class="muted small" id="runtime-mode-badge"></span>
             </div>
             <div id="runtime-body"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- CHAT-FIRST DESIGN & CODE WORKSPACE (WITH OPTIONAL SHARED CANVAS + PROJECT/GIT DRAWERS) -->
+      <section class="view view-coder" id="view-coder">
+        <div class="coder-toolbar">
+          <div class="coder-toolbar-group">
+            <label class="muted small" for="coder-workspace-input">Project:</label>
+            <input type="text" id="coder-workspace-input" list="coder-recent-workspaces" class="coder-input" placeholder="/home/h3x/src/romy" style="width:240px;" />
+            <datalist id="coder-recent-workspaces"></datalist>
+            <button type="button" class="btn btn-sm btn-primary" id="coder-lock-workspace-btn">📂 Lock Folder</button>
+            <button type="button" class="btn btn-sm coder-toggle-btn" id="coder-toggle-project-btn" title="Show or hide Project Files, Search &amp; Git/GitHub drawer">📁 Project &amp; Git</button>
+            <button type="button" class="btn btn-sm coder-toggle-btn" id="coder-toggle-canvas-btn" title="Show or hide Shared Document Canvas (synced live with VS Code &amp; LLM)">📄 Shared Canvas</button>
+          </div>
+          <div class="coder-toolbar-group">
+            <label class="muted small" for="coder-model-select">Orchestrator:</label>
+            <select id="coder-model-select" class="coder-select" style="max-width:290px;">
+              <option value="">Auto Orchestrator · Best Code Model</option>
+            </select>
+            <button type="button" class="btn btn-sm" id="coder-smoketest-btn" title="Run executed Python coding-quality benchmark across CUDA, Vulkan &amp; CPU pools">🧪 Benchmark</button>
+            <span class="pill pill-unknown" id="coder-webbridge-pill">🌐 WebBridge: checking…</span>
+            <span class="pill pill-unknown" id="coder-agent-mode-pill">⚡ Agent: probing…</span>
+          </div>
+          <div class="coder-toolbar-status muted small" id="coder-status-msg"></div>
+        </div>
+
+        <div class="coder-grid">
+          <!-- OPTIONAL LEFT DRAWER: PROJECT FILES / SEARCH / GIT & GITHUB (COLLAPSED BY DEFAULT) -->
+          <div class="coder-pane coder-left hidden" id="coder-drawer-project">
+            <div class="coder-pane-tabs">
+              <button type="button" class="coder-left-tab active" data-ctab="files">📁 Files</button>
+              <button type="button" class="coder-left-tab" data-ctab="search">🔍 Search</button>
+              <button type="button" class="coder-left-tab" data-ctab="git">🌿 Git</button>
+              <button type="button" class="coder-drawer-close" id="coder-close-project-btn" title="Close Project drawer">✕</button>
+            </div>
+
+            <div id="coder-pane-files" class="coder-subpane">
+              <div class="coder-subbar">
+                <button type="button" class="btn btn-sm" id="coder-new-file-btn">+ New Doc</button>
+                <button type="button" class="btn btn-sm" id="coder-refresh-tree-btn">↻ Refresh</button>
+              </div>
+              <div id="coder-file-tree" class="coder-scroll"></div>
+            </div>
+
+            <div id="coder-pane-search" class="coder-subpane hidden">
+              <div class="coder-subbar">
+                <input type="text" id="coder-search-input" class="coder-input" placeholder="Search project files…" style="flex:1;" />
+                <button type="button" class="btn btn-sm" id="coder-search-btn">Find</button>
+              </div>
+              <div id="coder-search-results" class="coder-scroll"></div>
+            </div>
+
+            <div id="coder-pane-git" class="coder-subpane hidden">
+              <div class="coder-subbar">
+                <span class="pill pill-unknown" id="coder-git-branch-pill">Git</span>
+                <button type="button" class="btn btn-sm" id="coder-git-refresh-btn">↻</button>
+              </div>
+              <div class="coder-git-controls">
+                <input type="text" id="coder-commit-msg" class="coder-input" placeholder="Commit message…" />
+                <div class="coder-git-btnrow">
+                  <button type="button" class="btn btn-sm btn-primary" id="coder-git-commit-btn">✓ Commit</button>
+                  <button type="button" class="btn btn-sm" id="coder-git-pull-btn" title="Queues Pull behind approval gate">⬇ Pull</button>
+                  <button type="button" class="btn btn-sm" id="coder-git-push-btn" title="Queues Push to GitHub behind approval gate">⬆ Push</button>
+                </div>
+              </div>
+              <div class="muted small" style="padding:4px 8px;">Changed Files (click to view diff):</div>
+              <div id="coder-git-files" class="coder-scroll" style="max-height:170px;"></div>
+              <div class="muted small" style="padding:4px 8px;">Recent Commits:</div>
+              <div id="coder-git-log" class="coder-scroll"></div>
+            </div>
+          </div>
+
+          <!-- PRIMARY CENTER STAGE: WIDE DESIGN & CODE CHAT -->
+          <div class="coder-pane coder-chat-main">
+            <div class="coder-canvas-hdr">
+              <div class="coder-chat-hdr-left">
+                <strong>✦ Romy Design &amp; Code Chat</strong>
+                <button type="button" class="coder-canvas-chip" id="coder-canvas-chip" title="Open Shared Canvas side-by-side (synced with VS Code)">📄 Untitled Scratchpad.md</button>
+              </div>
+              <div class="coder-canvas-actions">
+                <button type="button" class="btn btn-sm" id="coder-toggle-cmd-btn" title="Toggle quick workspace shell command bar">$_ Cmd</button>
+                <button type="button" class="btn btn-sm" id="coder-chat-clear-btn">Clear</button>
+              </div>
+            </div>
+            <div id="coder-approvals-list" class="coder-approvals hidden"></div>
+            <div id="coder-smoketest-panel" class="coder-approvals hidden"></div>
+            <div id="coder-chat-log" class="coder-chat-log coder-scroll"></div>
+            <div class="coder-chat-composer">
+              <div class="coder-chat-composer-inner">
+                <div class="coder-chat-opts">
+                  <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+                    <label class="small"><input type="checkbox" id="coder-include-canvas" checked /> 📎 Share Canvas context</label>
+                    <label class="small" title="Automatically runs Romy's built-in text.proofread / GRMR-V3 typo cleanup pass before sending"><input type="checkbox" id="coder-auto-cleanup" checked /> ✨ Auto-clean typos</label>
+                  </div>
+                  <label class="small">🌐 Web:
+                    <select id="coder-web-mode" class="coder-select">
+                      <option value="auto">Auto (WG Pool)</option>
+                      <option value="on">Always Search</option>
+                      <option value="off">Offline</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="coder-chat-input-row">
+                  <textarea id="coder-chat-input" class="coder-chat-textarea" rows="3" placeholder="Design, brainstorm, review architecture, ask Romy to inspect your project folder, draft a shared spec in Canvas, or commit &amp; push… (Enter to send, Shift+Enter for new line)"></textarea>
+                  <div class="coder-send-stack">
+                    <div class="coder-polish-row">
+                      <button type="button" class="btn btn-sm coder-polish-btn" id="coder-polish-prompt-btn" title="AI pass: fix typos and clarify your meaning &amp; intent before sending to the next model">✨ Polish</button>
+                      <button type="button" class="btn btn-sm hidden" id="coder-polish-undo-btn" title="Restore original raw text">↩</button>
+                    </div>
+                    <button type="button" class="btn btn-primary" id="coder-chat-send-btn">Send</button>
+                  </div>
+                </div>
+                <div class="coder-cmd-row hidden" id="coder-cmd-wrap">
+                  <input type="text" id="coder-cmd-input" class="coder-input" placeholder="$ workspace command (e.g. go test ./...)…" style="flex:1;" />
+                  <button type="button" class="btn btn-sm" id="coder-cmd-run-btn">▶ Run</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- OPTIONAL RIGHT DRAWER: SHARED DOCUMENT CANVAS (COLLAPSED BY DEFAULT, AUTO-OPENS ON DOC SHARE) -->
+          <div class="coder-pane coder-canvas-drawer hidden" id="coder-drawer-canvas">
+            <div class="coder-canvas-hdr">
+              <div class="coder-canvas-title">
+                <strong id="coder-canvas-path">Untitled Scratchpad.md</strong>
+                <span class="muted small" id="coder-canvas-meta">rev #1 · synced with LLM &amp; VS Code</span>
+              </div>
+              <div class="coder-canvas-actions">
+                <select id="coder-canvas-lang" class="coder-select">
+                  <option value="markdown">Markdown</option>
+                  <option value="go">Go</option>
+                  <option value="python">Python</option>
+                  <option value="javascript">JavaScript</option>
+                  <option value="typescript">TypeScript</option>
+                  <option value="json">JSON</option>
+                  <option value="html">HTML</option>
+                  <option value="css">CSS</option>
+                  <option value="shell">Shell</option>
+                  <option value="yaml">YAML</option>
+                  <option value="diff">Diff</option>
+                  <option value="plaintext">Plain Text</option>
+                </select>
+                <button type="button" class="btn btn-sm" id="coder-diff-canvas-btn" title="Inspect git diff in Canvas">📋 Diff</button>
+                <button type="button" class="btn btn-sm btn-primary" id="coder-save-canvas-btn" title="Save Canvas to locked workspace (Ctrl+S)">💾 Save</button>
+                <button type="button" class="coder-drawer-close" id="coder-close-canvas-btn" title="Hide Shared Canvas">✕</button>
+              </div>
+            </div>
+            <div class="coder-editor-wrap">
+              <div id="coder-monaco-host" class="coder-monaco-host hidden"></div>
+              <textarea id="coder-fallback-editor" class="coder-fallback-editor" spellcheck="false"></textarea>
+            </div>
           </div>
         </div>
       </section>

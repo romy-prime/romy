@@ -1,0 +1,92 @@
+{
+  "name": "romy-vscode",
+  "displayName": "Romy Code & Shared Canvas",
+  "description": "Connects VSCodium / VS Code live to Romy-Core's orchestrated local LLM stack (multi-pool routing + WireGuard WebBridge), shared Romy-Face Canvas, and approval-gated Git/GitHub tools.",
+  "version": "0.1.0",
+  "publisher": "romycore",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "AI",
+    "Programming Languages",
+    "SCM Providers"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "romy-code-bar",
+          "title": "Romy Code",
+          "icon": "media/romy-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "romy-code-bar": [
+        {
+          "type": "webview",
+          "id": "romyCode.sidebarView",
+          "name": "Romy Code & Canvas"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "romyCode.lockWorkspace",
+        "title": "Romy: Lock Current Folder as Workspace"
+      },
+      {
+        "command": "romyCode.pushToCanvas",
+        "title": "Romy: Share Active Editor to Romy-Face Canvas"
+      },
+      {
+        "command": "romyCode.pullFromCanvas",
+        "title": "Romy: Apply Romy-Face Canvas into Active Editor"
+      },
+      {
+        "command": "romyCode.askSelection",
+        "title": "Romy: Ask Local LLM About Selection"
+      },
+      {
+        "command": "romyCode.gitPush",
+        "title": "Romy: Queue GitHub Push (Approval Gate)"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "romyCode.pushToCanvas",
+          "group": "romy@1"
+        },
+        {
+          "command": "romyCode.pullFromCanvas",
+          "group": "romy@2"
+        },
+        {
+          "command": "romyCode.askSelection",
+          "group": "romy@3"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Romy Code & Canvas",
+      "properties": {
+        "romyCode.apiUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8092",
+          "description": "Romy-Core HTTP API base URL."
+        },
+        "romyCode.autoSyncCanvas": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically sync active editor saves and selection with Romy-Face's shared Canvas."
+        }
+      }
+    }
+  }
+}

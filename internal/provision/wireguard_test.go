@@ -93,4 +93,22 @@ Endpoint = nl.hideservers.net:51820
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected romy-wg0.conf installed with mode 0600, err=%v mode=%v", err, info)
 	}
+
+	// Now test connect-all.req against the already-installed /etc/wireguard/romy-wg0.conf (no re-import!).
+	if err := os.WriteFile(filepath.Join(staging, "connect-all.req"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep2 := SyncWireGuard(context.Background(), SyncWireGuardOptions{
+		StagingDir:  staging,
+		TargetDir:   target,
+		StatusFile:  statusFile,
+		SkipWGQuick: true,
+	})
+	if !rep2.OK || len(rep2.Activated) != 1 || rep2.Activated[0] != "romy-wg0" {
+		t.Fatalf("expected connect-all.req to activate existing romy-wg0, got: %+v", rep2)
+	}
+	left2, _ := os.ReadDir(staging)
+	if len(left2) != 0 {
+		t.Fatalf("expected connect-all.req to be scrubbed after sync, left: %v", left2)
+	}
 }

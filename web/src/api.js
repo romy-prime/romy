@@ -445,6 +445,11 @@ export class RomyCoreClient {
   }
 
   /** @param {object} payload @returns {Promise<{ ok: boolean, message: string, auto_sync_active: boolean, activate_command: string }>} */
+  connectWireGuard(payload) {
+    return this.request("POST", "/network/wireguard/connect", payload);
+  }
+
+  /** @param {object} payload @returns {Promise<{ ok: boolean, message: string, auto_sync_active: boolean, activate_command: string }>} */
   teardownWireGuard(payload) {
     return this.request("POST", "/network/wireguard/teardown", payload);
   }

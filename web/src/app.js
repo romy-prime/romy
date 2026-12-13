@@ -1,6 +1,7 @@
 // @ts-check
 
 import { RomyCoreClient } from "./api.js";
+import { initCoderWorkspace, onCoderViewShown } from "./coder.js";
 import { renderMarkdown } from "./markdown.js";
 import {
   connectivityVariant,
@@ -215,6 +216,9 @@ function setView(nextView) {
   }
   if (nextView === "videogen") {
     void loadVideoGenView();
+  }
+  if (nextView === "coder") {
+    void onCoderViewShown();
   }
 }
 
@@ -1942,6 +1946,7 @@ function bindEvents() {
       const target = btn.getAttribute("data-view");
       if (
         target === "studio" ||
+        target === "coder" ||
         target === "kb" ||
         target === "dub" ||
         target === "restore" ||
@@ -1955,6 +1960,7 @@ function bindEvents() {
 
   bindLiveDubEvents();
   bindResearchBrowserEvents();
+  initCoderWorkspace();
 
   byId("kbcc-manage-routes-btn").addEventListener("click", () => {
     setView("connections");
@@ -2571,6 +2577,25 @@ function bindEvents() {
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Staging pasted config failed", "err");
+    }
+  });
+
+  byId("conn-wg-connect-all-btn").addEventListener("click", async (e) => {
+    const btn = /** @type {HTMLButtonElement} */ (e.currentTarget);
+    btn.disabled = true;
+    btn.textContent = "⚡ Connecting…";
+    try {
+      const res = await api.connectWireGuard({ all: true });
+      showToast(res.message || "Staged Connect All for romy-wg* routes.", "ok");
+      await loadConnectionsData();
+      if (res.auto_sync_active) {
+        pollConnectionsShortly();
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Connect All failed", "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "⚡ Connect All";
     }
   });
 
@@ -3563,6 +3588,31 @@ function renderKBCCCredentials() {
                     "button",
                     {
                       type: "button",
+                      className: iface.up && iface.addresses?.length > 0 ? "btn btn-secondary btn-sm" : "btn btn-primary btn-sm",
+                      onClick: async (e) => {
+                        const btn = /** @type {HTMLButtonElement} */ (e.currentTarget);
+                        btn.disabled = true;
+                        btn.textContent = "Connecting…";
+                        try {
+                          const res = await api.connectWireGuard({ interface: iface.name });
+                          showToast(res.message || `Staged connect for ${iface.name}.`, "ok");
+                          await loadConnectionsData();
+                          if (res.auto_sync_active) pollConnectionsShortly();
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : "Connect failed", "err");
+                        } finally {
+                          btn.disabled = false;
+                        }
+                      },
+                    },
+                    iface.up && iface.addresses?.length > 0 ? "↻ Reconnect" : "⚡ Connect"
+                  )
+                : null,
+              isManaged
+                ? el(
+                    "button",
+                    {
+                      type: "button",
                       className: "btn btn-danger btn-sm",
                       onClick: async () => {
                         if (!window.confirm(`Tear down and remove ${iface.name}?`)) return;
@@ -3656,7 +3706,32 @@ function renderKBCCCredentials() {
         ),
         el(
           "div",
-          { style: "display:flex;gap:8px;margin-top:8px;" },
+          { style: "display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;" },
+          isWG && /^romy-wg\d{1,2}$/.test(c.endpoint || "")
+            ? el(
+                "button",
+                {
+                  type: "button",
+                  className: liveMatch && liveMatch.up && liveMatch.addresses?.length > 0 ? "btn btn-secondary btn-sm" : "btn btn-primary btn-sm",
+                  onClick: async (e) => {
+                    const btn = /** @type {HTMLButtonElement} */ (e.currentTarget);
+                    btn.disabled = true;
+                    btn.textContent = "Connecting…";
+                    try {
+                      const res = await api.connectWireGuard({ interface: c.endpoint });
+                      showToast(res.message || `Connecting ${c.endpoint}…`, "ok");
+                      await loadConnectionsData();
+                      if (res.auto_sync_active) pollConnectionsShortly();
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : "Connect failed", "err");
+                    } finally {
+                      btn.disabled = false;
+                    }
+                  },
+                },
+                liveMatch && liveMatch.up && liveMatch.addresses?.length > 0 ? "↻ Reconnect" : "⚡ Connect"
+              )
+            : null,
           el(
             "button",
             {

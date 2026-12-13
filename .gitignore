@@ -1,9 +1,15 @@
 # Local Go build/test artifacts
+/build/
 /romy-core
 /romyctl
 /romy-store-migrate
+/romy-code-agent
 *.test
 coverage.out
+
+# Python bytecode
+__pycache__/
+*.py[cod]
 
 # Local editor/OS files
 .DS_Store

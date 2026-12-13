@@ -1,0 +1,1042 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"romy/internal/coder"
+	"romy/internal/connectors"
+	"romy/internal/webacquire"
+)
+
+// CoderChatRequest drives one turn of Romy's orchestrated local Coding & Canvas Agent.
+type CoderChatRequest struct {
+	Prompt        string `json:"prompt"`
+	BackendID     string `json:"backend_id,omitempty"`
+	Model         string `json:"model,omitempty"`
+	WebMode       string `json:"web_mode,omitempty"` // "auto" | "on" | "off"
+	IncludeCanvas bool   `json:"include_canvas"`
+	AutoCleanup   *bool  `json:"auto_cleanup,omitempty"` // defaults to true: runs Romy's text.proofread / GRMR-V3 cleanup flow
+}
+
+// CoderChatResponse returns the agent reply, executed tools, queued risky approvals,
+// updated Canvas buffer, and which pool/model the Orchestrator selected.
+type CoderChatResponse struct {
+	OK               bool                    `json:"ok"`
+	Message          coder.ChatMessage       `json:"message"`
+	Canvas           coder.CanvasDoc         `json:"canvas"`
+	PendingApprovals []coder.PendingApproval `json:"pending_approvals"`
+	BackendID        string                  `json:"backend_id,omitempty"`
+	Model            string                  `json:"model,omitempty"`
+	RouteLabel       string                  `json:"route_label,omitempty"`
+	WebBridgeUsed    bool                    `json:"web_bridge_used"`
+	CleanupUsed      bool                    `json:"cleanup_used,omitempty"`
+	CleanedPrompt    string                  `json:"cleaned_prompt,omitempty"`
+}
+
+// CoderPromptRewriteRequest asks Romy's fast cleanup + intent-clarifier pass to
+// polish a rough draft prompt before sending it to the main coding/design model.
+type CoderPromptRewriteRequest struct {
+	Prompt string `json:"prompt"`
+	Mode   string `json:"mode,omitempty"` // "clarify" (default: grammar + intent) | "grammar" (typos only)
+}
+
+// CoderPromptRewriteResponse returns the cleaned, clarified prompt for user review.
+type CoderPromptRewriteResponse struct {
+	OK             bool   `json:"ok"`
+	Original       string `json:"original"`
+	GrammarCleaned string `json:"grammar_cleaned,omitempty"`
+	Rewritten      string `json:"rewritten"`
+	BackendID      string `json:"backend_id,omitempty"`
+	Model          string `json:"model,omitempty"`
+	ComputeTag     string `json:"compute_tag,omitempty"`
+	LatencyMS      int64  `json:"latency_ms"`
+}
+
+// ModelSmokeResult records a real executed coding-quality benchmark for a (backend, model) pair.
+type ModelSmokeResult struct {
+	BackendID    string `json:"backend_id"`
+	Model        string `json:"model"`
+	ComputeTag   string `json:"compute_tag,omitempty"`
+	Tier         string `json:"tier,omitempty"` // "heavy-32b" | "mid-14b" | "fast-7b" | "small"
+	Usable       bool   `json:"usable"`
+	QualityScore int    `json:"quality_score"` // 0..100 based on executed unit tests + clean output
+	TestsPassed  int    `json:"tests_passed"`
+	TestsTotal   int    `json:"tests_total"`
+	LatencyMS    int64  `json:"latency_ms"`
+	Sample       string `json:"sample,omitempty"`
+	Error        string `json:"error,omitempty"`
+	TestedAt     string `json:"tested_at"`
+}
+
+// CoderPoolSummary exposes Romy's Orchestrator rankings across all connection pools
+// for the `code.assist` pipeline plus live WebBridge & smoke-test telemetry.
+type CoderPoolSummary struct {
+	OK           bool                       `json:"ok"`
+	Recommended  *PipelineCandidate         `json:"recommended,omitempty"`
+	HeavyBest    *PipelineCandidate         `json:"heavy_best,omitempty"`
+	FastBest     *PipelineCandidate         `json:"fast_best,omitempty"`
+	Candidates   []PipelineCandidate        `json:"candidates"`
+	PoolCount    int                        `json:"pool_count"`
+	SmokeResults []ModelSmokeResult         `json:"smoke_results,omitempty"`
+	WebBridge    webacquire.WebBridgeStatus `json:"web_bridge"`
+}
+
+// Coder returns the lazily initialized workspace-locked coder manager.
+func (s *Service) Coder() *coder.Manager {
+	s.coderMu.Lock()
+	defer s.coderMu.Unlock()
+	if s.coderMgr == nil {
+		s.coderMgr = coder.NewManager(s.stateDir)
+	}
+	return s.coderMgr
+}
+
+func (s *Service) smokeTestCachePath() string {
+	if strings.TrimSpace(s.stateDir) == "" {
+		return ""
+	}
+	return filepath.Join(s.stateDir, "coder-smoketest.json")
+}
+
+// LoadCoderSmokeResults returns persisted usability smoke-test results.
+func (s *Service) LoadCoderSmokeResults() []ModelSmokeResult {
+	p := s.smokeTestCachePath()
+	if p == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return nil
+	}
+	var out []ModelSmokeResult
+	if json.Unmarshal(raw, &out) != nil {
+		return nil
+	}
+	return out
+}
+
+func (s *Service) saveCoderSmokeResults(results []ModelSmokeResult) {
+	p := s.smokeTestCachePath()
+	if p == "" {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	if raw, err := json.MarshalIndent(results, "", "  "); err == nil {
+		_ = os.WriteFile(p, raw, 0o644)
+	}
+}
+
+func classifyModelTier(model string) (tier string, qualityScore int) {
+	m := strings.ToLower(strings.TrimSpace(model))
+	score := 10
+	switch {
+	case strings.Contains(m, "qwen2.5-coder") || strings.Contains(m, "qwen3-coder"):
+		score += 65
+	case strings.Contains(m, "deepseek-coder") || strings.Contains(m, "deepseek-r1"):
+		score += 55
+	case strings.Contains(m, "dolphincoder"):
+		score += 40
+	case strings.Contains(m, "codellama"):
+		score += 22
+	case strings.Contains(m, "qwen2.5") || strings.Contains(m, "qwen3") || strings.Contains(m, "gemma"):
+		score += 32
+	}
+	switch {
+	case strings.Contains(m, "70b") || strings.Contains(m, "72b"):
+		return "heavy-70b", score + 38
+	case strings.Contains(m, "32b") || strings.Contains(m, "34b") || strings.Contains(m, "27b"):
+		return "heavy-32b", score + 32
+	case strings.Contains(m, "14b") || strings.Contains(m, "16b") || strings.Contains(m, "22b"):
+		return "mid-14b", score + 22
+	case strings.Contains(m, "7b") || strings.Contains(m, "8b") || strings.Contains(m, "9b") || strings.Contains(m, ":latest"):
+		return "fast-7b", score + 14
+	default:
+		return "small", score + 4
+	}
+}
+
+func computePipeBonus(computeTag, tier string) int {
+	ct := strings.ToUpper(strings.TrimSpace(computeTag))
+	// Quality-first pipe affinity:
+	// Large 32B+ models belong on CPU (60 GiB RAM) or CUDA without VRAM thrash penalty;
+	// 7B/14B models fit cleanly in 8 GB CUDA VRAM.
+	if strings.HasPrefix(tier, "heavy-") {
+		switch ct {
+		case "CPU":
+			return 26 // Full RAM headroom for 32B/70B heavy coding models
+		case "CUDA":
+			return 24
+		case "VULKAN":
+			return 16
+		default:
+			return 12
+		}
+	}
+	switch ct {
+	case "CUDA":
+		return 24
+	case "VULKAN":
+		return 18
+	case "CPU":
+		return 16
+	default:
+		return 10
+	}
+}
+
+// CoderPools inspects all connection pools via Romy's Orchestrator for `code.assist`,
+// ranks modern coder models across CUDA/Vulkan/CPU (favoring verified smoke-tested models),
+// and reports live WireGuard WebBridge availability.
+func (s *Service) CoderPools(ctx context.Context) CoderPoolSummary {
+	evals := s.EvaluatePipelines(ctx)
+	var codeEval *PipelineEvaluation
+	for i := range evals {
+		if evals[i].Pipeline.ID == "code.assist" {
+			codeEval = &evals[i]
+			break
+		}
+	}
+	if codeEval == nil {
+		for i := range evals {
+			if evals[i].Pipeline.ID == "chat.general" {
+				codeEval = &evals[i]
+				break
+			}
+		}
+	}
+	smoke := s.LoadCoderSmokeResults()
+	smokeMap := make(map[string]ModelSmokeResult, len(smoke))
+	for _, r := range smoke {
+		smokeMap[r.BackendID+"::"+r.Model] = r
+	}
+
+	res := CoderPoolSummary{
+		OK:           true,
+		SmokeResults: smoke,
+		WebBridge:    s.WebBridgeStatus(ctx),
+	}
+	if codeEval != nil {
+		cands := append([]PipelineCandidate(nil), codeEval.Candidates...)
+		seenBackends := make(map[string]bool)
+		type scored struct {
+			cand  PipelineCandidate
+			score int
+			tier  string
+		}
+		var suitable []scored
+		var unsuitable []PipelineCandidate
+
+		for _, c := range cands {
+			if !c.Suitable || c.Model == "" {
+				unsuitable = append(unsuitable, c)
+				continue
+			}
+			seenBackends[c.BackendID] = true
+			tier, qScore := classifyModelTier(c.Model)
+			total := qScore + computePipeBonus(c.ComputeTag, tier)
+			if sr, ok := smokeMap[c.BackendID+"::"+c.Model]; ok {
+				if sr.Usable {
+					// Quality-first weighting: real executed unit-test score dominates (zero speed bias!)
+					total += sr.QualityScore
+					c.Reason = fmt.Sprintf("✓ quality %d/100 (%d/%d tests) · %s", sr.QualityScore, sr.TestsPassed, sr.TestsTotal, c.Reason)
+				} else {
+					total -= 140
+					c.Reason = fmt.Sprintf("✕ failed %d/100 (%s) · %s", sr.QualityScore, truncateStr(sr.Error, 60), c.Reason)
+				}
+			}
+			c.Score = total
+			suitable = append(suitable, scored{cand: c, score: total, tier: tier})
+		}
+
+		sort.SliceStable(suitable, func(i, j int) bool {
+			return suitable[i].score > suitable[j].score
+		})
+
+		ordered := make([]PipelineCandidate, 0, len(cands))
+		for i := range suitable {
+			ordered = append(ordered, suitable[i].cand)
+			if res.Recommended == nil {
+				cp := suitable[i].cand
+				res.Recommended = &cp
+			}
+			if res.HeavyBest == nil && strings.HasPrefix(suitable[i].tier, "heavy-") {
+				cp := suitable[i].cand
+				res.HeavyBest = &cp
+			}
+			if res.FastBest == nil && (suitable[i].tier == "fast-7b" || suitable[i].tier == "mid-14b") && strings.EqualFold(suitable[i].cand.ComputeTag, "CUDA") {
+				cp := suitable[i].cand
+				res.FastBest = &cp
+			}
+		}
+		if res.FastBest == nil && res.Recommended != nil {
+			cp := *res.Recommended
+			res.FastBest = &cp
+		}
+		ordered = append(ordered, unsuitable...)
+		res.Candidates = ordered
+		res.PoolCount = len(seenBackends)
+	}
+	return res
+}
+
+var pyFenceRe = regexp.MustCompile("(?s)```(?:python|py)?\\s*(.*?)\\s*```")
+var thinkTagRe = regexp.MustCompile("(?s)<think>.*?</think>")
+
+// evaluatePythonQualityBenchmark extracts the model's Python implementation of
+// `merge_intervals` and executes it in `python3` against 5 real edge-case tests.
+func evaluatePythonQualityBenchmark(rawOutput string) (qualityScore int, passed int, total int, sample string, errMsg string) {
+	total = 5
+	cleaned := strings.TrimSpace(thinkTagRe.ReplaceAllString(rawOutput, ""))
+	code := cleaned
+	hadExtraChatter := false
+	if m := pyFenceRe.FindStringSubmatch(cleaned); len(m) >= 2 {
+		code = strings.TrimSpace(m[1])
+		outside := strings.TrimSpace(pyFenceRe.ReplaceAllString(cleaned, ""))
+		if len(outside) > 80 {
+			hadExtraChatter = true
+		}
+	}
+	sample = truncateStr(strings.ReplaceAll(code, "\n", " "), 120)
+	if !strings.Contains(code, "def merge_intervals") {
+		return 0, 0, total, sample, "did not define def merge_intervals(intervals)"
+	}
+
+	harness := code + `
+
+_tests = [
+    ([], []),
+    ([[1, 3], [2, 6], [8, 10], [15, 18]], [[1, 6], [8, 10], [15, 18]]),
+    ([[5, 7], [1, 4], [4, 5]], [[1, 7]]),
+    ([[1, 10], [2, 3], [4, 8]], [[1, 10]]),
+    ([[6, 8], [1, 2], [2, 4], [7, 9]], [[1, 4], [6, 9]]),
+]
+_passed = 0
+_errs = []
+for _idx, (_inp, _exp) in enumerate(_tests):
+    try:
+        _got = merge_intervals([list(x) for x in _inp])
+        if _got == _exp:
+            _passed += 1
+        else:
+            _errs.append(f"t{_idx+1}: got {_got} != {_exp}")
+    except Exception as _e:
+        _errs.append(f"t{_idx+1}: {type(_e).__name__}: {_e}")
+print(f"ROMY_PASSED={_passed}/{len(_tests)}")
+if _errs:
+    print("ROMY_ERRS=" + "; ".join(_errs[:2]))
+`
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "python3", "-I", "-c", harness)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	runErr := cmd.Run()
+	txt := out.String()
+	for _, line := range strings.Split(txt, "\n") {
+		if strings.HasPrefix(line, "ROMY_PASSED=") {
+			var p, tot int
+			if _, sErr := fmt.Sscanf(strings.TrimPrefix(line, "ROMY_PASSED="), "%d/%d", &p, &tot); sErr == nil {
+				passed = p
+				if tot > 0 {
+					total = tot
+				}
+			}
+		} else if strings.HasPrefix(line, "ROMY_ERRS=") {
+			errMsg = strings.TrimPrefix(line, "ROMY_ERRS=")
+		}
+	}
+	if runErr != nil && passed == 0 && errMsg == "" {
+		errMsg = truncateStr(strings.TrimSpace(txt), 140)
+	}
+	// 80 pts from real executed unit tests + 20 pts for clean, syntax-valid, low-chatter code
+	score := int(float64(passed) / float64(total) * 80.0)
+	if runErr == nil && passed > 0 {
+		if !hadExtraChatter {
+			score += 20
+		} else {
+			score += 12
+		}
+	}
+	if score > 100 {
+		score = 100
+	}
+	return score, passed, total, sample, errMsg
+}
+
+// RunCoderSmokeTest executes a real coding-quality benchmark (executed Python unit tests)
+// across CUDA, Vulkan, and CPU pools — ranking strictly by code quality over speed.
+func (s *Service) RunCoderSmokeTest(ctx context.Context, mode string) ([]ModelSmokeResult, error) {
+	pools := s.CoderPools(ctx)
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		mode = "quick"
+	}
+
+	var targets []PipelineCandidate
+	if mode == "all" {
+		for _, c := range pools.Candidates {
+			if c.Suitable && c.Model != "" {
+				targets = append(targets, c)
+				if len(targets) >= 18 {
+					break
+				}
+			}
+		}
+	} else {
+		// Top 2 distinct models per compute pipe (CUDA, Vulkan, CPU) including 32B CPU/CUDA + 7B/14B!
+		perBackend := make(map[string]int)
+		for _, c := range pools.Candidates {
+			if !c.Suitable || c.Model == "" {
+				continue
+			}
+			if perBackend[c.BackendID] >= 2 {
+				continue
+			}
+			perBackend[c.BackendID]++
+			targets = append(targets, c)
+			if len(targets) >= 8 {
+				break
+			}
+		}
+	}
+
+	maxTok := 512
+	temp := 0.0
+	probePrompt := "Write a clean Python function `def merge_intervals(intervals: list[list[int]]) -> list[list[int]]:` that merges all overlapping or touching intervals (input may be unsorted or empty) and returns sorted merged intervals. Output Python code only."
+
+	results := make([]ModelSmokeResult, 0, len(targets))
+	for _, cand := range targets {
+		if ctx.Err() != nil {
+			break
+		}
+		tier, _ := classifyModelTier(cand.Model)
+		// Generous 120s timeout for 32B/70B/CPU & reasoning models — quality over speed!
+		perTimeout := 45 * time.Second
+		if strings.HasPrefix(tier, "heavy-") || strings.EqualFold(cand.ComputeTag, "CPU") || strings.Contains(strings.ToLower(cand.Model), "r1") {
+			perTimeout = 120 * time.Second
+		}
+		tCtx, cancel := context.WithTimeout(ctx, perTimeout)
+		t0 := time.Now()
+		resp, err := s.GenerateChat(tCtx, cand.BackendID, connectors.ChatRequest{
+			Model:       cand.Model,
+			MaxTokens:   &maxTok,
+			Temperature: &temp,
+			Messages: []connectors.ChatMessage{
+				{Role: "user", Content: probePrompt},
+			},
+		})
+		cancel()
+		elapsed := time.Since(t0).Milliseconds()
+
+		item := ModelSmokeResult{
+			BackendID:  cand.BackendID,
+			Model:      cand.Model,
+			ComputeTag: cand.ComputeTag,
+			Tier:       tier,
+			TestsTotal: 5,
+			LatencyMS:  elapsed,
+			TestedAt:   time.Now().UTC().Format(time.RFC3339),
+		}
+		if err != nil {
+			item.Usable = false
+			item.QualityScore = 0
+			item.Error = truncateStr(err.Error(), 180)
+		} else {
+			qScore, passed, total, sample, evalErr := evaluatePythonQualityBenchmark(resp.Message.Content)
+			item.QualityScore = qScore
+			item.TestsPassed = passed
+			item.TestsTotal = total
+			item.Sample = sample
+			item.Error = evalErr
+			item.Usable = passed >= 4 // Must pass at least 4/5 real edge-case tests to qualify!
+		}
+		results = append(results, item)
+	}
+
+	existing := s.LoadCoderSmokeResults()
+	byKey := make(map[string]ModelSmokeResult, len(existing)+len(results))
+	for _, r := range existing {
+		byKey[r.BackendID+"::"+r.Model] = r
+	}
+	for _, r := range results {
+		byKey[r.BackendID+"::"+r.Model] = r
+	}
+	merged := make([]ModelSmokeResult, 0, len(byKey))
+	for _, r := range byKey {
+		merged = append(merged, r)
+	}
+	// Sort STRICTLY by Quality Score descending, then model capability tier (NOT speed!)
+	sort.Slice(merged, func(i, j int) bool {
+		if merged[i].QualityScore != merged[j].QualityScore {
+			return merged[i].QualityScore > merged[j].QualityScore
+		}
+		_, qi := classifyModelTier(merged[i].Model)
+		_, qj := classifyModelTier(merged[j].Model)
+		if qi != qj {
+			return qi > qj
+		}
+		return merged[i].LatencyMS < merged[j].LatencyMS
+	})
+	s.saveCoderSmokeResults(merged)
+	return results, nil
+}
+
+type agentToolCall struct {
+	Tool    string   `json:"tool"`
+	Path    string   `json:"path,omitempty"`
+	Content string   `json:"content,omitempty"`
+	Query   string   `json:"query,omitempty"`
+	Command string   `json:"command,omitempty"`
+	Message string   `json:"message,omitempty"`
+	Remote  string   `json:"remote,omitempty"`
+	Branch  string   `json:"branch,omitempty"`
+	Paths   []string `json:"paths,omitempty"`
+	Save    bool     `json:"save,omitempty"`
+}
+
+var (
+	toolFenceRe    = regexp.MustCompile("(?s)```(?:romy_tool|tool)\\s*(\\{.*?\\})\\s*```")
+	canvasBlockRe  = regexp.MustCompile("(?s)<canvas_update(?:\\s+path=\"([^\"]+)\")?(?:\\s+save=\"(true|false)\")?\\s*>\\s*(.*?)\\s*</canvas_update>")
+)
+
+// pickPromptHelperTarget chooses a fast, responsive local LLM (preferring GPU / Coach / chat.general)
+// to rewrite & clarify user prompts without stalling on a 32B CPU coder model.
+func (s *Service) pickPromptHelperTarget(evals []PipelineEvaluation) (backendID, model, computeTag string) {
+	if bid, mod := s.pickCoachClassifierTarget(evals); bid != "" && mod != "" {
+		return bid, mod, s.computeTagForBackend(bid)
+	}
+	for _, wantPipe := range []string{"chat.general", "text.proofread", "code.assist"} {
+		for _, ev := range evals {
+			if ev.Pipeline.ID != wantPipe {
+				continue
+			}
+			// Prefer fast GPU models first so the polish button feels snappy
+			var fallback *PipelineCandidate
+			for i := range ev.Candidates {
+				c := &ev.Candidates[i]
+				if !c.Suitable || c.Model == "" || looksLikeGrammarOnlyModel(c.Model) {
+					continue
+				}
+				tier, _ := classifyModelTier(c.Model)
+				if (strings.EqualFold(c.ComputeTag, "CUDA") || strings.EqualFold(c.ComputeTag, "VULKAN")) && !strings.HasPrefix(tier, "heavy-") {
+					return c.BackendID, c.Model, c.ComputeTag
+				}
+				if fallback == nil {
+					fallback = c
+				}
+			}
+			if fallback != nil {
+				return fallback.BackendID, fallback.Model, fallback.ComputeTag
+			}
+		}
+	}
+	return "", "", ""
+}
+
+func (s *Service) computeTagForBackend(backendID string) string {
+	for _, ev := range s.EvaluatePipelines(context.Background()) {
+		for _, c := range ev.Candidates {
+			if c.BackendID == backendID && c.ComputeTag != "" {
+				return c.ComputeTag
+			}
+		}
+	}
+	return ""
+}
+
+func sanitizePromptRewriteOutput(original, rewritten string) string {
+	out := strings.TrimSpace(thinkTagRe.ReplaceAllString(rewritten, ""))
+	// Strip accidental surrounding markdown fences or quotes
+	if strings.HasPrefix(out, "```") && strings.HasSuffix(out, "```") {
+		lines := strings.Split(out, "\n")
+		if len(lines) >= 3 {
+			out = strings.TrimSpace(strings.Join(lines[1:len(lines)-1], "\n"))
+		}
+	}
+	// Strip common accidental preambles, then any surrounding quotes
+	lower := strings.ToLower(out)
+	for _, prefix := range []string{"rewritten prompt:", "improved prompt:", "clarified prompt:", "here is the rewritten prompt:", "here's the rewritten prompt:"} {
+		if strings.HasPrefix(lower, prefix) {
+			out = strings.TrimSpace(out[len(prefix):])
+			lower = strings.ToLower(out)
+		}
+	}
+	out = strings.TrimSpace(strings.Trim(out, "\""))
+	if out == "" {
+		return original
+	}
+	return out
+}
+
+// RewriteCoderPrompt runs Romy's two-stage AI prompt cleanup flow:
+//  1. Fast grammar/typo pass via Romy's text.proofread / GRMR-V3 specialist.
+//  2. Clarity & intent refinement pass via a fast local model so the user can review
+//     the polished prompt before dispatching it to their main coding/design model.
+func (s *Service) RewriteCoderPrompt(ctx context.Context, req CoderPromptRewriteRequest) (CoderPromptRewriteResponse, error) {
+	original := strings.TrimSpace(req.Prompt)
+	if original == "" {
+		return CoderPromptRewriteResponse{}, fmt.Errorf("prompt is required")
+	}
+	t0 := time.Now()
+	evals := s.EvaluatePipelines(ctx)
+
+	// Stage 1: Romy's built-in grammar/typo specialist (GRMR-V3 / text.proofread)
+	working := original
+	grammarCleaned := ""
+	if gClean, ok := s.cleanInputWithGrammarModel(ctx, original, evals); ok && strings.TrimSpace(gClean) != "" {
+		grammarCleaned = strings.TrimSpace(gClean)
+		working = grammarCleaned
+	}
+
+	if strings.EqualFold(strings.TrimSpace(req.Mode), "grammar") {
+		return CoderPromptRewriteResponse{
+			OK:             true,
+			Original:       original,
+			GrammarCleaned: grammarCleaned,
+			Rewritten:      working,
+			Model:          "text.proofread",
+			LatencyMS:      time.Since(t0).Milliseconds(),
+		}, nil
+	}
+
+	// Stage 2: Clarify meaning & technical intent for the downstream coding/design model
+	backendID, model, computeTag := s.pickPromptHelperTarget(evals)
+	if backendID == "" || model == "" {
+		return CoderPromptRewriteResponse{
+			OK:             true,
+			Original:       original,
+			GrammarCleaned: grammarCleaned,
+			Rewritten:      working,
+			Model:          "text.proofread",
+			LatencyMS:      time.Since(t0).Milliseconds(),
+		}, nil
+	}
+
+	rCtx, cancel := context.WithTimeout(ctx, 22*time.Second)
+	defer cancel()
+	temp := 0.2
+	maxTok := len(working) + 220
+	if maxTok < 240 {
+		maxTok = 240
+	}
+	if maxTok > 900 {
+		maxTok = 900
+	}
+
+	sysPrompt := "You are a prompt clarity helper for a software design & coding chat. Rewrite the user's draft message so their exact meaning, goal, and technical intent are crystal clear, well-structured, and ready to send to a senior coding LLM. Fix all typos, spelling, and awkward phrasing. Strictly preserve every file path, URL, command, symbol name, and technical requirement. Do NOT answer the prompt, do NOT invent requirements the user did not ask for, and do NOT add preamble or commentary. Output ONLY the improved prompt text."
+
+	resp, err := s.GenerateChat(rCtx, backendID, connectors.ChatRequest{
+		Model:       model,
+		Temperature: &temp,
+		MaxTokens:   &maxTok,
+		KeepAlive:   "60s",
+		Messages: []connectors.ChatMessage{
+			{Role: "system", Content: sysPrompt},
+			{Role: "user", Content: working},
+		},
+	})
+	rewritten := working
+	if err == nil {
+		rewritten = sanitizePromptRewriteOutput(working, resp.Message.Content)
+	}
+
+	return CoderPromptRewriteResponse{
+		OK:             true,
+		Original:       original,
+		GrammarCleaned: grammarCleaned,
+		Rewritten:      rewritten,
+		BackendID:      backendID,
+		Model:          model,
+		ComputeTag:     computeTag,
+		LatencyMS:      time.Since(t0).Milliseconds(),
+	}, nil
+}
+
+// CoderChat runs an orchestrated multi-step coding & doc-collaboration turn using
+// Romy-Core's `code.assist` pipeline across the 6-connection LLM pool + WireGuard WebBridge.
+func (s *Service) CoderChat(ctx context.Context, req CoderChatRequest) (CoderChatResponse, error) {
+	prompt := strings.TrimSpace(req.Prompt)
+	if prompt == "" {
+		return CoderChatResponse{}, fmt.Errorf("prompt is required")
+	}
+
+	// Wire Romy's built-in AI typo & grammar cleanup flow (text.proofread / GRMR-V3) automatically!
+	cleanupUsed := false
+	cleanedPrompt := ""
+	wantCleanup := req.AutoCleanup == nil || *req.AutoCleanup
+	if wantCleanup {
+		evals := s.EvaluatePipelines(ctx)
+		if gClean, ok := s.cleanInputWithGrammarModel(ctx, prompt, evals); ok && strings.TrimSpace(gClean) != "" && strings.TrimSpace(gClean) != prompt {
+			cleanedPrompt = strings.TrimSpace(gClean)
+			prompt = cleanedPrompt
+			cleanupUsed = true
+		}
+	}
+
+	cm := s.Coder()
+	cm.AppendMessage(coder.ChatMessage{Role: "user", Content: prompt})
+
+	root := cm.WorkspaceRoot()
+	canvas := cm.GetCanvas()
+	wbStatus := s.WebBridgeStatus(ctx)
+	webMode := strings.ToLower(strings.TrimSpace(req.WebMode))
+	if webMode == "" {
+		webMode = "auto"
+	}
+
+	// Build concise workspace + canvas context for the local coding model
+	var ctxB strings.Builder
+	ctxB.WriteString("You are Romy Code, a concise senior software engineer & technical writer running on the user's own local LLM stack inside Romy-Face + VS Code.\n")
+	ctxB.WriteString("Rule: For greetings, quick explanations, or general questions, answer directly in clean plain text or Markdown WITHOUT emitting any tool blocks.\n")
+	if root != "" {
+		ctxB.WriteString(fmt.Sprintf("LOCKED WORKSPACE DIRECTORY: %s\n", root))
+		ctxB.WriteString("Safety policy: workspace_approve_risky — reads, edits inside the locked workspace, local git commits, and safe tests run immediately; git push, git pull, and risky shell commands pause for explicit user approval.\n")
+		if gs, err := cm.GitStatus(); err == nil && gs.IsRepo {
+			ctxB.WriteString(fmt.Sprintf("GIT: branch=%s clean=%v ahead=%d behind=%d remote=%s changed_files=%d\n",
+				gs.Branch, gs.Clean, gs.Ahead, gs.Behind, gs.RemoteURL, len(gs.Files)))
+		}
+		ctxB.WriteString(`
+TOOLS (ONLY emit a fenced block when you actually need to inspect/edit files, run git/tests, or search the web):
+` + "```romy_tool" + `
+{"tool":"read_file","path":"README.md"}
+` + "```" + `
+Available tools: list_files, read_file, search_code, write_file, update_canvas, git_status, git_diff, git_log, git_commit, git_push, git_pull, run_command, web_search.
+To edit the shared Canvas directly, you may also emit:
+<canvas_update path="relative/file" save="false">
+...updated content...
+</canvas_update>
+`)
+	} else {
+		ctxB.WriteString("No source folder is locked yet. Reply naturally; if the user asks to edit files or use Git, remind them to click Lock Folder first.\n")
+	}
+	if wbStatus.Ready && webMode != "off" {
+		ctxB.WriteString(fmt.Sprintf("WEB BRIDGE: ONLINE (%s) — emit {\"tool\":\"web_search\",\"query\":\"...\"} inside ```romy_tool``` only if live web lookup is needed.\n", wbStatus.Transport))
+	}
+
+	if req.IncludeCanvas && strings.TrimSpace(canvas.Content) != "" {
+		snippet := canvas.Content
+		if len(snippet) > 10000 {
+			snippet = snippet[:10000] + "\n...[truncated]"
+		}
+		ctxB.WriteString(fmt.Sprintf("\n--- ACTIVE SHARED CANVAS (%s · lang=%s · rev=%d) ---\n%s\n--- END CANVAS ---\n",
+			nonEmptyCoder(canvas.Path, canvas.Title), canvas.Language, canvas.Revision, snippet))
+		if strings.TrimSpace(canvas.Selection) != "" {
+			ctxB.WriteString(fmt.Sprintf("USER SELECTION IN CANVAS:\n%s\n", canvas.Selection))
+		}
+	}
+
+	// Build conversation history (last 10 turns)
+	hist := cm.ListMessages()
+	if len(hist) > 10 {
+		hist = hist[len(hist)-10:]
+	}
+	msgs := make([]connectors.ChatMessage, 0, len(hist)+4)
+	for _, hm := range hist {
+		role := hm.Role
+		if role != "user" && role != "assistant" {
+			continue
+		}
+		msgs = append(msgs, connectors.ChatMessage{Role: role, Content: hm.Content})
+	}
+
+	var allTools []coder.ToolEvent
+	var newApprovals []coder.PendingApproval
+	var finalReply string
+	var chosenBackend, chosenModel, routeLabel string
+	webUsed := false
+
+	// Optional proactive WebBridge lookup when user explicitly enables web_mode="on"
+	if webMode == "on" && wbStatus.Ready {
+		if wbRes, err := s.QueryWebBridge(ctx, webacquire.WebBridgeRequest{
+			Query:         prompt,
+			Mode:          "search",
+			MaxResults:    4,
+			RequireTunnel: true,
+		}); err == nil && len(wbRes.Hits) > 0 {
+			webUsed = true
+			summary := formatWebBridgeHits(wbRes)
+			allTools = append(allTools, coder.ToolEvent{
+				Tool:    "web_search",
+				Args:    prompt,
+				Summary: fmt.Sprintf("WebBridge returned %d result(s)", len(wbRes.Hits)),
+				OK:      true,
+			})
+			msgs = append(msgs, connectors.ChatMessage{
+				Role:    "user",
+				Content: "[WebBridge live lookup]\n" + truncateStr(summary, 3500),
+			})
+		}
+	}
+
+	// Resolve smart auto model/pipe when user picked Auto / Heavy 32B / Fast orchestrator tier
+	targetBackend := strings.TrimSpace(req.BackendID)
+	targetModel := strings.TrimSpace(req.Model)
+	if targetBackend == "" || targetBackend == "auto" || targetBackend == "auto-heavy" || targetBackend == "auto-fast" {
+		pools := s.CoderPools(ctx)
+		var pick *PipelineCandidate
+		if targetBackend == "auto-heavy" && pools.HeavyBest != nil {
+			pick = pools.HeavyBest
+		} else if targetBackend == "auto-fast" && pools.FastBest != nil {
+			pick = pools.FastBest
+		} else if pools.Recommended != nil {
+			pick = pools.Recommended
+		}
+		if pick != nil {
+			targetBackend = pick.BackendID
+			targetModel = pick.Model
+		} else {
+			targetBackend = ""
+		}
+	}
+
+	// Orchestrated agent loop (up to 4 tool steps across Romy's GPU + CPU connection pools!)
+	for step := 0; step < 4; step++ {
+		execReq := PipelineExecuteRequest{
+			PipelineID: "code.assist",
+			BackendID:  targetBackend,
+			Model:      targetModel,
+			System:     ctxB.String(),
+			Messages:   msgs,
+			WebMode:    "off", // WebBridge handled directly via our explicit web_search tool above
+		}
+		resp, err := s.ExecutePipeline(ctx, execReq)
+		if err != nil {
+			// Fallback to chat.general if no code-specific candidate was matched
+			execReq.PipelineID = "chat.general"
+			resp, err = s.ExecutePipeline(ctx, execReq)
+			if err != nil {
+				return CoderChatResponse{}, fmt.Errorf("Romy orchestrator chat failed: %w", err)
+			}
+		}
+		chosenBackend = resp.BackendID
+		chosenModel = resp.Model
+		routeLabel = resp.SelectionReason
+		reply := strings.TrimSpace(resp.Output)
+		if reply == "" && resp.Message != nil {
+			reply = strings.TrimSpace(resp.Message.Content)
+		}
+		finalReply = reply
+
+		// Apply any inline <canvas_update> blocks directly to the shared Canvas
+		if matches := canvasBlockRe.FindAllStringSubmatch(reply, -1); len(matches) > 0 {
+			for _, m := range matches {
+				cPath := strings.TrimSpace(m[1])
+				saveFlag := strings.EqualFold(strings.TrimSpace(m[2]), "true")
+				body := m[3]
+				updated, uErr := cm.UpdateCanvas(cPath, "", "", body, "", 0, "llm", saveFlag)
+				allTools = append(allTools, coder.ToolEvent{
+					Tool:    "update_canvas",
+					Args:    nonEmptyCoder(cPath, updated.Title),
+					Summary: fmt.Sprintf("Updated Canvas rev %d (saved=%v)", updated.Revision, saveFlag),
+					OK:      uErr == nil,
+				})
+			}
+		}
+
+		// Parse ```romy_tool { ... } ``` tool invocations
+		toolMatches := toolFenceRe.FindAllStringSubmatch(reply, -1)
+		if len(toolMatches) == 0 {
+			break
+		}
+
+		var toolFeedback strings.Builder
+		executedAny := false
+		for _, tm := range toolMatches {
+			var tc agentToolCall
+			if jErr := json.Unmarshal([]byte(tm[1]), &tc); jErr != nil {
+				continue
+			}
+			executedAny = true
+			ev, apr, outTxt, usedWeb := s.execCoderTool(ctx, cm, tc)
+			if usedWeb {
+				webUsed = true
+			}
+			allTools = append(allTools, ev)
+			if apr != nil {
+				newApprovals = append(newApprovals, *apr)
+			}
+			toolFeedback.WriteString(fmt.Sprintf("\n[Tool %s (%s) ok=%v]\n%s\n", ev.Tool, ev.Args, ev.OK, truncateStr(outTxt, 3200)))
+		}
+		if !executedAny {
+			break
+		}
+		msgs = append(msgs,
+			connectors.ChatMessage{Role: "assistant", Content: reply},
+			connectors.ChatMessage{Role: "user", Content: "Tool results:\n" + toolFeedback.String() + "\nNow summarize or continue with the next step cleanly."},
+		)
+	}
+
+	assistantMsg := cm.AppendMessage(coder.ChatMessage{
+		Role:       "assistant",
+		Content:    finalReply,
+		Model:      chosenModel,
+		ToolEvents: allTools,
+		Approvals:  newApprovals,
+		CreatedAt:  time.Now().UTC().Format(time.RFC3339),
+	})
+
+	st := cm.Status()
+	return CoderChatResponse{
+		OK:               true,
+		Message:          assistantMsg,
+		Canvas:           st.Canvas,
+		PendingApprovals: st.PendingApprovals,
+		BackendID:        chosenBackend,
+		Model:            chosenModel,
+		RouteLabel:       routeLabel,
+		WebBridgeUsed:    webUsed,
+		CleanupUsed:      cleanupUsed,
+		CleanedPrompt:    cleanedPrompt,
+	}, nil
+}
+
+func (s *Service) execCoderTool(ctx context.Context, cm *coder.Manager, tc agentToolCall) (coder.ToolEvent, *coder.PendingApproval, string, bool) {
+	tool := strings.ToLower(strings.TrimSpace(tc.Tool))
+	switch tool {
+	case "list_files":
+		tree, err := cm.ListTree(tc.Path, 3)
+		if err != nil {
+			return coder.ToolEvent{Tool: tool, Args: tc.Path, Summary: err.Error(), OK: false}, nil, err.Error(), false
+		}
+		raw, _ := json.MarshalIndent(tree, "", "  ")
+		return coder.ToolEvent{Tool: tool, Args: tc.Path, Summary: fmt.Sprintf("Listed %d top-level entries", len(tree)), OK: true}, nil, string(raw), false
+
+	case "read_file":
+		content, rel, _, err := cm.ReadFile(tc.Path)
+		if err != nil {
+			return coder.ToolEvent{Tool: tool, Args: tc.Path, Summary: err.Error(), OK: false}, nil, err.Error(), false
+		}
+		return coder.ToolEvent{Tool: tool, Args: rel, Summary: fmt.Sprintf("Read %d bytes", len(content)), OK: true}, nil, content, false
+
+	case "search_code":
+		hits, err := cm.Search(tc.Query, 40)
+		if err != nil {
+			return coder.ToolEvent{Tool: tool, Args: tc.Query, Summary: err.Error(), OK: false}, nil, err.Error(), false
+		}
+		raw, _ := json.MarshalIndent(hits, "", "  ")
+		return coder.ToolEvent{Tool: tool, Args: tc.Query, Summary: fmt.Sprintf("Found %d match(es)", len(hits)), OK: true}, nil, string(raw), false
+
+	case "write_file":
+		rel, err := cm.WriteFile(tc.Path, tc.Content)
+		if err != nil {
+			return coder.ToolEvent{Tool: tool, Args: tc.Path, Summary: err.Error(), OK: false}, nil, err.Error(), false
+		}
+		_, _ = cm.UpdateCanvas(rel, "", "", tc.Content, "", 0, "llm", false)
+		return coder.ToolEvent{Tool: tool, Args: rel, Summary: fmt.Sprintf("Wrote %d bytes to %s & synced Canvas", len(tc.Content), rel), OK: true}, nil, "Saved " + rel, false
+
+	case "update_canvas":
+		doc, err := cm.UpdateCanvas(tc.Path, "", "", tc.Content, "", 0, "llm", tc.Save)
+		if err != nil {
+			return coder.ToolEvent{Tool: tool, Args: tc.Path, Summary: err.Error(), OK: false}, nil, err.Error(), false
+		}
+		return coder.ToolEvent{Tool: tool, Args: nonEmptyCoder(doc.Path, doc.Title), Summary: fmt.Sprintf("Canvas rev %d updated (save=%v)", doc.Revision, tc.Save), OK: true}, nil, "Canvas updated", false
+
+	case "git_status":
+		st, err := cm.GitStatus()
+		if err != nil {
+			return coder.ToolEvent{Tool: tool, Summary: err.Error(), OK: false}, nil, err.Error(), false
+		}
+		raw, _ := json.MarshalIndent(st, "", "  ")
+		return coder.ToolEvent{Tool: tool, Summary: fmt.Sprintf("Branch %s (%d changed)", st.Branch, len(st.Files)), OK: true}, nil, string(raw), false
+
+	case "git_diff":
+		diff, err := cm.GitDiff(tc.Path, false)
+		if err != nil {
+			return coder.ToolEvent{Tool: tool, Args: tc.Path, Summary: err.Error(), OK: false}, nil, err.Error(), false
+		}
+		if strings.TrimSpace(diff) == "" {
+			diff = "(no unstaged diff)"
+		}
+		return coder.ToolEvent{Tool: tool, Args: tc.Path, Summary: fmt.Sprintf("Diff %d bytes", len(diff)), OK: true}, nil, diff, false
+
+	case "git_log":
+		commits, err := cm.GitLog(12)
+		if err != nil {
+			return coder.ToolEvent{Tool: tool, Summary: err.Error(), OK: false}, nil, err.Error(), false
+		}
+		raw, _ := json.MarshalIndent(commits, "", "  ")
+		return coder.ToolEvent{Tool: tool, Summary: fmt.Sprintf("Loaded %d commits", len(commits)), OK: true}, nil, string(raw), false
+
+	case "git_commit":
+		res, err := cm.GitCommitAll(tc.Message, tc.Paths)
+		if err != nil || !res.OK {
+			msg := res.Output
+			if err != nil {
+				msg = err.Error() + "\n" + msg
+			}
+			return coder.ToolEvent{Tool: tool, Args: tc.Message, Summary: "Commit failed", OK: false}, nil, msg, false
+		}
+		return coder.ToolEvent{Tool: tool, Args: tc.Message, Summary: "Committed locally", OK: true}, nil, res.Output, false
+
+	case "git_push":
+		apr := cm.QueueGitPush(tc.Remote, tc.Branch)
+		return coder.ToolEvent{Tool: tool, Args: strings.Join(apr.Command, " "), Summary: "Paused for user approval (" + apr.ID + ")", OK: true}, &apr, "Approval required before pushing to GitHub: " + apr.Summary, false
+
+	case "git_pull":
+		apr := cm.QueueGitPull(tc.Remote, tc.Branch)
+		return coder.ToolEvent{Tool: tool, Args: strings.Join(apr.Command, " "), Summary: "Paused for user approval (" + apr.ID + ")", OK: true}, &apr, "Approval required before pulling from GitHub: " + apr.Summary, false
+
+	case "run_command":
+		execRes, apr, err := cm.RunShellCommand(tc.Command)
+		if err != nil {
+			return coder.ToolEvent{Tool: tool, Args: tc.Command, Summary: err.Error(), OK: false}, nil, err.Error(), false
+		}
+		if apr != nil {
+			return coder.ToolEvent{Tool: tool, Args: tc.Command, Summary: "Paused for user approval (" + apr.ID + ")", OK: true}, apr, "Approval required before running risky command: " + apr.Summary, false
+		}
+		return coder.ToolEvent{Tool: tool, Args: tc.Command, Summary: fmt.Sprintf("Exit %d", execRes.ExitCode), OK: execRes.OK}, nil, execRes.Output, false
+
+	case "web_search":
+		wbRes, err := s.QueryWebBridge(ctx, webacquire.WebBridgeRequest{
+			Query:         tc.Query,
+			Mode:          "search",
+			MaxResults:    5,
+			RequireTunnel: true,
+		})
+		if err != nil {
+			return coder.ToolEvent{Tool: tool, Args: tc.Query, Summary: err.Error(), OK: false}, nil, err.Error(), true
+		}
+		summary := formatWebBridgeHits(wbRes)
+		return coder.ToolEvent{Tool: tool, Args: tc.Query, Summary: fmt.Sprintf("WebBridge: %d result(s)", len(wbRes.Hits)), OK: true}, nil, summary, true
+
+	default:
+		return coder.ToolEvent{Tool: tool, Summary: "Unknown tool", OK: false}, nil, "Unknown tool: " + tool, false
+	}
+}
+
+func nonEmptyCoder(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return strings.TrimSpace(a)
+	}
+	return strings.TrimSpace(b)
+}
+
+func truncateStr(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "\n...[truncated]"
+}
+
+func formatWebBridgeHits(res webacquire.WebBridgeResult) string {
+	var b strings.Builder
+	for i, h := range res.Hits {
+		b.WriteString(fmt.Sprintf("%d. %s", i+1, h.Title))
+		if h.URL != "" {
+			b.WriteString(" (" + h.URL + ")")
+		}
+		b.WriteString("\n   " + strings.TrimSpace(h.Snippet) + "\n")
+	}
+	return b.String()
+}

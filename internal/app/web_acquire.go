@@ -293,6 +293,46 @@ func (s *Service) StageWireGuardTeardown(ctx context.Context, iface string, all 
 	}, nil
 }
 
+// StageWireGuardConnect stages a connect/reconnect request for one existing
+// managed /etc/wireguard/romy-wgN.conf interface (or all installed romy-wg*
+// interfaces when all == true) without removing or re-importing any configs.
+func (s *Service) StageWireGuardConnect(ctx context.Context, iface string, all bool) (map[string]any, error) {
+	stagingDir := s.wireguardStagingDir()
+	if stagingDir == "" {
+		return nil, errors.New("Romy Core state directory is not configured for staging")
+	}
+	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create WireGuard staging dir: %w", err)
+	}
+	targetLabel := "all installed romy-wg* routes"
+	if all {
+		if err := os.WriteFile(filepath.Join(stagingDir, "connect-all.req"), []byte("1\n"), 0o600); err != nil {
+			return nil, fmt.Errorf("stage connect-all request: %w", err)
+		}
+	} else {
+		iface = strings.TrimSpace(iface)
+		if !managedWGIfaceRe.MatchString(iface) {
+			return nil, fmt.Errorf("can only connect Romy-managed romy-wgN interfaces, got %q", iface)
+		}
+		targetLabel = iface
+		if err := os.WriteFile(filepath.Join(stagingDir, "connect-"+iface+".req"), []byte("1\n"), 0o600); err != nil {
+			return nil, fmt.Errorf("stage connect for %s: %w", iface, err)
+		}
+	}
+	st := s.HostWireGuardStatus(ctx)
+	return map[string]any{
+		"ok":               true,
+		"auto_sync_active": st.AutoSyncActive,
+		"activate_command": "sudo romy-provision wg-sync",
+		"message": func() string {
+			if st.AutoSyncActive {
+				return fmt.Sprintf("Connect staged for %s — romy-wg-sync.path is bringing tunnels UP now.", targetLabel)
+			}
+			return fmt.Sprintf("Connect staged for %s — run `sudo romy-provision wg-sync` (or enable romy-wg-sync.path for automatic activation).", targetLabel)
+		}(),
+	}, nil
+}
+
 func (s *Service) resolveWebRoute(req webacquire.CrawlRequest) (*credentials.ResolvedProfile, error) {
 	if iface := strings.TrimSpace(req.WireGuardIface); iface != "" {
 		return &credentials.ResolvedProfile{

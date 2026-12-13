@@ -81,6 +81,25 @@ func (s *Server) teardownWireGuard(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (s *Server) connectWireGuard(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Interface string `json:"interface"`
+		All       bool   `json:"all"`
+	}
+	if err := decodeBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	out, err := s.app.StageWireGuardConnect(ctx, req.Interface, req.All)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 func (s *Server) putCredential(w http.ResponseWriter, r *http.Request) {
 	var in credentials.ProfileInput
 	if err := decodeBody(w, r, &in); err != nil {

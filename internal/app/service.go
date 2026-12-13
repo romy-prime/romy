@@ -18,6 +18,7 @@ import (
 
 	"romy/internal/advisor"
 	"romy/internal/capabilities"
+	"romy/internal/coder"
 	"romy/internal/config"
 	"romy/internal/connectors"
 	"romy/internal/connectors/native"
@@ -72,6 +73,9 @@ type Service struct {
 
 	videogenMu  sync.Mutex
 	videogenMgr *videogen.Manager
+
+	coderMu  sync.Mutex
+	coderMgr *coder.Manager
 }
 
 func NewService(configPath, jobsPath string) (*Service, error) {
