@@ -42,7 +42,8 @@ func TestChunkDocumentDropsHeadingOnlyContent(t *testing.T) {
 }
 
 func TestChunkDocumentRetainsHeadingAfterOverflow(t *testing.T) {
-	content := "# Storage\n\n" + strings.Repeat("This paragraph describes durable storage behavior in detail. ", 20)
+	paragraph := strings.Repeat("This paragraph describes durable storage behavior in detail. ", 4)
+	content := "# Storage\n\n" + paragraph + "\n\n" + paragraph
 	chunks := chunkDocument(content, 180)
 	if len(chunks) < 2 {
 		t.Fatalf("expected multiple chunks after overflow, got %d", len(chunks))
