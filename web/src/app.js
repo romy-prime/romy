@@ -1001,6 +1001,11 @@ async function handleStudioSubmit(event) {
       const accepted = await api.startAgentRun({
         goal: prompt,
         session_id: state.activeSessionId || undefined,
+        messages: state.chatHistory,
+        system: systemOverride || undefined,
+        temperature: payload.temperature,
+        top_p: payload.top_p,
+        max_tokens: payload.max_tokens,
       });
       const jobId = String(accepted?.job?.id || "");
       if (!jobId) throw new Error("Core accepted no durable agent job ID.");
