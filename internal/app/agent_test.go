@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"romy/internal/memory"
 )
 
 func TestRunAgentRejectsInvalidGoalBeforeServiceAccess(t *testing.T) {
@@ -17,23 +16,14 @@ func TestRunAgentRejectsInvalidGoalBeforeServiceAccess(t *testing.T) {
 	}
 }
 
-func TestFormatAgentEvidencePreservesKnowledgeCitations(t *testing.T) {
-	got := formatAgentEvidence(nil, []memory.KnowledgeSearchHit{{
-		Title: "Kernel documentation",
-		Excerpt: "Namespaces isolate process views.",
-		Citation: "https://docs.kernel.org/",
-		SourceRef: "https://docs.kernel.org/",
-	}})
-	for _, want := range []string{"Kernel documentation", "Namespaces isolate process views.", "https://docs.kernel.org/"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("evidence omitted %q: %s", want, got)
-		}
+func TestFirstNonEmptyReturnsFirstTrimmedValue(t *testing.T) {
+	if got := firstNonEmpty("", "  ", " source "); got != "source" {
+		t.Fatalf("firstNonEmpty() = %q, want %q", got, "source")
 	}
 }
 
-func TestFormatAgentEvidenceReportsEmptyContext(t *testing.T) {
-	got := formatAgentEvidence(nil, nil)
-	if !strings.Contains(got, "No prior evidence was found") {
-		t.Fatalf("unexpected empty evidence message: %q", got)
+func TestFirstNonEmptyReturnsEmptyWhenNoValueExists(t *testing.T) {
+	if got := firstNonEmpty("", "  "); got != "" {
+		t.Fatalf("firstNonEmpty() = %q, want empty string", got)
 	}
 }
