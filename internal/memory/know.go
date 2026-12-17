@@ -446,7 +446,7 @@ func (a *LocalKnowledgeAdapter) migrate() error {
 	return a.ensureChunkerVersionLocked()
 }
 
-const currentChunkerVersion = "4"
+const currentChunkerVersion = "5"
 
 // ensureChunkerVersionLocked automatically re-chunks existing documents once
 // when upgrading from older mid-line chunking to line- and heading-aware chunking.
@@ -1408,7 +1408,7 @@ func chunkDocument(content string, maxChars int) []string {
 	}
 
 	startWithHeading := func() {
-		if activeHeading != "" {
+		if activeHeading != "" && cur.Len() == 0 {
 			cur.WriteString("[Section: ")
 			cur.WriteString(activeHeading)
 			cur.WriteByte(']')
@@ -1428,17 +1428,21 @@ func chunkDocument(content string, maxChars int) []string {
 			continue
 		}
 
-		// Detect short standalone headings (e.g. "PCIE", "USB", "# Section", "## Hardware").
+		// Headings are context for the following passage, never searchable
+		// passages by themselves. This prevents title-only FTS5 hits.
 		if looksLikeSectionHeading(trimmed) {
 			if cur.Len() > 0 {
 				flush()
 			}
 			activeHeading = strings.TrimSpace(strings.TrimLeft(trimmed, "#"))
-			cur.WriteString(trimmed)
 			continue
 		}
 
-		// If adding this line would overflow maxChars, flush cleanly on the line boundary.
+		// Every chunk begins with its active heading, including chunks that
+		// start after a paragraph boundary or a size-based flush.
+		if cur.Len() == 0 {
+			startWithHeading()
+		}
 		if cur.Len() > 0 && cur.Len()+len(line)+1 > maxChars {
 			flush()
 			startWithHeading()
@@ -1450,9 +1454,9 @@ func chunkDocument(content string, maxChars int) []string {
 		cur.WriteString(line)
 	}
 	flush()
-	if len(chunks) == 0 {
-		chunks = append(chunks, strings.TrimSpace(content))
-	}
+	// Deliberately do not fall back to raw content: a document containing
+	// headings only is not useful evidence and must not become a heading-only
+	// search result.
 	return chunks
 }
 
