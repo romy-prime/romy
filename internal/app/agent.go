@@ -144,7 +144,7 @@ func coderWorkEvidence(response CoderChatResponse) (string, string) {
 	return AgentWorkPartial, "The workspace agent performed inspection or other tool work, but the requested outcome was not independently verified."
 }
 
-func looksLikeAgentCodeTask(goal string) bool {
+func isExplicitAgentCodeGoal(goal string) bool {
 	low := strings.ToLower(goal)
 	pipeline, _ := classifyUserIntent(goal)
 	if pipeline == "code.assist" {
@@ -155,6 +155,30 @@ func looksLikeAgentCodeTask(goal string) bool {
 		"source code", "unit test", "build the agent", "fix the agent",
 		"modify the code", "edit the code", "patch the code", "fix romy",
 	)
+}
+
+// Follow-up instructions such as "fix it" inherit a coding goal only from
+// recent user turns in this same Face conversation, not from arbitrary model text.
+func looksLikeAgentCodeTask(goal string, history []connectors.ChatMessage) bool {
+	if isExplicitAgentCodeGoal(goal) {
+		return true
+	}
+	low := strings.ToLower(strings.TrimSpace(goal))
+	isFollowUp := containsAnyWord(low, "fix", "change", "edit", "implement", "continue", "apply", "proceed", "update", "build", "test")
+	if !isFollowUp {
+		return false
+	}
+	start := len(history) - 8
+	if start < 0 {
+		start = 0
+	}
+	for i := len(history) - 1; i >= start; i-- {
+		msg := history[i]
+		if msg.Role == "user" && isExplicitAgentCodeGoal(msg.Content) {
+			return true
+		}
+	}
+	return false
 }
 
 var researchCitationRE = regexp.MustCompile(`\[(\d+(?:\s*,\s*\d+)*)\]`)
@@ -364,7 +388,7 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 		result.SynthesisDocumentID = doc.ID
 		result.WorkStatus = AgentWorkPartial
 		result.WorkDetail = "The source-backed synthesis is persisted in Know; Learn consolidation is still pending."
-	} else if looksLikeAgentCodeTask(goal) {
+	} else if looksLikeAgentCodeTask(goal, req.Messages) {
 		// ACT: use Romy's existing workspace-locked coding executor. It owns
 		// the file/Git/tool policy and approval gates; the model cannot bypass them.
 		result.Status = "acting"
