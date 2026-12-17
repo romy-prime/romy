@@ -14,16 +14,14 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Hour)
-	defer cancel()
-	result, err := s.app.RunAgent(ctx, req)
+	job, err := s.app.StartAgentJob(req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	status := http.StatusOK
-	if result.Status == "waiting_for_crawls" || result.Status == "incomplete" || result.Status == "blocked" {
-		status = http.StatusAccepted
-	}
-	writeJSON(w, status, map[string]any{"ok": true, "agent": result})
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok": true,
+		"job": job,
+		"status_url": "/api/v1/jobs/" + job.ID,
+	})
 }

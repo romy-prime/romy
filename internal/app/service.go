@@ -1005,7 +1005,7 @@ func (s *Service) CancelJob(jobID string) error {
 	if !ok {
 		return fmt.Errorf("job %q not found", jobID)
 	}
-	if job.Type != "model.install" && job.Type != "model.import" && job.Type != "catalog.install" && job.Type != "knowledge.crawl" && job.Type != "knowledge.vision" {
+	if job.Type != "model.install" && job.Type != "model.import" && job.Type != "catalog.install" && job.Type != "knowledge.crawl" && job.Type != "knowledge.vision" && job.Type != "agent.run" {
 		return fmt.Errorf("cancellation is not yet supported for job type %q", job.Type)
 	}
 	if job.Status != "queued" && job.Status != "running" {

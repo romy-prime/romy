@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"romy/internal/jobs"
 	"errors"
 	"fmt"
 	"strings"
@@ -173,3 +175,74 @@ func firstNonEmpty(values ...string) string {
 
 func intPtr(v int) *int { return &v }
 
+
+
+// StartAgentJob persists the requested goal before launching execution. The
+// job result and terminal state are written back to the existing durable job
+// store, so callers can disconnect and inspect progress later via /jobs/{id}.
+func (s *Service) StartAgentJob(req AgentRunRequest) (jobs.Job, error) {
+	goal := strings.TrimSpace(req.Goal)
+	if goal == "" || len([]rune(goal)) > 4000 {
+		return jobs.Job{}, errors.New("agent goal must contain 1–4000 characters")
+	}
+	if s == nil || s.Jobs == nil {
+		return jobs.Job{}, errors.New("Romy Core job manager is not initialized")
+	}
+	if eng := s.memoryEngine(); eng == nil || eng.Know() == nil {
+		return jobs.Job{}, errors.New("Think and Know memory services are not initialized")
+	}
+	input, err := json.Marshal(req)
+	if err != nil { return jobs.Job{}, err }
+	job, err := s.Jobs.Create(jobs.Job{
+		Type: "agent.run", Name: "Romy agent: " + goal,
+		Message: "Queued for Think / Know / Act / Verify / Learn",
+		Input: input,
+	})
+	if err != nil { return jobs.Job{}, err }
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	s.pullsMu.Lock()
+	if s.pullCancels == nil { s.pullCancels = make(map[string]context.CancelFunc) }
+	s.pullCancels[job.ID] = cancel
+	s.pullsMu.Unlock()
+	go func() {
+		defer func() {
+			cancel()
+			s.pullsMu.Lock()
+			delete(s.pullCancels, job.ID)
+			s.pullsMu.Unlock()
+		}()
+		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+			j.Status = "running"
+			j.StartedAt = time.Now().UTC()
+			j.Message = "Thinking: recalling context and preparing execution"
+		})
+		result, runErr := s.RunAgent(ctx, req)
+		raw, marshalErr := json.Marshal(result)
+		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+			if len(raw) > 0 { j.Result = raw }
+			j.FinishedAt = time.Now().UTC()
+			if runErr != nil {
+				j.Status = "failed"
+				j.Error = runErr.Error()
+				j.Message = "Agent execution failed"
+				return
+			}
+			switch result.Status {
+			case "completed":
+				j.Status = "succeeded"
+				j.Progress = 100
+				j.Message = "Agent completed Think / Know / Act / Verify / Learn"
+			case "waiting_for_crawls", "incomplete", "blocked":
+				j.Status = "failed"
+				j.Error = "Agent run did not complete: " + result.Status
+				j.Message = "Agent run stopped before verified completion; inspect result and crawl jobs"
+			default:
+				j.Status = "failed"
+				j.Error = "Agent ended in unexpected state: " + result.Status
+				j.Message = "Agent execution did not reach completion"
+			}
+			if marshalErr != nil { j.Error = firstNonEmpty(j.Error, marshalErr.Error()) }
+		})
+	}()
+	return job, nil
+}

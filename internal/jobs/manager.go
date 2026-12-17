@@ -32,6 +32,8 @@ type Job struct {
 	StartedAt      time.Time `json:"started_at,omitempty"`
 	FinishedAt     time.Time `json:"finished_at,omitempty"`
 	Error          string    `json:"error,omitempty"`
+	Input          json.RawMessage `json:"input,omitempty"`
+	Result         json.RawMessage `json:"result,omitempty"`
 }
 
 type Manager struct {
