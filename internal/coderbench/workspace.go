@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -17,12 +16,10 @@ type Workspace struct {
 }
 
 type TestResult struct {
-	OK       bool   `json:"ok"`
-	Output   string `json:"output"`
+	OK       bool          `json:"ok"`
+	Output   string        `json:"output"`
 	Duration time.Duration `json:"duration"`
 }
-
-var patchPathRE = regexp.MustCompile(`(?m)^(?:---|+++) [ab]/([^s]+)`)
 
 const plannerSource = `package planner
 
@@ -104,10 +101,9 @@ func Create() (*Workspace, error) {
 		_ = os.RemoveAll(root)
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module romybench
-
-go 1.23
-"), 0o600); err != nil {
+	nl := string(rune(10))
+	goMod := "module romybench" + nl + nl + "go 1.23" + nl
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte(goMod), 0o600); err != nil {
 		return cleanup(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "planner.go"), []byte(plannerSource), 0o600); err != nil {
@@ -145,38 +141,50 @@ func (w *Workspace) Source() (string, error) {
 }
 
 func (w *Workspace) ApplyPatch(ctx context.Context, patch string) error {
-	paths := patchPathRE.FindAllStringSubmatch(patch, -1)
-	if len(paths) < 2 || len(paths)%2 != 0 {
-		return fmt.Errorf("patch must contain a unified diff for an existing file")
-	}
-	for _, match := range paths {
-		p := filepath.ToSlash(filepath.Clean(match[1]))
-		if p != "planner.go" {
-			return fmt.Errorf("patch rejected: only planner.go may be changed (got %q)", p)
+	nl := string(rune(10))
+	paths := 0
+	for _, line := range strings.Split(patch, nl) {
+		var raw string
+		switch {
+		case strings.HasPrefix(line, "--- a/"):
+			raw = strings.TrimPrefix(line, "--- a/")
+		case strings.HasPrefix(line, "+++ b/"):
+			raw = strings.TrimPrefix(line, "+++ b/")
+		default:
+			continue
 		}
+		path := strings.Fields(raw)
+		if len(path) == 0 {
+			return fmt.Errorf("patch contains an empty file path")
+		}
+		paths++
+		if filepath.ToSlash(filepath.Clean(path[0])) != "planner.go" {
+			return fmt.Errorf("patch rejected: only planner.go may be changed (got %q)", path[0])
+		}
+	}
+	if paths < 2 || paths%2 != 0 {
+		return fmt.Errorf("patch must contain a unified diff for planner.go")
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if _, err := w.run(checkCtx, 10*time.Second, []string{"git", "apply", "--check", "-"}, strings.NewReader(patch)); err != nil {
-		return fmt.Errorf("patch validation failed: %w", err)
+	if output, err := w.run(checkCtx, 10*time.Second, []string{"git", "apply", "--check", "-"}, strings.NewReader(patch)); err != nil {
+		return fmt.Errorf("patch validation failed: %s: %w", strings.TrimSpace(output), err)
 	}
 	applyCtx, applyCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer applyCancel()
-	if _, err := w.run(applyCtx, 10*time.Second, []string{"git", "apply", "-"}, strings.NewReader(patch)); err != nil {
-		return fmt.Errorf("patch application failed: %w", err)
+	if output, err := w.run(applyCtx, 10*time.Second, []string{"git", "apply", "-"}, strings.NewReader(patch)); err != nil {
+		return fmt.Errorf("patch application failed: %s: %w", strings.TrimSpace(output), err)
 	}
 	return nil
 }
 
 func (w *Workspace) RunTests(ctx context.Context) TestResult {
 	start := time.Now()
-	res, err := w.run(ctx, 90*time.Second, []string{"go", "test", "-count=1", "./..."}, nil)
-	out := res
+	output, err := w.run(ctx, 90*time.Second, []string{"go", "test", "-count=1", "./..."}, nil)
 	if err != nil {
-		out = strings.TrimSpace(out + "
-" + err.Error())
+		output = strings.TrimSpace(output + string(rune(10)) + err.Error())
 	}
-	return TestResult{OK: err == nil, Output: truncate(out, 12000), Duration: time.Since(start)}
+	return TestResult{OK: err == nil, Output: truncate(output, 12000), Duration: time.Since(start)}
 }
 
 func (w *Workspace) run(ctx context.Context, timeout time.Duration, argv []string, stdin *strings.Reader) (string, error) {
@@ -205,6 +213,5 @@ func truncate(s string, limit int) string {
 	if len(s) <= limit {
 		return s
 	}
-	return s[:limit] + "
-...[truncated]"
+	return s[:limit] + string(rune(10)) + "...[truncated]"
 }
