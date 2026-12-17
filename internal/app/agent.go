@@ -51,6 +51,18 @@ type ResearchCrawlReport struct {
 	AuditAvailable bool `json:"audit_available"`
 }
 
+func researchCrawlsVerified(crawls []ResearchCrawlReport, expected int) bool {
+	if expected <= 0 || len(crawls) != expected {
+		return false
+	}
+	for _, crawl := range crawls {
+		if crawl.Status != "succeeded" || !crawl.AuditAvailable {
+			return false
+		}
+	}
+	return true
+}
+
 var researchCitationRE = regexp.MustCompile(`\[(\d+(?:\s*,\s*\d+)*)\]`)
 
 func validateResearchCitations(output string, evidence []memory.KnowledgeSearchHit) error {
@@ -148,23 +160,16 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 		}
 
 		// VERIFY: require a terminal audit record and evidence of acquired pages.
-		if len(result.Crawls) != len(research.Jobs) {
+		if !researchCrawlsVerified(result.Crawls, len(research.Jobs)) {
 			result.Status = "incomplete"
-			result.Warnings = append(result.Warnings, "Not every crawl produced a terminal audit record; synthesis was not attempted.")
+			result.Warnings = append(result.Warnings, "At least one required source crawl failed or lacked a terminal audit record; no synthesis was attempted.")
 			return result, nil
 		}
 		totalFetched, totalIngested, totalUnchanged := 0, 0, 0
-		crawlStageFailed := false
 		for _, crawl := range result.Crawls {
 			totalFetched += crawl.Fetched
 			totalIngested += crawl.Ingested
 			totalUnchanged += crawl.Unchanged
-			if crawl.Status != "succeeded" || !crawl.AuditAvailable { crawlStageFailed = true }
-		}
-		if crawlStageFailed {
-			result.Status = "incomplete"
-			result.Warnings = append(result.Warnings, "At least one required source crawl failed or lacked an audit record; no synthesis was attempted.")
-			return result, nil
 		}
 		if totalFetched == 0 || totalIngested+totalUnchanged == 0 {
 			result.Status = "incomplete"

@@ -56,3 +56,26 @@ func TestValidateResearchCitationsRequiresSourceReferences(t *testing.T) {
 		t.Fatal("expected evidence without a source reference to be rejected")
 	}
 }
+
+func TestResearchCrawlsVerifiedRequiresEverySuccessfulAudit(t *testing.T) {
+	valid := []ResearchCrawlReport{
+		{JobID: "a", Status: "succeeded", AuditAvailable: true, Fetched: 2, Ingested: 2},
+		{JobID: "b", Status: "succeeded", AuditAvailable: true, Fetched: 1, Unchanged: 1},
+	}
+	if !researchCrawlsVerified(valid, 2) {
+		t.Fatal("complete successful crawl audits were rejected")
+	}
+	if researchCrawlsVerified(valid[:1], 2) {
+		t.Fatal("missing crawl result was accepted")
+	}
+	failed := append([]ResearchCrawlReport(nil), valid...)
+	failed[1].Status = "failed"
+	if researchCrawlsVerified(failed, 2) {
+		t.Fatal("failed source crawl was accepted")
+	}
+	missingAudit := append([]ResearchCrawlReport(nil), valid...)
+	missingAudit[0].AuditAvailable = false
+	if researchCrawlsVerified(missingAudit, 2) {
+		t.Fatal("crawl without its progress audit was accepted")
+	}
+}
