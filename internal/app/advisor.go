@@ -408,6 +408,19 @@ func (s *Service) AdvisorRecommend(ctx context.Context, task string) advisor.Coa
 	return advisor.RecommendForTask(task, livePipes, coach.BackendID, coach.Model)
 }
 
+// totalDedicatedVRAMBytes adds distinct dedicated GPU memory budgets. Taking
+// only the largest card incorrectly treats multi-GPU hosts (for example, two
+// 24 GiB cards) as single-card systems and can force large models onto CPU.
+func totalDedicatedVRAMBytes(pipes []advisor.DetectedComputePipe) uint64 {
+	var total uint64
+	for _, pipe := range pipes {
+		if pipe.MemoryBasis == "dedicated_vram" && pipe.VRAMTotalBytes > 0 {
+			total += pipe.VRAMTotalBytes
+		}
+	}
+	return total
+}
+
 func (s *Service) availableAdapterMap() map[string]bool {
 	out := map[string]bool{}
 	for _, p := range s.ProviderInfos() {
@@ -443,15 +456,10 @@ func (s *Service) collectLivePipesWithMeta(ctx context.Context) ([]advisor.LiveP
 	installedSet := map[string]bool{}
 	installedMeta := map[string]installedModelInfo{}
 
-	var discreteVRAMBytes uint64
 	hwCtx, hwCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	hwProf := advisor.BuildHardwareProfile(s.Hardware(hwCtx))
 	hwCancel()
-	for _, dp := range hwProf.DetectedPipes {
-		if dp.VRAMTotalBytes > discreteVRAMBytes && (dp.ComputeClass == "cuda" || dp.ComputeClass == "gpu") {
-			discreteVRAMBytes = dp.VRAMTotalBytes
-		}
-	}
+	discreteVRAMBytes := totalDedicatedVRAMBytes(hwProf.DetectedPipes)
 
 	for _, b := range cfg.Backends {
 		managed := hasManagedRuntime(cfg, b.ID)
