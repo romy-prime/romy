@@ -144,7 +144,11 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 			ChangeNote: "Evidence synthesis generated after crawl completion and Know retrieval",
 			Provenance: "romy-agent:" + result.SessionID,
 		})
-		if err != nil { result.Warnings = append(result.Warnings, "Synthesis was produced but could not be stored in Know: "+err.Error()) }
+		if err != nil {
+			result.Status = "incomplete"
+			result.Warnings = append(result.Warnings, "Synthesis was produced but could not be stored in Know: "+err.Error())
+			return result, nil
+		}
 	} else {
 		// Ordinary requests still use Think context and Romy's live model router.
 		result.Status = "acting"
@@ -159,11 +163,18 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 	// LEARN: run the existing policy-gated consolidation path. This does not
 	// directly promote model assertions into confirmed facts.
 	result.Status = "learning"
-	if _, err := s.ConsolidateMemory(runCtx, result.SessionID); err != nil {
-		result.Warnings = append(result.Warnings, "The task completed, but Learn consolidation reported: "+err.Error())
-	} else {
-		result.Learned = true
+	report, err := s.ConsolidateMemory(runCtx, result.SessionID)
+	if err != nil {
+		result.Warnings = append(result.Warnings, "Learn consolidation failed: "+err.Error())
+		result.Status = "incomplete"
+		return result, nil
 	}
+	if len(report.Errors) > 0 {
+		result.Warnings = append(result.Warnings, "Learn consolidation reported errors: "+strings.Join(report.Errors, "; "))
+		result.Status = "incomplete"
+		return result, nil
+	}
+	result.Learned = true
 	result.Status = "completed"
 	return result, nil
 }
