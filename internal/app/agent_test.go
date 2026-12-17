@@ -3,7 +3,8 @@ package app
 import (
 	"context"
 	"strings"
-	"testing"\n\t"romy/internal/memory"
+	"testing"
+	"romy/internal/memory"
 )
 
 func TestRunAgentRejectsInvalidGoalBeforeServiceAccess(t *testing.T) {
