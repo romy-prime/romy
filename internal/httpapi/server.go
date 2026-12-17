@@ -736,10 +736,7 @@ func (s *Server) startTopicResearchFromPrompt(ctx context.Context, request app.P
 
 	researchCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
-	runID := strings.TrimSpace(request.SessionID)
-	if runID == "" {
-		runID = fmt.Sprintf("manual-%x", time.Now().UTC().UnixNano())
-	}
+	runID := fmt.Sprintf("manual-%x", time.Now().UTC().UnixNano())
 	result, err := s.app.StartTopicResearch(researchCtx, topic, runID)
 	if err != nil {
 		return app.PipelineExecuteResponse{}, true, err
