@@ -31,7 +31,7 @@ index 1234567..abcdef0 100644
 
 func TestBuildCoderEngineeringPromptContainsTaskAndFeedback(t *testing.T) {
 	prompt := buildCoderEngineeringPrompt("package planner", "undefined: Plan", 2)
-	for _, want := range []string{"dependency-first", "Only planner.go", "undefined: Plan", "attempt 2 of 3"} {
+	for _, want := range []string{"topological installation order", "Only planner.go", "undefined: Plan", "attempt 2 of 3"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q", want)
 		}
