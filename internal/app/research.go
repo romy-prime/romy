@@ -111,7 +111,7 @@ func ResearchTopicFromPrompt(prompt string) (string, bool) {
 	lowerRemainder := strings.ToLower(remainder)
 	for _, marker := range []string{
 		" and safely crawl", " and crawl", " and store", " and learn",
-		" and save", " and retain", " retain useful", " compare findings",
+		" and save", " and retain", " retain useful", " and compare findings", " compare findings",
 		" for later retrieval", " for later use", " for later",
 		": official documentation", " official documentation for",
 		" into the knowledge base", " in the knowledge base",
