@@ -80,4 +80,12 @@ func TestCoderHTTPEndpoints(t *testing.T) {
 	if rec5.Code != http.StatusOK {
 		t.Fatalf("coder pools failed (%d): %s", rec5.Code, rec5.Body.String())
 	}
+
+	// 6. Engineering benchmark results endpoint is available without running a model.
+	req6 := httptest.NewRequest(http.MethodGet, "/api/v1/coder/engineering-benchmark", nil)
+	rec6 := httptest.NewRecorder()
+	srv.ServeHTTP(rec6, req6)
+	if rec6.Code != http.StatusOK {
+		t.Fatalf("engineering benchmark results failed (%d): %s", rec6.Code, rec6.Body.String())
+	}
 }
