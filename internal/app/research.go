@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -396,19 +397,27 @@ func researchCandidateScore(topic string, hit webacquire.WebBridgeHit, host stri
 	score := 0
 	matched := 0
 	for _, token := range tokens {
-		switch {
-		case strings.Contains(title, token):
+		found := false
+		if strings.Contains(title, token) {
 			score += 8
-			matched++
-		case strings.Contains(snippet, token):
+			found = true
+		} else if strings.Contains(snippet, token) {
 			score += 5
-			matched++
-		case strings.Contains(rawURL, token):
+			found = true
+		} else if strings.Contains(rawURL, token) {
 			score += 3
+			found = true
+		}
+		if found {
 			matched++
-		case strings.Contains(host, token):
-			score += 6
-			matched++
+		}
+		// A topic named in the registrable host is a useful first-party
+		// signal (e.g. sqlite.org for SQLite), distinct from title relevance.
+		if strings.Contains(host, token) {
+			score += 10
+			if !found {
+				matched++
+			}
 		}
 	}
 	if len(tokens) > 0 && matched == 0 {
@@ -441,7 +450,16 @@ func researchCrawlPolicy(seed *url.URL) (string, int, int) {
 		return webacquire.ScopeSinglePage, 1, 0
 	}
 	prefix := researchPathPrefix(seed)
-	if seed.Path == "" || seed.Path == "/" || prefix == "/" {
+	ext := strings.ToLower(path.Ext(seed.Path))
+	// Only directory-shaped documentation URLs are eligible for a bounded
+	// path-prefix crawl. A wiki article or arbitrary site page is a single page.
+	directorySeed := strings.HasSuffix(seed.Path, "/") ||
+		strings.HasPrefix(seed.Path, "/docs/") ||
+		strings.HasPrefix(seed.Path, "/documentation/") ||
+		strings.HasPrefix(seed.Path, "/manual/") ||
+		strings.HasPrefix(seed.Path, "/guide/")
+	if seed.Path == "" || seed.Path == "/" || prefix == "/" ||
+		(ext == "" && !directorySeed) {
 		return webacquire.ScopeSinglePage, 1, 0
 	}
 	return webacquire.ScopePathPrefix, researchPagesPerSource, 2
