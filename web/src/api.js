@@ -94,7 +94,7 @@ export class RomyCoreClient {
   /** @param {{
    * goal: string,
    * session_id?: string,
-   * messages?: import("./types.js").ChatMessage[],
+   * messages?: Array<{ role: "system" | "user" | "assistant", content: string }>,
    * system?: string,
    * temperature?: number,
    * top_p?: number,
