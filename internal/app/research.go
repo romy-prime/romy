@@ -140,9 +140,10 @@ func ResearchTopicFromPrompt(prompt string) (string, bool) {
 }
 
 // StartTopicResearch performs a real WebBridge search, selects a small set of
-// public source hosts, and starts robots-aware same-host crawls into one topic KB.
-// Each source is capped at four pages; at most four hosts are selected (16 pages
-// total). Crawls deduplicate unchanged pages and retain source URLs and audit logs.
+// public source hosts, and starts robots-aware, scope-limited crawls into a
+// run-isolated source collection. Root/wiki article URLs are fetched singly;
+// explicit documentation directories receive a four-page path-prefix budget.
+// Manifests and generated syntheses are persisted in a separate artifacts collection.
 func (s *Service) StartTopicResearch(ctx context.Context, topic, runID string) (TopicResearchResult, error) {
 	topic = strings.TrimSpace(topic)
 	runID = strings.TrimSpace(runID)
@@ -454,6 +455,7 @@ func researchCrawlPolicy(seed *url.URL) (string, int, int) {
 	// Only directory-shaped documentation URLs are eligible for a bounded
 	// path-prefix crawl. A wiki article or arbitrary site page is a single page.
 	directorySeed := strings.HasSuffix(seed.Path, "/") ||
+		strings.Contains(seed.Path, ":") ||
 		strings.HasPrefix(seed.Path, "/docs/") ||
 		strings.HasPrefix(seed.Path, "/documentation/") ||
 		strings.HasPrefix(seed.Path, "/manual/") ||
