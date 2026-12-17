@@ -882,6 +882,40 @@ paths:
                   pipelines:
                     type: array
                     items: { type: object, additionalProperties: true }
+  /agent/run:
+    post:
+      operationId: runAgent
+      summary: Run a Think, Know, Act, Verify and Learn agent cycle
+      description: >-
+        Executes a bounded task using Romy's local pipeline router and existing
+        memory services. Explicit research commands use WebBridge/WGPool and
+        the robots-aware bounded crawler. The request remains open while crawls
+        complete; if the deadline expires, the response reports incomplete work
+        and the independent crawl jobs continue.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [goal]
+              properties:
+                goal: { type: string, minLength: 1, maxLength: 4000 }
+                session_id: { type: string }
+                max_wait_seconds: { type: integer, minimum: 1, maximum: 7200 }
+                max_sources: { type: integer, minimum: 1, maximum: 40 }
+      responses:
+        '200':
+          description: Agent completed the requested execution cycle
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '202':
+          description: Agent work remains incomplete or blocked; inspect returned status
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/Error' }
   /pipelines/execute:
     post:
       operationId: executePipeline
