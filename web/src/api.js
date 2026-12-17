@@ -91,6 +91,18 @@ export class RomyCoreClient {
     return this.request("POST", "/pipelines/execute", payload);
   }
 
+  /** @param {{ goal: string, session_id?: string, max_wait_seconds?: number, max_sources?: number }} payload
+   * @returns {Promise<{ ok: boolean, job: any, status_url: string }>}
+   */
+  startAgentRun(payload) {
+    return this.request("POST", "/agent/run", payload);
+  }
+
+  /** @param {string} id @returns {Promise<{ ok: boolean, job: any }>} */
+  getJob(id) {
+    return this.request("GET", `/jobs/${encodeURIComponent(id)}`);
+  }
+
   /**
    * Execute a pipeline over Server-Sent Events (SSE).
    * @param {object} payload
