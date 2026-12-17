@@ -1,6 +1,7 @@
 package hardware
 
 import (
+	"context"
 	"net"
 	"os"
 	"path/filepath"
@@ -238,5 +239,37 @@ func TestVisibilityOverridesAndEngineCountersAloneCannotVerifyTarget(t *testing.
 	got = AssessExecutionTarget("igpu", observation)
 	if !got.Verified || got.Status != "verified" {
 		t.Fatalf("device-specific allocation assessment = %#v, want verified", got)
+	}
+}
+
+
+func TestObserveBackendExecutionSkipsVendorRuntimeCommandsWhenRequested(t *testing.T) {
+	root := t.TempDir()
+	probeLog := filepath.Join(root, "probes.log")
+	for _, name := range []string{"vulkaninfo", "nvidia-smi"} {
+		script := "#!/bin/sh\\nprintf '%s\\\\n' \\"" + name + "\\" >> \\"$ROMY_HARDWARE_PROBE_TEST_LOG\\"\\n"
+		if err := os.WriteFile(filepath.Join(root, name), []byte(script), 0o755); err != nil {
+			t.Fatalf("write fake %s: %v", name, err)
+		}
+	}
+	t.Setenv("PATH", root)
+	t.Setenv("ROMY_HARDWARE_PROBE_TEST_LOG", probeLog)
+	t.Setenv("ROMY_SKIP_HARDWARE_RUNTIME_PROBES", "1")
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("could not create loopback test listener: %v", err)
+	}
+	defer listener.Close()
+
+	observation := ObserveBackendExecution(context.Background(), "http://"+listener.Addr().String())
+	if len(observation.ServerPIDs) == 0 {
+		t.Fatalf("expected the current test process to be discovered as the local listener; observation=%+v", observation)
+	}
+	if !strings.Contains(strings.Join(observation.Limitations, "\\n"), "Vulkan device classification and NVIDIA process telemetry were skipped") {
+		t.Fatalf("expected explicit skipped-probe limitation, got: %#v", observation.Limitations)
+	}
+	if _, err := os.Stat(probeLog); !os.IsNotExist(err) {
+		t.Fatalf("a vendor runtime command was executed despite the skip setting; probe log stat error=%v", err)
 	}
 }
