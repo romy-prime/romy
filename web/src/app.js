@@ -1097,8 +1097,14 @@ async function handleStudioSubmit(event) {
       : (evalItem?.pipeline?.name || "Romy");
     assistantEntry.meta = `${backendLabel} · ${elapsedSec}s${usage}`;
     assistantEntry.content = accumulated;
-    assistantEntry.workStatus = "response_only";
-    assistantEntry.workDetail = "This direct inference pipeline generated a response. It did not report a separate task-specific action or independent verification.";
+    const generatedImageCount = Array.isArray(finalEvent?.images) ? finalEvent.images.length : 0;
+    if (selected?.operation_id === "media.generate" && generatedImageCount > 0) {
+      assistantEntry.workStatus = "verified";
+      assistantEntry.workDetail = `The managed media pipeline returned ${generatedImageCount} generated image artifact(s).`;
+    } else {
+      assistantEntry.workStatus = "response_only";
+      assistantEntry.workDetail = "This direct inference pipeline generated a response. It did not report a separate task-specific action or independent verification.";
+    }
 
     if (!selected || selected.operation_id === "inference.chat") {
       state.chatHistory.push({ role: "user", content: prompt });
