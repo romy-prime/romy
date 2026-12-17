@@ -102,6 +102,11 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 		research, err := s.StartTopicResearch(runCtx, topic)
 		if err != nil { return result, err }
 		result.Research = &research
+		if strings.TrimSpace(research.ManifestDocumentID) == "" {
+			result.Status = "incomplete"
+			result.Warnings = append(result.Warnings, "The research source manifest was not persisted in Know; the run cannot be reported as auditable completion.")
+			return result, nil
+		}
 		// Surface source-discovery and manifest-persistence warnings at the
 		// agent-run level; callers should not need to inspect a nested object
 		// to learn that part of the research setup was degraded.
