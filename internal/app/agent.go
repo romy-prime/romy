@@ -48,6 +48,7 @@ type ResearchCrawlReport struct {
 	Unchanged int `json:"unchanged"`
 	Skipped int `json:"skipped"`
 	LastURL string `json:"last_url,omitempty"`
+	AuditAvailable bool `json:"audit_available"`
 }
 
 var researchCitationRE = regexp.MustCompile(`\[(\d+(?:\s*,\s*\d+)*)\]`)
@@ -130,7 +131,7 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 				case "succeeded", "failed", "cancelled":
 					report := ResearchCrawlReport{JobID:id, Status:view.Job.Status}
 					for _, job := range research.Jobs { if job.ID == id { report.Host = job.Host; break } }
-					if view.Progress != nil { report.Fetched=view.Progress.Fetched; report.Ingested=view.Progress.Ingested; report.Unchanged=view.Progress.Unchanged; report.Skipped=view.Progress.Skipped; report.LastURL=view.Progress.LastURL } else { result.Warnings=append(result.Warnings, "Crawl "+id+" has no acquisition progress record; its work cannot be audited.") }
+					if view.Progress != nil { report.AuditAvailable=true; report.Fetched=view.Progress.Fetched; report.Ingested=view.Progress.Ingested; report.Unchanged=view.Progress.Unchanged; report.Skipped=view.Progress.Skipped; report.LastURL=view.Progress.LastURL } else { result.Warnings=append(result.Warnings, "Crawl "+id+" has no acquisition progress record; its work cannot be audited.") }
 					result.Crawls = append(result.Crawls, report)
 					delete(pending, id)
 					if view.Job.Status != "succeeded" { result.Warnings = append(result.Warnings, fmt.Sprintf("Source crawl %s ended %s: %s", id, view.Job.Status, view.Job.Error)) }
@@ -153,7 +154,18 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 			return result, nil
 		}
 		totalFetched, totalIngested, totalUnchanged := 0, 0, 0
-		for _, crawl := range result.Crawls { totalFetched += crawl.Fetched; totalIngested += crawl.Ingested; totalUnchanged += crawl.Unchanged }
+		crawlStageFailed := false
+		for _, crawl := range result.Crawls {
+			totalFetched += crawl.Fetched
+			totalIngested += crawl.Ingested
+			totalUnchanged += crawl.Unchanged
+			if crawl.Status != "succeeded" || !crawl.AuditAvailable { crawlStageFailed = true }
+		}
+		if crawlStageFailed {
+			result.Status = "incomplete"
+			result.Warnings = append(result.Warnings, "At least one required source crawl failed or lacked an audit record; no synthesis was attempted.")
+			return result, nil
+		}
 		if totalFetched == 0 || totalIngested+totalUnchanged == 0 {
 			result.Status = "incomplete"
 			result.Warnings = append(result.Warnings, fmt.Sprintf("Crawls fetched %d pages and stored %d new/updated pages (%d unchanged); no source material was collected, so synthesis was not attempted.", totalFetched, totalIngested, totalUnchanged))
