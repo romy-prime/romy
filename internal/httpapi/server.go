@@ -175,6 +175,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/coder/pools", s.coderPools)
 	s.mux.HandleFunc("GET /api/v1/coder/pools/smoketest", s.coderSmokeTestGet)
 	s.mux.HandleFunc("POST /api/v1/coder/pools/smoketest", s.coderSmokeTestRun)
+	s.mux.HandleFunc("GET /api/v1/coder/engineering-benchmark", s.coderEngineeringBenchmarkGet)
+	s.mux.HandleFunc("POST /api/v1/coder/engineering-benchmark", s.coderEngineeringBenchmarkRun)
 	s.mux.HandleFunc("POST /api/v1/coder/workspace", s.coderSetWorkspace)
 	s.mux.HandleFunc("GET /api/v1/coder/tree", s.coderListTree)
 	s.mux.HandleFunc("GET /api/v1/coder/file", s.coderReadFile)
