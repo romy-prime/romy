@@ -70,6 +70,10 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 		research, err := s.StartTopicResearch(runCtx, topic)
 		if err != nil { return result, err }
 		result.Research = &research
+		// Surface source-discovery and manifest-persistence warnings at the
+		// agent-run level; callers should not need to inspect a nested object
+		// to learn that part of the research setup was degraded.
+		result.Warnings = append(result.Warnings, research.Warnings...)
 		if len(research.Jobs) == 0 {
 			result.Status = "blocked"
 			result.Warnings = append(result.Warnings, "No crawl jobs were queued; no research synthesis was attempted.")
@@ -193,6 +197,9 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 	}
 	result.Learned = true
 	result.Status = "completed"
+	if len(result.Warnings) > 0 {
+		result.Status = "completed_with_warnings"
+	}
 	return result, nil
 }
 
@@ -261,10 +268,13 @@ func (s *Service) StartAgentJob(req AgentRunRequest) (jobs.Job, error) {
 				return
 			}
 			switch result.Status {
-			case "completed":
+			case "completed", "completed_with_warnings":
 				j.Status = "succeeded"
 				j.Progress = 100
 				j.Message = "Agent completed Think / Know / Act / Verify / Learn"
+				if result.Status == "completed_with_warnings" {
+					j.Message += " with warnings; inspect the result"
+				}
 			case "waiting_for_crawls", "incomplete", "blocked":
 				j.Status = "failed"
 				j.Error = "Agent run did not complete: " + result.Status
