@@ -998,6 +998,17 @@ async function handleStudioSubmit(event) {
 
   try {
     if (isAutoMode) {
+      // Give Core the same durable session ID that Romy-Face persists against,
+      // so Think/Know recall and the visible conversation stay connected.
+      if (!state.activeSessionId) {
+        const created = await api.createSession({
+          pipeline_id: state.selectedPipelineId,
+          backend_id: "",
+          model: "",
+          system_prompt: systemOverride,
+        });
+        state.activeSessionId = created.session.id;
+      }
       const accepted = await api.startAgentRun({
         goal: prompt,
         session_id: state.activeSessionId || undefined,
