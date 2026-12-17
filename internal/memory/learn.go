@@ -470,11 +470,39 @@ Rules:
 		defer cancel()
 		if res, err := e.runner.RunRolePrompt(cctx, "context.curate", sys, transcript.String(), 480); err == nil {
 			if parsed, ok := parseCurationProposalJSON(res.Content); ok {
+				// The model may omit or misclassify a research artifact. Always
+				// append a deterministic, review-only evidence record so Learn
+				// receives the source bundle even when model curation is imperfect.
+				deterministic := deterministicExtractProposal(turns)
+				for _, candidate := range deterministic.Candidates {
+					if candidate.Action != "tentative" || !containsTag(candidate.Tags, "research") {
+						continue
+					}
+					alreadyIncluded := false
+					for _, existing := range parsed.Candidates {
+						if strings.EqualFold(strings.TrimSpace(existing.Title), strings.TrimSpace(candidate.Title)) {
+							alreadyIncluded = true
+							break
+						}
+					}
+					if !alreadyIncluded {
+						parsed.Candidates = append(parsed.Candidates, candidate)
+					}
+				}
 				return parsed, res.Model, true
 			}
 		}
 	}
 	return deterministicExtractProposal(turns), "deterministic", false
+}
+
+func containsTag(tags []string, target string) bool {
+	for _, tag := range tags {
+		if strings.EqualFold(strings.TrimSpace(tag), target) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseCurationProposalJSON(raw string) (curationBatchProposal, bool) {
