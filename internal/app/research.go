@@ -312,6 +312,20 @@ func (r TopicResearchResult) Acknowledgement() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "I found %d eligible public source hosts for **%s** and started their crawls. The material is being collected into the **%s** Knowledge Base.\n\n", len(r.Sources), r.Topic, r.Collection)
 	fmt.Fprintf(&b, "The run is capped at **%d pages** total (four per source), stays on each source host, observes robots.txt and crawl delays, skips access restrictions and anti-bot gates, and avoids storing unchanged pages again. The crawls are still running; I will not call the research complete until their jobs report completion.", r.PageBudget)
+	if len(r.Sources) > 0 {
+		b.WriteString("\n\n**Selected sources and crawl jobs**\n")
+		for i, source := range r.Sources {
+			jobText := "crawl job not queued"
+			if i < len(r.Jobs) {
+				job := r.Jobs[i]
+				jobText = fmt.Sprintf("job %s · %s · up to %d pages", job.ID, job.Status, job.MaxPages)
+			}
+			fmt.Fprintf(&b, "- [%s](%s) — %s · %s\n", source.Title, source.URL, source.Host, jobText)
+		}
+	}
+	if r.ManifestDocumentID != "" {
+		fmt.Fprintf(&b, "\nSource index saved in the Knowledge Base as document %s.", r.ManifestDocumentID)
+	}
 	if len(r.Warnings) > 0 {
 		b.WriteString("\n\nWarnings:\n")
 		for _, warning := range r.Warnings {
