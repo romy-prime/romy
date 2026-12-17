@@ -496,8 +496,104 @@ if _errs:
 	return score, passed, total, sample, errMsg
 }
 
-// RunCoderSmokeTest executes a real coding-quality benchmark (executed Python unit tests)
-// across CUDA, Vulkan, and CPU pools — ranking strictly by code quality over speed.
+// evaluateDependencyPlannerBenchmark tests a repository-relevant coding task:
+// deterministic dependency ordering, validation, cycle detection, and input immutability.
+func evaluateDependencyPlannerBenchmark(rawOutput string) (qualityScore int, passed int, total int, sample string, errMsg string) {
+	total = 9
+	cleaned := strings.TrimSpace(thinkTagRe.ReplaceAllString(rawOutput, ""))
+	code := cleaned
+	hadExtraChatter := false
+	if m := pyFenceRe.FindStringSubmatch(cleaned); len(m) >= 2 {
+		code = strings.TrimSpace(m[1])
+		outside := strings.TrimSpace(pyFenceRe.ReplaceAllString(cleaned, ""))
+		if len(outside) > 80 {
+			hadExtraChatter = true
+		}
+	}
+	sample = truncateStr(strings.ReplaceAll(code, "\n", " "), 120)
+	if !strings.Contains(code, "def plan_dependencies") {
+		return 0, 0, total, sample, "did not define def plan_dependencies(graph)"
+	}
+
+	harness := code + `
+import copy
+_cases = [
+    ("empty", {}, []),
+    ("single", {"app": []}, ["app"]),
+    ("chain", {"app": ["lib"], "lib": []}, ["lib", "app"]),
+    ("stable_ties", {"z": [], "a": [], "m": []}, ["a", "m", "z"]),
+    ("diamond", {"app": ["db", "cache"], "db": ["base"], "cache": ["base"], "base": []}, ["base", "cache", "db", "app"]),
+    ("duplicate_edges", {"app": ["lib", "lib"], "lib": []}, ["lib", "app"]),
+    ("cycle", {"a": ["b"], "b": ["a"]}, "ValueError"),
+    ("unknown_dependency", {"app": ["missing"]}, "ValueError"),
+    ("input_unchanged", {"app": ["lib"], "lib": []}, ["lib", "app"]),
+]
+_passed = 0
+_errs = []
+for _name, _graph, _expected in _cases:
+    _before = copy.deepcopy(_graph)
+    try:
+        _got = plan_dependencies(_graph)
+        if _expected == "ValueError":
+            _errs.append(f"{_name}: expected ValueError, got {_got!r}")
+        elif _got != _expected:
+            _errs.append(f"{_name}: got {_got!r}, expected {_expected!r}")
+        elif _name == "input_unchanged" and _graph != _before:
+            _errs.append(f"{_name}: input graph was mutated")
+        else:
+            _passed += 1
+    except ValueError:
+        if _expected == "ValueError":
+            _passed += 1
+        else:
+            _errs.append(f"{_name}: unexpected ValueError")
+    except Exception as _e:
+        _errs.append(f"{_name}: {type(_e).__name__}: {_e}")
+print(f"ROMY_PASSED={_passed}/{len(_cases)}")
+if _errs:
+    print("ROMY_ERRS=" + "; ".join(_errs[:3]))
+`
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "python3", "-I", "-c", harness)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	runErr := cmd.Run()
+	txt := out.String()
+	for _, line := range strings.Split(txt, "\n") {
+		if strings.HasPrefix(line, "ROMY_PASSED=") {
+			var p, tot int
+			if _, sErr := fmt.Sscanf(strings.TrimPrefix(line, "ROMY_PASSED="), "%d/%d", &p, &tot); sErr == nil {
+				passed = p
+				if tot > 0 {
+					total = tot
+				}
+			}
+		} else if strings.HasPrefix(line, "ROMY_ERRS=") {
+			errMsg = strings.TrimPrefix(line, "ROMY_ERRS=")
+		}
+	}
+	if runErr != nil && passed == 0 && errMsg == "" {
+		errMsg = truncateStr(strings.TrimSpace(txt), 140)
+	}
+	score := int(float64(passed) / float64(total) * 80.0)
+	if runErr == nil && passed > 0 {
+		if !hadExtraChatter {
+			score += 20
+		} else {
+			score += 12
+		}
+	}
+	if score > 100 {
+		score = 100
+	}
+	return score, passed, total, sample, errMsg
+}
+
+// RunCoderSmokeTest executes a dependency-planning engineering benchmark across CUDA,
+// Vulkan, and CPU pools. It checks deterministic ordering, graph validation, cycle
+// detection, duplicate edges, and non-mutating behavior — not just toy syntax generation.
 func (s *Service) RunCoderSmokeTest(ctx context.Context, mode string) ([]ModelSmokeResult, error) {
 	pools := s.CoderPools(ctx)
 	mode = strings.ToLower(strings.TrimSpace(mode))
@@ -546,7 +642,7 @@ func (s *Service) RunCoderSmokeTest(ctx context.Context, mode string) ([]ModelSm
 	// can finish their <think> chain AND emit clean Python code without truncation.
 	maxTok := 2048
 	temp := 0.0
-	probePrompt := "Write a clean Python function `def merge_intervals(intervals: list[list[int]]) -> list[list[int]]:` that merges all overlapping or touching intervals (input may be unsorted or empty) and returns sorted merged intervals. Output Python code only."
+	probePrompt := "Implement `def plan_dependencies(graph: dict[str, list[str]]) -> list[str]`. The graph maps each package to its direct dependencies. Return a deterministic topological installation order with dependencies before dependents; whenever multiple packages are ready, choose the lexicographically smallest. Treat duplicate edges as one dependency. Raise ValueError for unknown dependencies and dependency cycles. Do not mutate the input. Return Python code only."
 
 	results := make([]ModelSmokeResult, 0, len(targets))
 	for _, cand := range targets {
@@ -578,7 +674,7 @@ func (s *Service) RunCoderSmokeTest(ctx context.Context, mode string) ([]ModelSm
 			Model:      cand.Model,
 			ComputeTag: cand.ComputeTag,
 			Tier:       tier,
-			TestsTotal: 5,
+			TestsTotal: 9,
 			LatencyMS:  elapsed,
 			TestedAt:   time.Now().UTC().Format(time.RFC3339),
 		}
@@ -587,13 +683,13 @@ func (s *Service) RunCoderSmokeTest(ctx context.Context, mode string) ([]ModelSm
 			item.QualityScore = 0
 			item.Error = truncateStr(err.Error(), 180)
 		} else {
-			qScore, passed, total, sample, evalErr := evaluatePythonQualityBenchmark(resp.Message.Content)
+			qScore, passed, total, sample, evalErr := evaluateDependencyPlannerBenchmark(resp.Message.Content)
 			item.QualityScore = qScore
 			item.TestsPassed = passed
 			item.TestsTotal = total
 			item.Sample = sample
 			item.Error = evalErr
-			item.Usable = passed >= 4 // Must pass at least 4/5 real edge-case tests to qualify!
+			item.Usable = passed >= 7 // Must pass at least 7/9 engineering edge cases to qualify.
 		}
 		results = append(results, item)
 	}

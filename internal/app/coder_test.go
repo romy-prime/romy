@@ -41,6 +41,50 @@ def merge_intervals(intervals: list[list[int]]) -> list[list[int]]:
 	}
 }
 
+func TestEvaluateDependencyPlannerBenchmark(t *testing.T) {
+	// A correct deterministic Kahn topological sort must pass all nine behavioral checks.
+	good := "def plan_dependencies(graph):\n" +
+		"    nodes = set(graph)\n" +
+		"    indegree = {node: 0 for node in nodes}\n" +
+		"    dependents = {node: [] for node in nodes}\n" +
+		"    for node, deps in graph.items():\n" +
+		"        for dep in set(deps):\n" +
+		"            if dep not in nodes:\n" +
+		"                raise ValueError(f'unknown dependency: {dep}')\n" +
+		"            indegree[node] += 1\n" +
+		"            dependents[dep].append(node)\n" +
+		"    ready = sorted(node for node, degree in indegree.items() if degree == 0)\n" +
+		"    result = []\n" +
+		"    while ready:\n" +
+		"        node = ready.pop(0)\n" +
+		"        result.append(node)\n" +
+		"        for child in sorted(dependents[node]):\n" +
+		"            indegree[child] -= 1\n" +
+		"            if indegree[child] == 0:\n" +
+		"                ready.append(child)\n" +
+		"                ready.sort()\n" +
+		"    if len(result) != len(nodes):\n" +
+		"        raise ValueError('dependency cycle')\n" +
+		"    return result"
+	score, passed, total, _, errMsg := evaluateDependencyPlannerBenchmark(good)
+	if passed != 9 || total != 9 || score != 100 || errMsg != "" {
+		t.Fatalf("expected dependency planner 100/100 (9/9), got score=%d passed=%d/%d err=%q", score, passed, total, errMsg)
+	}
+
+	// A syntactically valid but semantically wrong implementation must fail the behavioral tests.
+	buggy := "def plan_dependencies(graph):\n    return sorted(graph)"
+	bScore, bPassed, bTotal, _, _ := evaluateDependencyPlannerBenchmark(buggy)
+	if bTotal != 9 || bPassed >= 7 || bScore >= 82 {
+		t.Fatalf("expected incorrect planner to fail qualification, got score=%d passed=%d/%d", bScore, bPassed, bTotal)
+	}
+
+	nonCode := "A dependency planner should use topological sorting and detect cycles."
+	nScore, nPassed, _, _, nErr := evaluateDependencyPlannerBenchmark(nonCode)
+	if nScore != 0 || nPassed != 0 || nErr == "" {
+		t.Fatalf("expected non-code to score 0 with error, got score=%d passed=%d err=%q", nScore, nPassed, nErr)
+	}
+}
+
 func TestQualityFirstModelAndPipeRanking(t *testing.T) {
 	tier32, q32 := classifyModelTier("qwen2.5-coder:32b")
 	tier7, q7 := classifyModelTier("qwen2.5-coder:7b")

@@ -50,6 +50,38 @@ func (s *Server) coderSmokeTestRun(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) coderEngineeringBenchmarkGet(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true,
+		"results": s.app.LoadCoderEngineeringResults(),
+	})
+}
+
+func (s *Server) coderEngineeringBenchmarkRun(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Mode string `json:"mode"` // "quick" | "all"
+	}
+	if err := decodeBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	timeout := 45 * time.Minute
+	if strings.EqualFold(strings.TrimSpace(body.Mode), "all") {
+		timeout = 120 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	results, err := s.app.RunCoderEngineeringBenchmark(ctx, body.Mode)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true,
+		"results": results,
+	})
+}
+
 func (s *Server) coderSetWorkspace(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Path string `json:"path"`

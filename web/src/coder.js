@@ -418,6 +418,78 @@ async function runSmokeTest(mode = "quick") {
   }
 }
 
+function renderEngineeringResults(results, forceOpen = true) {
+  const host = $("coder-engineering-panel");
+  if (!host) return;
+  if (!forceOpen && host.classList.contains("hidden")) return;
+  host.classList.remove("hidden");
+  const rows = (results || []).map((r) => {
+    const passed = Boolean(r.passed);
+    const status = passed
+      ? `<span style="color:#4ade80;font-weight:700;">✓ PASS · ${Number(r.score || 0)}/100</span>`
+      : `<span style="color:#f87171;font-weight:700;">✕ FAIL</span>`;
+    const detail = r.error || r.patch_summary || "No successful patch";
+    const output = r.test_output
+      ? `<details style="margin-top:4px;"><summary class="muted small">Test output</summary><pre class="small" style="white-space:pre-wrap;max-height:180px;overflow:auto;">${escapeHtml(r.test_output)}</pre></details>`
+      : "";
+    return `<div class="coder-commit-row" style="display:block;">
+      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <div>${status} <strong>${escapeHtml(r.model || "Unknown model")}</strong>
+          <span class="muted small">[${escapeHtml(r.compute_tag || r.backend_id || "local")} · ${Number(r.attempts || 0)} attempt(s) · ${(Number(r.latency_ms || 0) / 1000).toFixed(1)}s]</span>
+        </div>
+      </div>
+      <div class="muted small">${escapeHtml(detail)}</div>
+      ${output}
+    </div>`;
+  });
+  host.innerHTML = `
+    <div class="coder-approval-hdr">
+      <strong>🛠 Engineering Benchmark · Disposable Go Repository</strong>
+      <div style="display:flex;gap:4px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm btn-primary" id="coder-engineering-quick">Run 3 models</button>
+        <button type="button" class="btn btn-sm" id="coder-engineering-all">Run up to 12</button>
+        <button type="button" class="btn btn-sm" id="coder-engineering-close">✕</button>
+      </div>
+    </div>
+    <div class="muted small" style="margin-bottom:8px;">Each model receives a fresh temporary Git repository with a broken dependency planner and protected tests. Romy applies its patch, runs Go tests and gives failures back for up to two repairs. Only planner.go can be changed. Model-generated code executes locally as the Romy service user; this is not an OS security sandbox.</div>
+    <div style="max-height:280px;overflow-y:auto;">${rows.length ? rows.join("") : '<div class="muted small">No engineering benchmark has been run yet.</div>'}</div>
+  `;
+  $("coder-engineering-quick")?.addEventListener("click", () => void runEngineeringBenchmark("quick"));
+  $("coder-engineering-all")?.addEventListener("click", () => void runEngineeringBenchmark("all"));
+  $("coder-engineering-close")?.addEventListener("click", () => host.classList.add("hidden"));
+}
+
+async function loadEngineeringResults() {
+  try {
+    const res = await reqJSON("/engineering-benchmark");
+    renderEngineeringResults(res.results || [], false);
+  } catch (err) {
+    setBanner(`Could not load engineering benchmark results: ${err.message}`, true);
+  }
+}
+
+async function runEngineeringBenchmark(mode = "quick") {
+  const btn = $("coder-engineering-btn");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "🛠 Running…";
+  }
+  setBanner(`Running ${mode} engineering benchmark. Models will edit disposable repositories and run real Go tests…`);
+  try {
+    const res = await reqJSON("/engineering-benchmark", { method: "POST", body: { mode } });
+    renderEngineeringResults(res.results || [], true);
+    const passed = (res.results || []).filter((r) => r.passed).length;
+    setBanner(`Engineering benchmark complete: ${passed}/${(res.results || []).length} models repaired the repository and passed its tests.`);
+  } catch (err) {
+    setBanner(`Engineering benchmark failed: ${err.message}`, true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "🛠 Engineering Test";
+    }
+  }
+}
+
 async function refreshStatus() {
   try {
     const st = await reqJSON("/status");
@@ -1330,6 +1402,15 @@ export function initCoderWorkspace() {
     const willOpen = wrap.classList.contains("hidden");
     wrap.classList.toggle("hidden", !willOpen);
     if (willOpen) $("coder-cmd-input")?.focus();
+  });
+  $("coder-engineering-btn")?.addEventListener("click", async () => {
+    const host = $("coder-engineering-panel");
+    if (host && !host.classList.contains("hidden")) {
+      host.classList.add("hidden");
+      return;
+    }
+    await loadEngineeringResults();
+    if (host) host.classList.remove("hidden");
   });
   $("coder-smoketest-btn")?.addEventListener("click", async () => {
     const host = $("coder-smoketest-panel");
