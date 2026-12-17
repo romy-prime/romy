@@ -22,8 +22,9 @@ import (
 
 // CoderChatRequest drives one turn of Romy's orchestrated local Coding & Canvas Agent.
 type CoderChatRequest struct {
-	Prompt              string `json:"prompt"`
-	BackendID           string `json:"backend_id,omitempty"`
+	Prompt              string                   `json:"prompt"`
+	Messages            []connectors.ChatMessage `json:"messages,omitempty"`
+	BackendID           string                   `json:"backend_id,omitempty"`
 	Model               string `json:"model,omitempty"`
 	WebMode             string `json:"web_mode,omitempty"` // "auto" | "on" | "off"
 	IncludeCanvas       bool   `json:"include_canvas"`
@@ -1130,18 +1131,39 @@ To edit the shared Canvas directly, you may also emit:
 		}
 	}
 
-	// Build conversation history (last 10 turns)
-	hist := cm.ListMessages()
-	if len(hist) > 10 {
-		hist = hist[len(hist)-10:]
-	}
-	msgs := make([]connectors.ChatMessage, 0, len(hist)+6)
-	for _, hm := range hist {
-		role := hm.Role
-		if role != "user" && role != "assistant" {
-			continue
+	// Build conversation history from the calling Face session when supplied.
+	// This keeps Auto agent follow-ups in the same conversation rather than
+	// silently switching to the separate legacy Coder chat buffer.
+	msgs := make([]connectors.ChatMessage, 0, len(req.Messages)+6)
+	if len(req.Messages) > 0 {
+		history := req.Messages
+		if len(history) > 10 {
+			history = history[len(history)-10:]
 		}
-		msgs = append(msgs, connectors.ChatMessage{Role: role, Content: hm.Content})
+		for _, message := range history {
+			if message.Role != "user" && message.Role != "assistant" {
+				continue
+			}
+			msgs = append(msgs, connectors.ChatMessage{Role: message.Role, Content: message.Content})
+		}
+		lastIsCurrentPrompt := len(msgs) > 0 &&
+			msgs[len(msgs)-1].Role == "user" &&
+			strings.TrimSpace(msgs[len(msgs)-1].Content) == prompt
+		if !lastIsCurrentPrompt {
+			msgs = append(msgs, connectors.ChatMessage{Role: "user", Content: prompt})
+		}
+	} else {
+		hist := cm.ListMessages()
+		if len(hist) > 10 {
+			hist = hist[len(hist)-10:]
+		}
+		for _, message := range hist {
+			role := message.Role
+			if role != "user" && role != "assistant" {
+				continue
+			}
+			msgs = append(msgs, connectors.ChatMessage{Role: role, Content: message.Content})
+		}
 	}
 	// In Architect Mode, attach the Stage 2 blueprint directly onto the final user
 	// turn sent to the Heavy Coder (without mutating saved chat history) so large
