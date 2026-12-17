@@ -195,7 +195,7 @@ func (s *Service) RecallContext(ctx context.Context, query, sessionID string, li
 	return eng.Recall(ctx, query, sessionID, limit)
 }
 
-func (s *Service) ConsolidateMemory(ctx context.Context, sessionID string) (memory.ConsolidationReport, error) {
+func (s *Service) ConsolidateMemory(ctx context.Context, sessionID string, additional ...memory.TransientTurn) (memory.ConsolidationReport, error) {
 	eng := s.memoryEngine()
 	if eng == nil {
 		return memory.ConsolidationReport{}, errors.New("memory engine is not initialized")
@@ -216,6 +216,7 @@ func (s *Service) ConsolidateMemory(ctx context.Context, sessionID string) (memo
 			}
 		}
 	}
+	extra = append(extra, additional...)
 	return eng.ConsolidateNow(ctx, sessionID, extra)
 }
 
