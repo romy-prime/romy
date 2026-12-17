@@ -2221,7 +2221,16 @@ function bindEvents() {
 
   byId("studio-stop-btn").addEventListener("click", () => {
     if (state.studioAbort) {
+      const jobId = state.studioAgentJobId;
       state.studioAbort.abort();
+      if (jobId) {
+        void api.cancelJob(jobId).then(() => {
+          showToast("Agent job cancellation requested.", "info");
+          void loadUnifiedJobs(true);
+        }).catch((err) => {
+          showToast(`Could not cancel agent job: ${err instanceof Error ? err.message : String(err)}`, "err");
+        });
+      }
     }
   });
 
