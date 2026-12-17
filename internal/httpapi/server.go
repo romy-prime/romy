@@ -72,6 +72,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/connectors/{id}/loras", s.applyConnectorLoRAs)
 	s.mux.HandleFunc("GET /api/v1/pipelines", s.listPipelines)
 	s.mux.HandleFunc("POST /api/v1/pipelines/execute", s.executePipeline)
+	s.mux.HandleFunc("POST /api/v1/agent/run", s.runAgent)
 	s.mux.HandleFunc("POST /api/v1/pipelines/execute/stream", s.executePipelineStream)
 	s.mux.HandleFunc("GET /api/v1/sessions", s.listSessions)
 	s.mux.HandleFunc("POST /api/v1/sessions", s.createSession)
