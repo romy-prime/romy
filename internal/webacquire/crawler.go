@@ -163,9 +163,10 @@ func Preview(ctx context.Context, rawReq CrawlRequest, proxyProfile *credentials
 		return PreviewResult{}, err
 	}
 
+	prefix := computeScopePrefix(seedURL)
+	applyCrawlRedirectPolicy(client, seedURL, prefix, req.Scope)
 	rules := fetchRobots(ctx, client, seedURL)
 	minMS, maxMS := effectiveDelayRange(req.MinDelayMS, req.MaxDelayMS, rules.CrawlDelaySec)
-	prefix := computeScopePrefix(seedURL)
 
 	res := PreviewResult{
 		SeedURL:          req.SeedURL,
@@ -236,6 +237,18 @@ func Preview(ctx context.Context, rawReq CrawlRequest, proxyProfile *credentials
 	return res, nil
 }
 
+func applyCrawlRedirectPolicy(client *http.Client, seed *url.URL, prefix, scope string) {
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("redirect limit reached")
+		}
+		if !isInScope(seed, prefix, scope, req.URL.String()) {
+			return fmt.Errorf("redirect outside declared %s crawl scope", scope)
+		}
+		return nil
+	}
+}
+
 // Crawl runs a polite, single-threaded, variable-paced BFS crawl within the
 // declared scope and calls ingestFn for each clean extracted page.
 func Crawl(
@@ -254,9 +267,10 @@ func Crawl(
 		return CrawlProgress{}, err
 	}
 
+	prefix := computeScopePrefix(seedURL)
+	applyCrawlRedirectPolicy(client, seedURL, prefix, req.Scope)
 	rules := fetchRobots(ctx, client, seedURL)
 	minMS, maxMS := effectiveDelayRange(req.MinDelayMS, req.MaxDelayMS, rules.CrawlDelaySec)
-	prefix := computeScopePrefix(seedURL)
 
 	type queueItem struct {
 		url   string

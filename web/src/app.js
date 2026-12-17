@@ -1004,6 +1004,7 @@ async function handleStudioSubmit(event) {
       ? `Coach routed to ${selected.model} (${selected.backend_id}) in ${elapsedSec}s`
       : `Completed in ${elapsedSec}s`;
     void loadAvailability();
+    void loadWebCrawlJobsQuiet();
   } catch (err) {
     const isAbort =
       controller.signal.aborted ||

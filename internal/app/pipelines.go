@@ -105,6 +105,7 @@ type PipelineExecuteResponse struct {
 	Done            bool                        `json:"done"`
 	FinishReason    string                      `json:"finish_reason,omitempty"`
 	Usage           *connectors.GenerateUsage   `json:"usage,omitempty"`
+	Research        *TopicResearchResult         `json:"research,omitempty"`
 }
 
 var builtinPipelines = []PipelineDefinition{
