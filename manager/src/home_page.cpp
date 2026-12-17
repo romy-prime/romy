@@ -225,13 +225,8 @@ void HomePage::handleResponse(const QString &endpoint, const QJsonObject &respon
         populateLivePipes();
         statusLabel_->setText(tr("System profile, unified storage, and live pipe workloads updated."));
 
-        const bool needsSetup = setupData_.value(QStringLiteral("needs_setup")).toBool();
-        const int managedCount = setupData_.value(QStringLiteral("managed_pipes_count")).toInt();
-        // Auto-open the guided wizard only on a truly uninitialized host (0 managed pipes).
-        if (needsSetup && managedCount == 0 && !autoPromptedWizard_) {
-            autoPromptedWizard_ = true;
-            QTimer::singleShot(150, this, &HomePage::launchSetupWizard);
-        }
+        // Setup is offered as a clear Home action, never launched over the user's
+        // current work without consent.
         return;
     }
 
