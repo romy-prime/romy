@@ -72,15 +72,25 @@ func Discover(ctx context.Context) Report {
 	} else if unmappedRenderNodes > 0 {
 		r.Limitations = append(r.Limitations, fmt.Sprintf("%d DRM render node(s) could not be mapped to a PCI device through sysfs", unmappedRenderNodes))
 	}
-	vulkanCheck, vulkanDevices := inspectVulkan(ctx)
-	classifyVulkanDevices(r.GPUs, vulkanDevices)
 	enrichGPUVRAM(ctx, r.GPUs)
-	r.Runtimes = append(r.Runtimes,
-		checkCommand(ctx, "NVIDIA management/driver interface", "nvidia-smi", "-L"),
-		checkCommand(ctx, "AMD ROCm compute runtime", "rocminfo"),
-		vulkanCheck,
-		checkCommand(ctx, "OpenCL platform enumeration", "clinfo", "-l"),
-	)
+	if hardwareRuntimeProbesDisabled() {
+		r.Runtimes = append(r.Runtimes,
+			runtimeProbeSkipped("NVIDIA management/driver interface"),
+			runtimeProbeSkipped("AMD ROCm compute runtime"),
+			runtimeProbeSkipped("Vulkan loader and ICD"),
+			runtimeProbeSkipped("OpenCL platform enumeration"),
+		)
+		r.Limitations = append(r.Limitations, "Live GPU runtime probes were skipped by ROMY_SKIP_HARDWARE_RUNTIME_PROBES; PCI and DRM inventory from sysfs is still available")
+	} else {
+		vulkanCheck, vulkanDevices := inspectVulkan(ctx)
+		classifyVulkanDevices(r.GPUs, vulkanDevices)
+		r.Runtimes = append(r.Runtimes,
+			checkCommand(ctx, "NVIDIA management/driver interface", "nvidia-smi", "-L"),
+			checkCommand(ctx, "AMD ROCm compute runtime", "rocminfo"),
+			vulkanCheck,
+			checkCommand(ctx, "OpenCL platform enumeration", "clinfo", "-l"),
+		)
+	}
 	if len(r.GPUs) == 0 {
 		r.Limitations = append(r.Limitations, "No PCI display-class devices were enumerated from sysfs; CPU execution remains available")
 	}
@@ -89,6 +99,27 @@ func Discover(ctx context.Context) Report {
 		"GPU role (integrated versus discrete) is classified only when Vulkan physical-device type can be mapped to one unambiguous PCI vendor/device identity; otherwise it remains unclassified.",
 	)
 	return r
+}
+
+// hardwareRuntimeProbesDisabled lets package builds and sandboxed test runs
+// collect the stable PCI/DRM inventory without launching vendor utilities
+// that may open accelerator device nodes. Normal runtime discovery remains
+// fully enabled unless this explicit opt-out is set.
+func hardwareRuntimeProbesDisabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ROMY_SKIP_HARDWARE_RUNTIME_PROBES"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func runtimeProbeSkipped(name string) RuntimeCheck {
+	return RuntimeCheck{
+		Name:   name,
+		Status: "not_checked",
+		Detail: "Skipped by ROMY_SKIP_HARDWARE_RUNTIME_PROBES",
+	}
 }
 
 func cpuModel() string {
