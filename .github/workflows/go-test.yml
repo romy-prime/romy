@@ -1,4 +1,4 @@
-name: Go tests
+name: Go tests and Linux build
 
 on:
   push:
@@ -8,8 +8,8 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: go test
+  test-and-build:
+    name: test and build (Linux x86_64)
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -23,3 +23,25 @@ jobs:
 
       - name: Run Go test suite
         run: go test ./...
+
+      - name: Build Romy Core and command-line tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for command in romy romyctl romy-provision romy-store-migrate romy-code-agent romy-live-dub; do
+            echo "Building ${command}..."
+            go build -trimpath -o "dist/${command}" "./cmd/${command}"
+          done
+          chmod 0755 dist/*
+
+      - name: Package Linux x86_64 binaries
+        run: tar -C dist -czf romy-linux-x86_64.tar.gz .
+
+      - name: Upload installable binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: romy-linux-x86_64
+          path: romy-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 14
