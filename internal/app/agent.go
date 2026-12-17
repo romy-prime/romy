@@ -180,7 +180,7 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 			Timestamp: time.Now().UTC(),
 		})
 	}
-	report, err := s.ConsolidateMemory(runCtx, result.SessionID, learningInputs)
+	report, err := s.ConsolidateMemory(runCtx, result.SessionID, learningInputs...)
 	if err != nil {
 		result.Warnings = append(result.Warnings, "Learn consolidation failed: "+err.Error())
 		result.Status = "incomplete"
