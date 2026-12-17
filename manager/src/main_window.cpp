@@ -109,19 +109,21 @@ MainWindow::MainWindow(QWidget *parent)
 
     connect(homePage_, &HomePage::openSetupWizardRequested, this, &MainWindow::openEnvironmentInstaller);
     connect(homePage_, &HomePage::openCatalogRequested, this, [this]() {
-        if (navList_) navList_->setCurrentRow(2);
+        if (navList_) navList_->setCurrentRow(1);
+        if (createPages_) createPages_->setCurrentIndex(0);
+        if (createPages_) createPages_->setCurrentIndex(1);
     });
     connect(homePage_, &HomePage::openPipelinesRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(1);
     });
     connect(homePage_, &HomePage::openImportsRequested, this, [this]() {
-        if (navList_) navList_->setCurrentRow(4);
+        if (navList_) navList_->setCurrentRow(3);
     });
     connect(homePage_, &HomePage::openStorageRequested, this, [this]() {
-        if (navList_) navList_->setCurrentRow(5);
+        if (navList_) navList_->setCurrentRow(4);
     });
     connect(homePage_, &HomePage::openAdvancedRuntimeRequested, this, [this]() {
-        if (navList_) navList_->setCurrentRow(6);
+        if (navList_) navList_->setCurrentRow(5);
         if (pages_) pages_->setCurrentIndex(4);
     });
     connect(homePage_, &HomePage::setupWizardCompleted, this, [this]() {
@@ -146,7 +148,7 @@ MainWindow::MainWindow(QWidget *parent)
             return;
         }
         if (modelsJobsPage_) {
-            modelsJobsPage_->setPollingActive(index == 2 && mainStack_ && mainStack_->currentIndex() == 6);
+            modelsJobsPage_->setPollingActive(index == 2 && mainStack_ && mainStack_->currentIndex() == 5);
         }
         if (index == 0) {
             refreshOverview();
@@ -247,12 +249,11 @@ void MainWindow::buildUi()
 
     navList_ = new QListWidget(sidebar);
     navList_->setObjectName(QStringLiteral("navList"));
-    navList_->addItem(tr("Home & Coach"));
-    navList_->addItem(tr("What Romy Can Do"));
-    navList_->addItem(tr("Models & Tools"));
-    navList_->addItem(tr("Memory & Knowledge"));
-    navList_->addItem(tr("Imports & Ownership"));
-    navList_->addItem(tr("Storage"));
+    navList_->addItem(tr("Home"));
+    navList_->addItem(tr("Create"));
+    navList_->addItem(tr("Knowledge"));
+    navList_->addItem(tr("Projects & Assets"));
+    navList_->addItem(tr("Settings"));
     navList_->addItem(tr("Advanced"));
     sideLayout->addWidget(navList_, 1);
 
@@ -320,13 +321,21 @@ void MainWindow::buildUi()
     memoryPage_ = new MemoryPage(&apiClient_, mainStack_);
     importsPage_ = new ImportsPage(&apiClient_, mainStack_);
 
-    mainStack_->addWidget(homePage_);           // 0: Home & Coach
-    mainStack_->addWidget(pipelinesPage_);      // 1: Pipelines & Possibilities
-    mainStack_->addWidget(catalogPage_);        // 2: Sources & Catalog
-    mainStack_->addWidget(memoryPage_);         // 3: Memory & Knowledge
-    mainStack_->addWidget(importsPage_);        // 4: Imports & Ownership
-    mainStack_->addWidget(buildStoragePage());  // 5: Storage
-    mainStack_->addWidget(buildAdvancedPage()); // 6: Advanced (Overview, Backends, Models, Assignments, Runtime)
+    mainStack_->addWidget(homePage_); // 0: Home
+
+    createPages_ = new QTabWidget(mainStack_);
+    createPages_->addTab(pipelinesPage_, tr("Create & Run"));
+    createPages_->addTab(catalogPage_, tr("Discover Models & Tools"));
+    mainStack_->addWidget(createPages_); // 1: Create
+    connect(createPages_, &QTabWidget::currentChanged, this, [this](int index) {
+        if (!coreConnected_) return;
+        if (index == 0 && pipelinesPage_) pipelinesPage_->refresh();
+        else if (index == 1 && catalogPage_) catalogPage_->refresh();
+    });
+    mainStack_->addWidget(memoryPage_); // 2: Knowledge
+    mainStack_->addWidget(importsPage_); // 3: Projects & Assets (existing import/ownership tools)
+    mainStack_->addWidget(buildStoragePage()); // 4: Settings
+    mainStack_->addWidget(buildAdvancedPage()); // 5: Advanced
 
     contentLayout->addWidget(mainStack_, 1);
 
@@ -404,12 +413,12 @@ void MainWindow::openEnvironmentInstaller()
 void MainWindow::setExpertMode(bool enabled)
 {
     if (navList_) {
-        for (int row = 4; row < navList_->count(); ++row) {
+        for (int row = 5; row < navList_->count(); ++row) {
             if (auto *item = navList_->item(row)) {
                 item->setHidden(!enabled);
             }
         }
-        if (!enabled && navList_->currentRow() >= 4) {
+        if (!enabled && navList_->currentRow() >= 5) {
             navList_->setCurrentRow(0);
         }
     }
@@ -455,21 +464,19 @@ void MainWindow::navigateTo(int sectionIndex)
         if (homePage_) homePage_->refresh();
         break;
     case 1:
-        if (pipelinesPage_) pipelinesPage_->refresh();
+        if (createPages_ && createPages_->currentIndex() == 0 && pipelinesPage_) pipelinesPage_->refresh();
+        else if (catalogPage_) catalogPage_->refresh();
         break;
     case 2:
-        if (catalogPage_) catalogPage_->refresh();
-        break;
-    case 3:
         if (memoryPage_) memoryPage_->refresh();
         break;
-    case 4:
+    case 3:
         if (importsPage_) importsPage_->refresh();
         break;
-    case 5:
+    case 4:
         refreshStorage();
         break;
-    case 6:
+    case 5:
         if (pages_) {
             const int sub = pages_->currentIndex();
             if (sub == 0) refreshOverview();
