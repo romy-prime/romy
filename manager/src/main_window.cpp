@@ -110,11 +110,11 @@ MainWindow::MainWindow(QWidget *parent)
     connect(homePage_, &HomePage::openSetupWizardRequested, this, &MainWindow::openEnvironmentInstaller);
     connect(homePage_, &HomePage::openCatalogRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(1);
-        if (createPages_) createPages_->setCurrentIndex(0);
         if (createPages_) createPages_->setCurrentIndex(1);
     });
     connect(homePage_, &HomePage::openPipelinesRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(1);
+        if (createPages_) createPages_->setCurrentIndex(0);
     });
     connect(homePage_, &HomePage::openImportsRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(3);
@@ -131,12 +131,14 @@ MainWindow::MainWindow(QWidget *parent)
         refreshStorage();
     });
     connect(pipelinesPage_, &PipelinesPage::openCatalogRequested, this, [this]() {
-        if (navList_) navList_->setCurrentRow(2);
+        if (navList_) navList_->setCurrentRow(1);
+        if (createPages_) createPages_->setCurrentIndex(1);
     });
     connect(catalogPage_, &CatalogPage::openInstalledModelsRequested,
             this, &MainWindow::openInstalledModels);
     connect(modelsJobsPage_, &ModelsJobsPage::openCatalogRequested, this, [this]() {
-        if (navList_) navList_->setCurrentRow(2);
+        if (navList_) navList_->setCurrentRow(1);
+        if (createPages_) createPages_->setCurrentIndex(1);
     });
     connect(modelsJobsPage_, &ModelsJobsPage::statusMessage, this,
             [this](const QString &msg, int timeoutMs) {
@@ -371,7 +373,7 @@ void MainWindow::openInstalledModels()
         expertModeCheck_->setChecked(true);
     }
     if (navList_) {
-        navList_->setCurrentRow(6);
+        navList_->setCurrentRow(5);
     }
     if (pages_) {
         pages_->setCurrentIndex(2);
