@@ -443,6 +443,24 @@ input:focus, select:focus, textarea:focus {
   font-size: 12px;
 }
 
+.msg-approval-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 9px 10px;
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  border-radius: var(--radius-sm);
+  background: rgba(251, 191, 36, 0.08);
+  color: #fde68a;
+  font-size: 12px;
+}
+
+.msg-approval-notice .btn {
+  margin-left: auto;
+}
+
 .msg-images {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
