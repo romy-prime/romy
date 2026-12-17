@@ -192,6 +192,7 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 		existing, queryErr := e.store.QueryRecords(QueryFilter{Query: searchQ, Limit: 3})
 		if queryErr != nil {
 			rep.Errors = append(rep.Errors, fmt.Sprintf("find related record for %q: %v", cand.Title, queryErr))
+			continue
 		} else if len(existing) > 0 {
 			matchRec = &existing[0]
 		}
@@ -300,23 +301,29 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 				col, displayName := normalizeLearnedTopic(cand.KnowledgeCol)
 				if col != "learned" && col != "general" {
 					exists := false
-					if cols, cErr := e.know.Collections(); cErr == nil {
-						for _, existing := range cols {
-							if strings.EqualFold(existing.Name, col) {
-								exists = true
-								break
-							}
+					cols, cErr := e.know.Collections()
+					if cErr != nil {
+						rep.Errors = append(rep.Errors, fmt.Sprintf("list knowledge collections for %q: %v", cand.Title, cErr))
+						continue
+					}
+					for _, existing := range cols {
+						if strings.EqualFold(existing.Name, col) {
+							exists = true
+							break
 						}
 					}
 					if !exists {
 						enabled := true
-						_, _ = e.know.UpsertCollection(KnowledgeCollectionInput{
+						if _, collectionErr := e.know.UpsertCollection(KnowledgeCollectionInput{
 							Name:        col,
 							DisplayName: displayName,
 							Description: fmt.Sprintf("Self-learned Knowledge Base topic created automatically by romy-learn from session %s.", job.SessionID),
 							Tags:        []string{"auto-learned", col},
 							Enabled:     &enabled,
-						})
+						}); collectionErr != nil {
+							rep.Errors = append(rep.Errors, fmt.Sprintf("create knowledge collection %q: %v", col, collectionErr))
+							continue
+						}
 					}
 				}
 				if _, changed, kErr := e.know.Ingest(KnowledgeIngestInput{
@@ -328,7 +335,9 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 					Tags:       cand.Tags,
 					ChangeNote: "Promoted by romy-learn from session " + job.SessionID,
 					Provenance: fmt.Sprintf("session=%s model=%s confidence=%.2f", job.SessionID, nonEmpty(modelUsed, "deterministic"), cand.Confidence),
-				}); kErr == nil && changed {
+				}); kErr != nil {
+					rep.Errors = append(rep.Errors, fmt.Sprintf("promote %q to knowledge collection %q: %v", cand.Title, col, kErr))
+				} else if changed {
 					rep.KnowledgePromoted++
 				}
 			}
