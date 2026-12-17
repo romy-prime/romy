@@ -954,6 +954,41 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
         '502': { $ref: '#/components/responses/Error' }
+  /agent/run:
+    post:
+      operationId: startAgentRun
+      summary: Start a durable Romy Think/Know/Act/Verify/Learn agent run
+      description: >-
+        Starts a background agent job and returns immediately. The agent uses
+        Romy's managed local model router, existing memory and Knowledge Base,
+        and the bounded WebBridge/WGPool research crawler for explicit research
+        requests. It does not expose arbitrary shell execution or unrestricted
+        URL fetching. Inspect the returned job through the standard jobs API.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [goal]
+              properties:
+                goal: { type: string, minLength: 1, maxLength: 4000 }
+                session_id: { type: string }
+                max_wait_seconds: { type: integer, minimum: 1, maximum: 7200 }
+                max_sources: { type: integer, minimum: 1, maximum: 40 }
+      responses:
+        '202':
+          description: Agent job accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, job, status_url]
+                properties:
+                  ok: { type: boolean, const: true }
+                  job: { $ref: '#/components/schemas/Job' }
+                  status_url: { type: string }
+        '400': { $ref: '#/components/responses/Error' }
   /pipelines/execute/stream:
     post:
       operationId: executePipelineStream
