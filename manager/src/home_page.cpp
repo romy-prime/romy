@@ -4,6 +4,7 @@
 #include <QAbstractItemView>
 #include <QColor>
 #include <QGridLayout>
+#include <QFont>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -176,7 +177,7 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     connect(discoverButton, &QPushButton::clicked, this, &HomePage::openCatalogRequested);
     connect(knowledgeButton, &QPushButton::clicked, this, [this]() {
         // Knowledge is the third primary work area in the Manager.
-        emit openStorageRequested();
+        emit openKnowledgeRequested();
     });
     connect(askCoachButton_, &QPushButton::clicked, this, &HomePage::askCoach);
     connect(taskInput_, &QLineEdit::returnPressed, this, &HomePage::askCoach);
