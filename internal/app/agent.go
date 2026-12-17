@@ -6,6 +6,7 @@ import (
 	"romy/internal/jobs"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -34,6 +35,37 @@ type AgentRunResult struct {
 	Pipeline      *PipelineExecuteResponse `json:"pipeline,omitempty"`
 	Learned       bool                   `json:"learned"`
 	Warnings      []string               `json:"warnings,omitempty"`
+	Crawls        []ResearchCrawlReport  `json:"crawls,omitempty"`
+	SynthesisDocumentID string           `json:"synthesis_document_id,omitempty"`
+}
+
+type ResearchCrawlReport struct {
+	JobID string `json:"job_id"`
+	Host string `json:"host"`
+	Status string `json:"status"`
+	Fetched int `json:"fetched"`
+	Ingested int `json:"ingested"`
+	Unchanged int `json:"unchanged"`
+	Skipped int `json:"skipped"`
+	LastURL string `json:"last_url,omitempty"`
+}
+
+var researchCitationRE = regexp.MustCompile(`\[(\d+(?:\s*,\s*\d+)*)\]`)
+
+func validateResearchCitations(output string, evidence []memory.KnowledgeSearchHit) error {
+	if len(evidence) == 0 { return errors.New("no collected evidence is available") }
+	for i, hit := range evidence {
+		if strings.TrimSpace(firstNonEmpty(hit.SourceRef, hit.Citation)) == "" { return fmt.Errorf("evidence item %d has no source reference", i+1) }
+	}
+	matches := researchCitationRE.FindAllStringSubmatch(output, -1)
+	if len(matches) == 0 { return errors.New("synthesis contains no verifiable evidence citations") }
+	for _, match := range matches {
+		for _, raw := range strings.Split(match[1], ",") {
+			var n int
+			if _, err := fmt.Sscanf(strings.TrimSpace(raw), "%d", &n); err != nil || n < 1 || n > len(evidence) { return fmt.Errorf("synthesis cites unavailable evidence marker [%s]", strings.TrimSpace(raw)) }
+		}
+	}
+	return nil
 }
 
 // RunAgent performs a real, bounded agent cycle using Romy's existing services.
@@ -90,11 +122,13 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 				view, ok := s.GetWebCrawlJob(id)
 				if !ok { continue }
 				switch view.Job.Status {
-				case "succeeded":
+				case "succeeded", "failed", "cancelled":
+					report := ResearchCrawlReport{JobID:id, Status:view.Job.Status}
+					for _, job := range research.Jobs { if job.ID == id { report.Host = job.Host; break } }
+					if view.Progress != nil { report.Fetched=view.Progress.Fetched; report.Ingested=view.Progress.Ingested; report.Unchanged=view.Progress.Unchanged; report.Skipped=view.Progress.Skipped; report.LastURL=view.Progress.LastURL } else { result.Warnings=append(result.Warnings, "Crawl "+id+" has no acquisition progress record; its work cannot be audited.") }
+					result.Crawls = append(result.Crawls, report)
 					delete(pending, id)
-				case "failed", "cancelled":
-					delete(pending, id)
-					result.Warnings = append(result.Warnings, fmt.Sprintf("Source crawl %s ended %s: %s", id, view.Job.Status, view.Job.Error))
+					if view.Job.Status != "succeeded" { result.Warnings = append(result.Warnings, fmt.Sprintf("Source crawl %s ended %s: %s", id, view.Job.Status, view.Job.Error)) }
 				}
 			}
 			if len(pending) == 0 { break }
@@ -105,6 +139,20 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 				return result, nil
 			case <-ticker.C:
 			}
+		}
+
+		// VERIFY: require a terminal audit record and evidence of acquired pages.
+		if len(result.Crawls) != len(research.Jobs) {
+			result.Status = "incomplete"
+			result.Warnings = append(result.Warnings, "Not every crawl produced a terminal audit record; synthesis was not attempted.")
+			return result, nil
+		}
+		totalFetched, totalIngested, totalUnchanged := 0, 0, 0
+		for _, crawl := range result.Crawls { totalFetched += crawl.Fetched; totalIngested += crawl.Ingested; totalUnchanged += crawl.Unchanged }
+		if totalFetched == 0 || totalIngested+totalUnchanged == 0 {
+			result.Status = "incomplete"
+			result.Warnings = append(result.Warnings, fmt.Sprintf("Crawls fetched %d pages and stored %d new/updated pages (%d unchanged); no source material was collected, so synthesis was not attempted.", totalFetched, totalIngested, totalUnchanged))
+			return result, nil
 		}
 
 		// KNOW: retrieve ingested source passages, with original source references.
@@ -140,7 +188,13 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 			result.Warnings = append(result.Warnings, "The local model returned no synthesis; collected source evidence remains available in Know.")
 			return result, nil
 		}
-		_, _, err = eng.Know().Ingest(memory.KnowledgeIngestInput{
+		if err := validateResearchCitations(result.Output, hits); err != nil {
+			result.Status = "incomplete"
+			result.Warnings = append(result.Warnings, "The synthesis failed evidence citation verification: "+err.Error())
+			result.Output = ""
+			return result, nil
+		}
+		doc, _, err := eng.Know().Ingest(memory.KnowledgeIngestInput{
 			Collection: research.Collection, Title: "Romy research synthesis: " + topic,
 			Content: result.Output, SourceType: "agent-synthesis",
 			SourceRef: "romy-agent://research/" + research.Collection,
@@ -153,6 +207,12 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 			result.Warnings = append(result.Warnings, "Synthesis was produced but could not be stored in Know: "+err.Error())
 			return result, nil
 		}
+		if strings.TrimSpace(doc.ID) == "" {
+			result.Status = "incomplete"
+			result.Warnings = append(result.Warnings, "Know accepted the synthesis without returning a document ID; persistence cannot be verified.")
+			return result, nil
+		}
+		result.SynthesisDocumentID = doc.ID
 	} else {
 		// Ordinary requests still use Think context and Romy's live model router.
 		result.Status = "acting"
