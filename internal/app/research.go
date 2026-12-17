@@ -15,35 +15,35 @@ import (
 )
 
 const (
-	researchSourceLimit = 4
+	researchSourceLimit    = 4
 	researchPagesPerSource = 4
 )
 
 // TopicResearchSource is a public source selected from live WebBridge search.
 type TopicResearchSource struct {
-	Title string `json:"title"`
-	URL   string `json:"url"`
-	Host  string `json:"host"`
+	Title string \`json:"title"\`
+	URL   string \`json:"url"\`
+	Host  string \`json:"host"\`
 }
 
 // TopicResearchJob identifies one bounded, independently observable source crawl.
 type TopicResearchJob struct {
-	ID       string `json:"id"`
-	Host     string `json:"host"`
-	Status   string `json:"status"`
-	MaxPages int    `json:"max_pages"`
+	ID       string \`json:"id"\`
+	Host     string \`json:"host"\`
+	Status   string \`json:"status"\`
+	MaxPages int    \`json:"max_pages"\`
 }
 
 // TopicResearchResult reports work that was actually started, not work that is
 // merely proposed by a language model.
 type TopicResearchResult struct {
-	Topic               string                `json:"topic"`
-	Collection          string                `json:"collection"`
-	Sources             []TopicResearchSource `json:"sources"`
-	Jobs                []TopicResearchJob    `json:"jobs"`
-	PageBudget          int                   `json:"page_budget"`
-	ManifestDocumentID  string                `json:"manifest_document_id,omitempty"`
-	Warnings            []string              `json:"warnings,omitempty"`
+	Topic              string                \`json:"topic"\`
+	Collection         string                \`json:"collection"\`
+	Sources            []TopicResearchSource \`json:"sources"\`
+	Jobs               []TopicResearchJob    \`json:"jobs"\`
+	PageBudget         int                   \`json:"page_budget"\`
+	ManifestDocumentID string                \`json:"manifest_document_id,omitempty"\`
+	Warnings           []string              \`json:"warnings,omitempty"\`
 }
 
 // ResearchTopicFromPrompt recognizes an explicit user command. It deliberately
@@ -53,7 +53,6 @@ func ResearchTopicFromPrompt(prompt string) (string, bool) {
 	if raw == "" {
 		return "", false
 	}
-
 	lower := strings.ToLower(raw)
 	prefixes := []string{
 		"hey romy, please research ",
@@ -78,7 +77,6 @@ func ResearchTopicFromPrompt(prompt string) (string, bool) {
 		"go research ",
 		"research ",
 	}
-
 	remainder := ""
 	for _, prefix := range prefixes {
 		if strings.HasPrefix(lower, prefix) {
@@ -90,8 +88,8 @@ func ResearchTopicFromPrompt(prompt string) (string, bool) {
 		return "", false
 	}
 
-	// Quoted topics are unambiguous and allow the user to add instructions after
-	// the topic without accidentally making those instructions part of its name.
+	// Quoted topics are unambiguous and let users append instructions without
+	// accidentally making those instructions part of the topic name.
 	switch {
 	case strings.HasPrefix(remainder, "“"):
 		openLen := len("“")
@@ -110,7 +108,6 @@ func ResearchTopicFromPrompt(prompt string) (string, bool) {
 		}
 	}
 
-	// Trim common workflow instructions when the topic was not quoted.
 	lowerRemainder := strings.ToLower(remainder)
 	for _, marker := range []string{
 		" and safely crawl", " and crawl", " and store", " and learn",
@@ -122,8 +119,7 @@ func ResearchTopicFromPrompt(prompt string) (string, bool) {
 			break
 		}
 	}
-	topic := strings.Trim(strings.TrimSpace(remainder), " 	
-.,:;!?")
+	topic := strings.Trim(strings.TrimSpace(remainder), " \t\r\n.,:;!?")
 	if topic == "" || !utf8.ValidString(topic) || utf8.RuneCountInString(topic) > 120 {
 		return "", false
 	}
@@ -168,7 +164,6 @@ func (s *Service) StartTopicResearch(ctx context.Context, topic string) (TopicRe
 
 	type candidate struct {
 		source TopicResearchSource
-		key    string
 	}
 	candidates := make([]candidate, 0, researchSourceLimit)
 	seenHosts := make(map[string]bool)
@@ -192,7 +187,6 @@ func (s *Service) StartTopicResearch(ctx context.Context, topic string) (TopicRe
 		}
 		candidates = append(candidates, candidate{
 			source: TopicResearchSource{Title: title, URL: u.String(), Host: host},
-			key:    key,
 		})
 		if len(candidates) >= researchSourceLimit {
 			break
@@ -202,9 +196,8 @@ func (s *Service) StartTopicResearch(ctx context.Context, topic string) (TopicRe
 		return TopicResearchResult{}, errors.New("WebBridge found results, but none were safe public HTTP(S) crawl targets; nothing was added to the Knowledge Base")
 	}
 
-	collectionName := "research-" + topic
 	collection, err := eng.Know().UpsertCollection(memory.KnowledgeCollectionInput{
-		Name:        collectionName,
+		Name:        "research-" + topic,
 		DisplayName: "Research: " + topic,
 		Description: "Source-backed web research collected by Romy. Individual pages retain their source URLs; crawl jobs and page budgets are visible in Romy.",
 		Tags:        []string{"research", "web", "topic"},
@@ -256,39 +249,21 @@ func (s *Service) StartTopicResearch(ctx context.Context, topic string) (TopicRe
 		return result, errors.New("no source crawls could be queued; no claim of research completion is made")
 	}
 
-	// The index is intentionally a manifest, not an AI-written summary. It records
-	// exactly what was discovered and queued; crawled pages are ingested separately.
+	// This is a source manifest, not an AI-written summary. It records precisely
+	// what was discovered and queued; accepted pages are ingested separately.
 	var manifest strings.Builder
-	fmt.Fprintf(&manifest, "# Research source index: %s
-
-", topic)
-	manifest.WriteString("## Collection
-
-")
-	fmt.Fprintf(&manifest, "- Knowledge Base: %s
-- State: source crawls queued; research is not yet complete
-- Page budget: up to %d pages across %d public source hosts
-- Scope: same host as each selected seed URL
-- Safeguards: robots.txt, honest user agent, rate-limit and anti-bot respect, no authentication/paywall/CAPTCHA bypass
-- Deduplication: unchanged page content is not stored again
-
-", collection.Name, result.PageBudget, len(result.Jobs))
-	manifest.WriteString("## Selected sources
-
-")
+	fmt.Fprintf(&manifest, "# Research source index: %s\n\n", topic)
+	manifest.WriteString("## Collection\n\n")
+	fmt.Fprintf(&manifest, "- Knowledge Base: %s\n- State: source crawls queued; research is not yet complete\n- Page budget: up to %d pages across %d public source hosts\n- Scope: same host as each selected seed URL\n- Safeguards: robots.txt, honest user agent, rate-limit and anti-bot respect, no authentication/paywall/CAPTCHA bypass\n- Deduplication: unchanged page content is not stored again\n\n", collection.Name, result.PageBudget, len(result.Jobs))
+	manifest.WriteString("## Selected sources\n\n")
 	for _, source := range result.Sources {
-		fmt.Fprintf(&manifest, "- [%s](%s) — %s
-", source.Title, source.URL, source.Host)
+		fmt.Fprintf(&manifest, "- [%s](%s) — %s\n", source.Title, source.URL, source.Host)
 	}
-	manifest.WriteString("
-## Crawl jobs
-
-")
+	manifest.WriteString("\n## Crawl jobs\n\n")
 	for _, job := range result.Jobs {
-		fmt.Fprintf(&manifest, "- %s — %s (%s; up to %d pages)
-", job.ID, job.Host, job.Status, job.MaxPages)
+		fmt.Fprintf(&manifest, "- %s — %s (%s; up to %d pages)\n", job.ID, job.Host, job.Status, job.MaxPages)
 	}
-	_, _, ingestErr := eng.Know().Ingest(memory.KnowledgeIngestInput{
+	doc, _, ingestErr := eng.Know().Ingest(memory.KnowledgeIngestInput{
 		Collection: collection.Name,
 		Title:      "Research source index: " + topic,
 		Content:    manifest.String(),
@@ -300,6 +275,8 @@ func (s *Service) StartTopicResearch(ctx context.Context, topic string) (TopicRe
 	})
 	if ingestErr != nil {
 		result.Warnings = append(result.Warnings, "Crawls were queued, but the source index could not be saved: "+ingestErr.Error())
+	} else {
+		result.ManifestDocumentID = doc.ID
 	}
 	return result, nil
 }
@@ -329,24 +306,18 @@ func safeResearchSeedURL(raw string) (*url.URL, bool) {
 	return u, true
 }
 
-// TopicResearchAcknowledgement reports the queued operation without claiming
-// that any source page has already been crawled or learned.
+// Acknowledgement reports work that was actually queued without claiming that
+// source pages have already been crawled or learned.
 func (r TopicResearchResult) Acknowledgement() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "I found %d eligible public source hosts for **%s** and started their crawls. The material is being collected into the **%s** Knowledge Base.
-
-", len(r.Sources), r.Topic, r.Collection)
+	fmt.Fprintf(&b, "I found %d eligible public source hosts for **%s** and started their crawls. The material is being collected into the **%s** Knowledge Base.\n\n", len(r.Sources), r.Topic, r.Collection)
 	fmt.Fprintf(&b, "The run is capped at **%d pages** total (four per source), stays on each source host, observes robots.txt and crawl delays, skips access restrictions and anti-bot gates, and avoids storing unchanged pages again. The crawls are still running; I will not call the research complete until their jobs report completion.", r.PageBudget)
 	if len(r.Warnings) > 0 {
-		b.WriteString("
-
-Warnings:
-")
+		b.WriteString("\n\nWarnings:\n")
 		for _, warning := range r.Warnings {
 			b.WriteString("- ")
 			b.WriteString(warning)
-			b.WriteByte('
-')
+			b.WriteByte('\n')
 		}
 	}
 	return b.String()
