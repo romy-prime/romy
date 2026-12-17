@@ -24,6 +24,28 @@ func TestFirstNonEmptyReturnsFirstTrimmedValue(t *testing.T) {
 	}
 }
 
+func TestAgentWorkVerifiedRequiresExecutionEvidence(t *testing.T) {
+	verified := []string{AgentWorkVerified, AgentWorkVerifiedWithWarnings}
+	for _, status := range verified {
+		if !agentWorkVerified(AgentRunResult{WorkStatus: status}) {
+			t.Errorf("agentWorkVerified(%q) = false, want true", status)
+		}
+	}
+
+	unverified := []string{
+		AgentWorkNotPerformed,
+		AgentWorkResponseOnly,
+		AgentWorkInProgress,
+		AgentWorkPartial,
+		"",
+	}
+	for _, status := range unverified {
+		if agentWorkVerified(AgentRunResult{WorkStatus: status}) {
+			t.Errorf("agentWorkVerified(%q) = true, want false", status)
+		}
+	}
+}
+
 func TestFirstNonEmptyReturnsEmptyWhenNoValueExists(t *testing.T) {
 	if got := firstNonEmpty("", "  "); got != "" {
 		t.Fatalf("firstNonEmpty() = %q, want empty string", got)
