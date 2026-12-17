@@ -86,13 +86,24 @@ func (e *Engine) ConsolidateNow(ctx context.Context, sessionID string, extraTurn
 
 	// Also drain any previously queued pending jobs (crash recovery!).
 	pendingJobs, qErr := e.store.ListCurationQueue(QueuePending, 20)
-	if qErr == nil {
+	if qErr != nil {
+		rep.Errors = append(rep.Errors, fmt.Sprintf("list pending curation jobs: %v", qErr))
+	} else {
 		for _, job := range pendingJobs {
 			var turns []TransientTurn
-			if uErr := json.Unmarshal([]byte(job.Payload), &turns); uErr == nil && len(turns) > 0 {
-				sub := e.processCurationJob(ctx, job, turns)
-				mergeConsolidationReport(&rep, sub)
+			if uErr := json.Unmarshal([]byte(job.Payload), &turns); uErr != nil {
+				rep.Errors = append(rep.Errors, fmt.Sprintf("decode pending curation job %s: %v", job.ID, uErr))
+				job.Status, job.Error = QueueFailed, uErr.Error()
+				if updateErr := e.store.UpdateCurationJob(job); updateErr != nil {
+					rep.Errors = append(rep.Errors, fmt.Sprintf("mark curation job %s failed: %v", job.ID, updateErr))
+				}
+				continue
 			}
+			if len(turns) == 0 {
+				continue
+			}
+			sub := e.processCurationJob(ctx, job, turns)
+			mergeConsolidationReport(&rep, sub)
 		}
 	}
 	return rep, nil
@@ -118,7 +129,9 @@ func (e *Engine) consolidateSessionsMap(ctx context.Context, sessions map[string
 		}
 		sub := e.processCurationJob(ctx, job, turns)
 		mergeConsolidationReport(&rep, sub)
-		e.hot.MarkConsolidated(sid, now)
+		if len(sub.Errors) == 0 {
+			e.hot.MarkConsolidated(sid, now)
+		}
 	}
 
 	if rep.SessionsProcessed > 0 {
@@ -135,7 +148,10 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 
 	job.Status = QueueRunning
 	job.Attempts++
-	_ = e.store.UpdateCurationJob(job)
+	if err := e.store.UpdateCurationJob(job); err != nil {
+		rep.Errors = append(rep.Errors, fmt.Sprintf("start curation job %s: %v", job.ID, err))
+		return rep
+	}
 
 	proposal, modelUsed, usedLLM := e.extractCurationProposal(ctx, turns)
 	rep.ModelUsed = modelUsed
@@ -173,7 +189,10 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 		if searchQ == "" {
 			searchQ = cand.Title
 		}
-		if existing, err := e.store.QueryRecords(QueryFilter{Query: searchQ, Limit: 3}); err == nil && len(existing) > 0 {
+		existing, queryErr := e.store.QueryRecords(QueryFilter{Query: searchQ, Limit: 3})
+		if queryErr != nil {
+			rep.Errors = append(rep.Errors, fmt.Sprintf("find related record for %q: %v", cand.Title, queryErr))
+		} else if len(existing) > 0 {
 			matchRec = &existing[0]
 		}
 
@@ -182,7 +201,9 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 			if matchRec == nil {
 				// No prior record found — treat as new confirmed fact.
 				rec, existed, err := e.commitCandidateRecord(job.SessionID, cand, modelUsed)
-				if err == nil {
+				if err != nil {
+					rep.Errors = append(rep.Errors, fmt.Sprintf("save correction candidate %q: %v", cand.Title, err))
+				} else {
 					if existed {
 						rep.DuplicatesSkipped++
 					} else {
@@ -202,7 +223,9 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 			if _, err := e.store.UpdateMetadata(matchRec.ID, UpdateRecordInput{
 				CorrectionText: &corr,
 				Rationale:      nonEmpty(cand.Rationale, "Consolidated correction from session "+job.SessionID),
-			}); err == nil {
+			}); err != nil {
+				rep.Errors = append(rep.Errors, fmt.Sprintf("save correction for %q: %v", cand.Title, err))
+			} else {
 				rep.RevisionsAdded++
 			}
 
@@ -212,13 +235,17 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 				if _, err := e.store.UpdateMetadata(matchRec.ID, UpdateRecordInput{
 					Alternative: &alt,
 					Rationale:   nonEmpty(cand.Rationale, "Conflicting/alternative claim preserved without overwriting original"),
-				}); err == nil {
+				}); err != nil {
+					rep.Errors = append(rep.Errors, fmt.Sprintf("save conflict revision for %q: %v", cand.Title, err))
+				} else {
 					rep.RevisionsAdded++
 				}
 				// Also store as linked record with conflicts_with relation so both perspectives stay searchable.
 				cand.Kind = nonEmpty(cand.Kind, KindFact)
 				rec, existed, err := e.commitCandidateRecord(job.SessionID, cand, modelUsed)
-				if err == nil && !existed {
+				if err != nil {
+					rep.Errors = append(rep.Errors, fmt.Sprintf("save conflicting record %q: %v", cand.Title, err))
+				} else if !existed {
 					rep.RecordsCreated++
 					createdIDs = append(createdIDs, rec.ID)
 					if _, rErr := e.store.AddRelation(Relation{
@@ -228,7 +255,9 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 						Weight:     cand.Confidence,
 						Rationale:  nonEmpty(cand.Rationale, "Preserved alternative interpretation"),
 						Provenance: "romy-learn:" + job.ID,
-					}); rErr == nil {
+					}); rErr != nil {
+						rep.Errors = append(rep.Errors, fmt.Sprintf("link conflict record %q: %v", cand.Title, rErr))
+					} else {
 						rep.RelationsAdded++
 					}
 				}
@@ -257,7 +286,9 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 						Weight:     0.75,
 						Rationale:  nonEmpty(cand.Rationale, "Extracted concept relationship"),
 						Provenance: "romy-learn:" + job.ID,
-					}); rErr == nil {
+					}); rErr != nil {
+						rep.Errors = append(rep.Errors, fmt.Sprintf("link record %q: %v", cand.Title, rErr))
+					} else {
 						rep.RelationsAdded++
 					}
 				}
@@ -313,7 +344,9 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 			Weight:     0.65,
 			Rationale:  "Co-observed in session " + job.SessionID,
 			Provenance: "romy-learn:" + job.ID,
-		}); err == nil {
+		}); err != nil {
+			rep.Errors = append(rep.Errors, fmt.Sprintf("link co-extracted records in session %s: %v", job.SessionID, err))
+		} else {
 			rep.RelationsAdded++
 		}
 	}
@@ -321,18 +354,29 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 	// If any candidates require human review, persist a review job cleanly.
 	if len(needsReviewCandidates) > 0 {
 		revBytes, _ := json.Marshal(needsReviewCandidates)
-		_, _ = e.store.EnqueueCuration(CurationJob{
+		if _, enqueueErr := e.store.EnqueueCuration(CurationJob{
 			JobKind:      "review_candidate",
 			SessionID:    job.SessionID,
 			Status:       QueueNeedsReview,
 			ProposedJSON: string(revBytes),
 			Summary:      fmt.Sprintf("%d tentative/conflicting item(s) awaiting confirmation", len(needsReviewCandidates)),
 			ModelUsed:    modelUsed,
-		})
+		}); enqueueErr != nil {
+			rep.Errors = append(rep.Errors, fmt.Sprintf("queue review candidates for session %s: %v", job.SessionID, enqueueErr))
+		}
 	}
 
-	job.Status = QueueCompleted
-	_ = e.store.UpdateCurationJob(job)
+	job.ProposedJSON = string(propJSON)
+	if len(rep.Errors) > 0 {
+		job.Status = QueueFailed
+		job.Error = strings.Join(rep.Errors, "; ")
+	} else {
+		job.Status = QueueCompleted
+		job.Error = ""
+	}
+	if err := e.store.UpdateCurationJob(job); err != nil {
+		rep.Errors = append(rep.Errors, fmt.Sprintf("finish curation job %s: %v", job.ID, err))
+	}
 	return rep
 }
 
