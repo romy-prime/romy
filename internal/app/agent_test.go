@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"romy/internal/coder"
 	"romy/internal/memory"
 	"testing"
 )
@@ -43,6 +44,71 @@ func TestAgentWorkVerifiedRequiresExecutionEvidence(t *testing.T) {
 		if agentWorkVerified(AgentRunResult{WorkStatus: status}) {
 			t.Errorf("agentWorkVerified(%q) = true, want false", status)
 		}
+	}
+}
+
+func TestCoderWorkEvidenceRequiresExecutedTools(t *testing.T) {
+	status, _ := coderWorkEvidence(CoderChatResponse{})
+	if status != AgentWorkResponseOnly {
+		t.Fatalf("empty tool report status = %q, want response_only", status)
+	}
+
+	inspected := CoderChatResponse{
+		Message: coder.ChatMessage{ToolEvents: []coder.ToolEvent{
+			{Tool: "read_file", Args: "README.md", Summary: "Read 200 bytes", OK: true},
+		}},
+	}
+	status, _ = coderWorkEvidence(inspected)
+	if status != AgentWorkPartial {
+		t.Fatalf("inspection-only status = %q, want partial", status)
+	}
+
+	changedWithoutTest := CoderChatResponse{
+		Message: coder.ChatMessage{ToolEvents: []coder.ToolEvent{
+			{Tool: "write_file", Args: "agent.go", Summary: "Wrote 100 bytes", OK: true},
+		}},
+	}
+	status, _ = coderWorkEvidence(changedWithoutTest)
+	if status != AgentWorkPartial {
+		t.Fatalf("unverified edit status = %q, want partial", status)
+	}
+
+	changedAndTested := CoderChatResponse{
+		Message: coder.ChatMessage{ToolEvents: []coder.ToolEvent{
+			{Tool: "write_file", Args: "agent.go", Summary: "Wrote 100 bytes", OK: true},
+			{Tool: "run_command", Args: "go test ./...", Summary: "Exit 0", OK: true},
+		}},
+	}
+	status, _ = coderWorkEvidence(changedAndTested)
+	if status != AgentWorkVerified {
+		t.Fatalf("tested edit status = %q, want verified", status)
+	}
+
+	failedTest := CoderChatResponse{
+		Message: coder.ChatMessage{ToolEvents: []coder.ToolEvent{
+			{Tool: "write_file", Args: "agent.go", Summary: "Wrote 100 bytes", OK: true},
+			{Tool: "run_command", Args: "go test ./...", Summary: "Exit 1", OK: false},
+		}},
+	}
+	status, _ = coderWorkEvidence(failedTest)
+	if status != AgentWorkPartial {
+		t.Fatalf("failed test status = %q, want partial", status)
+	}
+}
+
+func TestCoderWorkEvidenceDoesNotCountPendingApprovalAsExecution(t *testing.T) {
+	response := CoderChatResponse{
+		PendingApprovals: []coder.PendingApproval{{ID: "approval-1", Status: "pending"}},
+		Message: coder.ChatMessage{ToolEvents: []coder.ToolEvent{
+			{Tool: "read_file", Args: "README.md", Summary: "Read 200 bytes", OK: true},
+		}},
+	}
+	status, detail := coderWorkEvidence(response)
+	if status != AgentWorkPartial {
+		t.Fatalf("pending approval status = %q, want partial", status)
+	}
+	if !strings.Contains(detail, "waiting for explicit approval") {
+		t.Fatalf("pending approval detail does not disclose approval requirement: %q", detail)
 	}
 }
 
