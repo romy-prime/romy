@@ -1398,6 +1398,7 @@ func chunkDocument(content string, maxChars int) []string {
 	var chunks []string
 	var cur strings.Builder
 	activeHeading := ""
+	hasBody := false
 
 	flush := func() {
 		txt := strings.TrimSpace(cur.String())
@@ -1405,6 +1406,7 @@ func chunkDocument(content string, maxChars int) []string {
 			chunks = append(chunks, txt)
 		}
 		cur.Reset()
+		hasBody = false
 	}
 
 	startWithHeading := func() {
@@ -1443,7 +1445,9 @@ func chunkDocument(content string, maxChars int) []string {
 		if cur.Len() == 0 {
 			startWithHeading()
 		}
-		if cur.Len() > 0 && cur.Len()+len(line)+1 > maxChars {
+		// Do not flush a heading label before the first body line, even when
+		// that indivisible line is longer than the preferred chunk size.
+		if hasBody && cur.Len()+len(line)+1 > maxChars {
 			flush()
 			startWithHeading()
 		}
@@ -1452,6 +1456,7 @@ func chunkDocument(content string, maxChars int) []string {
 			cur.WriteByte('\n')
 		}
 		cur.WriteString(line)
+		hasBody = true
 	}
 	flush()
 	// Deliberately do not fall back to raw content: a document containing
