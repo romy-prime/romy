@@ -986,7 +986,18 @@ paths:
                 required: [ok, job, status_url]
                 properties:
                   ok: { type: boolean, const: true }
-                  job: { $ref: '#/components/schemas/Job' }
+                  job:
+                    type: object
+                    required: [id, type, name, status, created_at, updated_at]
+                    properties:
+                      id: { type: string }
+                      type: { type: string, const: agent.run }
+                      name: { type: string }
+                      status: { type: string, enum: [queued, running, cancelling, succeeded, failed, cancelled] }
+                      message: { type: string }
+                      progress: { type: number }
+                      created_at: { type: string, format: date-time }
+                      updated_at: { type: string, format: date-time }
                   status_url: { type: string }
         '400': { $ref: '#/components/responses/Error' }
   /pipelines/execute/stream:
