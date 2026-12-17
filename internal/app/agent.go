@@ -263,7 +263,7 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 	if researchRequested {
 		result.Status = "researching"
 		progress(15, "ACT: discovering sources and preparing the bounded WebBridge crawl")
-		research, err := s.StartTopicResearch(runCtx, topic)
+		research, err := s.StartTopicResearch(runCtx, topic, firstNonEmpty(req.JobID, result.SessionID))
 		if err != nil { return result, err }
 		result.Research = &research
 		if len(research.Jobs) > 0 {
@@ -401,9 +401,9 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 			return result, nil
 		}
 		doc, _, err := eng.Know().Ingest(memory.KnowledgeIngestInput{
-			Collection: research.Collection, Title: "Romy research synthesis: " + topic,
+			Collection: research.ArtifactsCollection, Title: "Romy research synthesis: " + topic,
 			Content: result.Output, SourceType: "agent-synthesis",
-			SourceRef: "romy-agent://research/" + research.Collection,
+			SourceRef: "romy-agent://research/" + research.Collection + "/" + firstNonEmpty(req.JobID, result.SessionID),
 			Tags: []string{"research", "synthesis", "agent"},
 			ChangeNote: "Evidence synthesis generated after crawl completion and Know retrieval",
 			Provenance: "romy-agent:" + result.SessionID,
@@ -490,7 +490,7 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 		// It is explicitly tagged as research so the deterministic path can
 		// hold it for review rather than silently treating model output as fact.
 		var learningEvidence strings.Builder
-		fmt.Fprintf(&learningEvidence, "Research topic: %s\nKnowledge collection: %s\n\n", result.Research.Topic, result.Research.Collection)
+		fmt.Fprintf(&learningEvidence, "Research topic: %s\nSource collection: %s\nArtifacts collection: %s\n\n", result.Research.Topic, result.Research.Collection, result.Research.ArtifactsCollection)
 		for i, hit := range result.Evidence {
 			fmt.Fprintf(&learningEvidence, "[%d] %s\nSource: %s\n%s\n\n", i+1, hit.Title, firstNonEmpty(hit.SourceRef, hit.Citation), hit.Excerpt)
 		}
