@@ -37,6 +37,7 @@ const api = new RomyCoreClient("/api/v1");
  * @property {string} [workStatus]
  * @property {string} [workDetail]
  * @property {string} [agentJobId]
+ * @property {any[]} [approvals]
  */
 
 const state = {
@@ -815,6 +816,20 @@ function renderStudioTranscript() {
           role: "status",
         }, workStatus[0])
       : null;
+    const approvalsEl =
+      item.role === "assistant" && Array.isArray(item.approvals) && item.approvals.length > 0
+        ? el(
+            "div",
+            { className: "msg-approval-notice" },
+            el("strong", null, `Approval required (${item.approvals.length})`),
+            el("span", null, "Risky operations are paused and have not executed."),
+            el("button", {
+              type: "button",
+              className: "btn btn-secondary btn-sm",
+              onClick: () => setView("coder"),
+            }, "Review in Coder")
+          )
+        : null;
     return el(
       "div",
       { className: `msg msg-${item.role}` },
@@ -828,6 +843,7 @@ function renderStudioTranscript() {
       workStatus && item.workDetail
         ? el("div", { className: "work-status-detail" }, item.workDetail)
         : null,
+      approvalsEl,
       bodyEl,
       imageGallery,
       recalledEl
@@ -1045,6 +1061,7 @@ async function handleStudioSubmit(event) {
       const result = job.result && typeof job.result === "object" ? job.result : {};
       assistantEntry.workStatus = String(result.work_status || (job.status === "succeeded" ? "partial" : "not_performed"));
       assistantEntry.workDetail = String(result.work_detail || job.error || job.message || "Core did not return execution evidence.");
+      assistantEntry.approvals = Array.isArray(result.coder?.pending_approvals) ? result.coder.pending_approvals : [];
       assistantEntry.content = String(result.output || "");
       if (!assistantEntry.content && job.error) assistantEntry.content = `The agent run did not complete: ${job.error}`;
       if (!assistantEntry.content && !job.error) assistantEntry.content = "The agent job ended without a response or verifiable task output.";
