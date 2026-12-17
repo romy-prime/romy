@@ -25,6 +25,7 @@ public:
 signals:
     void openSetupWizardRequested();
     void openCatalogRequested();
+    void openKnowledgeRequested();
     void openPipelinesRequested();
     void openImportsRequested();
     void openStorageRequested();
