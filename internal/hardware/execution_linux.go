@@ -94,12 +94,16 @@ func ObserveBackendExecution(ctx context.Context, endpoint string) ExecutionObse
 	}
 
 	devices := pciDisplayDevices()
-	vulkanCheck, vulkanDevices := inspectVulkan(ctx)
-	if vulkanCheck.Status == "available" {
-		out.Telemetry = append(out.Telemetry, "vulkaninfo physical-device type")
-		classifyVulkanDevices(devices, vulkanDevices)
+	if hardwareRuntimeProbesDisabled() {
+		out.Limitations = append(out.Limitations, "Vulkan device classification and NVIDIA process telemetry were skipped by ROMY_SKIP_HARDWARE_RUNTIME_PROBES")
 	} else {
-		out.Limitations = append(out.Limitations, "Vulkan physical-device roles could not be classified: "+vulkanCheck.Detail)
+		vulkanCheck, vulkanDevices := inspectVulkan(ctx)
+		if vulkanCheck.Status == "available" {
+			out.Telemetry = append(out.Telemetry, "vulkaninfo physical-device type")
+			classifyVulkanDevices(devices, vulkanDevices)
+		} else {
+			out.Limitations = append(out.Limitations, "Vulkan physical-device roles could not be classified: "+vulkanCheck.Detail)
+		}
 	}
 
 	drmActivities, drmScanned, drmDenied := scanDRMFDInfo("/proc", processIDs, devices)
@@ -111,12 +115,14 @@ func ObserveBackendExecution(ctx context.Context, endpoint string) ExecutionObse
 		out.Limitations = append(out.Limitations, "Some provider process fdinfo entries were not readable; DRM telemetry may be incomplete")
 	}
 
-	nvidiaActivities, nvidiaAvailable, nvidiaErr := scanNVIDIAProcesses(ctx, processIDs, devices)
-	out.Devices = append(out.Devices, nvidiaActivities...)
-	if nvidiaAvailable {
-		out.Telemetry = append(out.Telemetry, "NVIDIA per-process compute telemetry")
-	} else if nvidiaErr != "" {
-		out.Limitations = append(out.Limitations, "NVIDIA process telemetry unavailable: "+nvidiaErr)
+	if !hardwareRuntimeProbesDisabled() {
+		nvidiaActivities, nvidiaAvailable, nvidiaErr := scanNVIDIAProcesses(ctx, processIDs, devices)
+		out.Devices = append(out.Devices, nvidiaActivities...)
+		if nvidiaAvailable {
+			out.Telemetry = append(out.Telemetry, "NVIDIA per-process compute telemetry")
+		} else if nvidiaErr != "" {
+			out.Limitations = append(out.Limitations, "NVIDIA process telemetry unavailable: "+nvidiaErr)
+		}
 	}
 
 	out.Devices = deduplicateActivities(out.Devices)
