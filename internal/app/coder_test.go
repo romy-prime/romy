@@ -72,7 +72,7 @@ func TestEvaluateDependencyPlannerBenchmark(t *testing.T) {
 	}
 
 	// A syntactically valid but semantically wrong implementation must fail the behavioral tests.
-	buggy := "def plan_dependencies(graph):\n    return sorted(graph)
+	buggy := "def plan_dependencies(graph):\n    return sorted(graph)"
 	bScore, bPassed, bTotal, _, _ := evaluateDependencyPlannerBenchmark(buggy)
 	if bTotal != 9 || bPassed >= 7 || bScore >= 82 {
 		t.Fatalf("expected incorrect planner to fail qualification, got score=%d passed=%d/%d", bScore, bPassed, bTotal)
