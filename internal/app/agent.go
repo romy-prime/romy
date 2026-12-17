@@ -163,7 +163,24 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 	// LEARN: run the existing policy-gated consolidation path. This does not
 	// directly promote model assertions into confirmed facts.
 	result.Status = "learning"
-	report, err := s.ConsolidateMemory(runCtx, result.SessionID)
+	var learningInputs []memory.TransientTurn
+	if result.Research != nil && strings.TrimSpace(result.Output) != "" {
+		// Give Learn the actual research artifact, not just the user's command.
+		// It is explicitly tagged as research so the deterministic path can
+		// hold it for review rather than silently treating model output as fact.
+		var learningEvidence strings.Builder
+		fmt.Fprintf(&learningEvidence, "Research topic: %s\nKnowledge collection: %s\n\n", result.Research.Topic, result.Research.Collection)
+		for i, hit := range result.Evidence {
+			fmt.Fprintf(&learningEvidence, "[%d] %s\nSource: %s\n%s\n\n", i+1, hit.Title, firstNonEmpty(hit.SourceRef, hit.Citation), hit.Excerpt)
+		}
+		learningInputs = append(learningInputs, memory.TransientTurn{
+			SessionID: result.SessionID,
+			Role: "research",
+			Content: "Evidence reviewed:\n" + learningEvidence.String() + "\nResearch synthesis:\n" + result.Output,
+			Timestamp: time.Now().UTC(),
+		})
+	}
+	report, err := s.ConsolidateMemory(runCtx, result.SessionID, learningInputs)
 	if err != nil {
 		result.Warnings = append(result.Warnings, "Learn consolidation failed: "+err.Error())
 		result.Status = "incomplete"
