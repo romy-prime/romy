@@ -235,6 +235,20 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 		if err != nil { return result, fmt.Errorf("synthesize collected research: %w", err) }
 		result.Pipeline = &pipe
 		result.Output = pipe.Output
+		if strings.TrimSpace(pipe.BackendID) == "" || strings.TrimSpace(pipe.Model) == "" || strings.TrimSpace(pipe.OperationID) == "" {
+			result.Status = "incomplete"
+			result.WorkStatus = AgentWorkPartial
+			result.WorkDetail = "The synthesis response did not include verifiable connector, model and operation identity."
+			result.Warnings = append(result.Warnings, "The synthesis response lacked execution identity metadata; it cannot be reported as verified.")
+			return result, nil
+		}
+		if !pipe.Done {
+			result.Status = "incomplete"
+			result.WorkStatus = AgentWorkPartial
+			result.WorkDetail = "The model connector did not report a completed inference operation."
+			result.Warnings = append(result.Warnings, "The synthesis inference did not report a completed operation; no completed synthesis is claimed.")
+			return result, nil
+		}
 		if strings.TrimSpace(result.Output) == "" {
 			result.Status = "incomplete"
 			result.Warnings = append(result.Warnings, "The local model returned no synthesis; collected source evidence remains available in Know.")
