@@ -134,7 +134,7 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 			result.Warnings = append(result.Warnings, "The local model returned no synthesis; collected source evidence remains available in Know.")
 			return result, nil
 		}
-		_, err = eng.Know().Ingest(memory.KnowledgeIngestInput{
+		_, _, err = eng.Know().Ingest(memory.KnowledgeIngestInput{
 			Collection: research.Collection, Title: "Romy research synthesis: " + topic,
 			Content: result.Output, SourceType: "agent-synthesis",
 			SourceRef: "romy-agent://research/" + research.Collection,
