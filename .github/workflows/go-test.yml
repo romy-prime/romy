@@ -15,6 +15,15 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Check Romy-Face JavaScript syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          for source in web/src/*.js; do
+            echo "Checking ${source}..."
+            node --input-type=module --check < "${source}"
+          done
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
