@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"romy/internal/coder"
+	"romy/internal/connectors"
 	"romy/internal/memory"
 	"testing"
 )
@@ -105,6 +106,24 @@ func TestCoderWorkEvidenceRequiresExecutedTools(t *testing.T) {
 	status, _ = coderWorkEvidence(staleTest)
 	if status != AgentWorkPartial {
 		t.Fatalf("stale test result status = %q, want partial", status)
+	}
+}
+
+func TestAgentCodeTaskFollowUpUsesRecentUserCodingGoal(t *testing.T) {
+	history := []connectors.ChatMessage{
+		{Role: "user", Content: "Please fix the Romy agent in internal/app/agent.go and run the Go tests."},
+		{Role: "assistant", Content: "I inspected the agent."},
+	}
+	if !looksLikeAgentCodeTask("fix it", history) {
+		t.Fatal("short follow-up should inherit the recent explicit coding goal")
+	}
+	if looksLikeAgentCodeTask("what is a CPU?", history) {
+		t.Fatal("unrelated question must not inherit a previous coding goal")
+	}
+	if looksLikeAgentCodeTask("fix it", []connectors.ChatMessage{
+		{Role: "assistant", Content: "Please edit the source code."},
+	}) {
+		t.Fatal("assistant text alone must not establish coding intent")
 	}
 }
 
