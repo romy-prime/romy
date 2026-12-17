@@ -34,6 +34,9 @@ const api = new RomyCoreClient("/api/v1");
  * @property {string} [meta]
  * @property {StudioImage[]} [images]
  * @property {any[]} [recalled]
+ * @property {string} [workStatus]
+ * @property {string} [workDetail]
+ * @property {string} [agentJobId]
  */
 
 const state = {
@@ -71,6 +74,8 @@ const state = {
   studioBusy: false,
   /** @type {AbortController | null} */
   studioAbort: null,
+  /** @type {string} */
+  studioAgentJobId: "",
   /** @type {any} */
   hardware: null,
   /** @type {any} */
@@ -792,6 +797,24 @@ function renderStudioTranscript() {
       item.role === "assistant"
         ? renderMarkdown(item.content)
         : el("div", { className: "msg-plain" }, item.content);
+    const workStatusLabels = {
+      not_performed: ["NO WORK PERFORMED", "err"],
+      response_only: ["RESPONSE ONLY — TASK NOT EXECUTED", "err"],
+      in_progress: ["WORK IN PROGRESS", "info"],
+      partial: ["PARTIAL — NOT VERIFIED", "warn"],
+      verified: ["TASK EXECUTION VERIFIED", "ok"],
+      verified_with_warnings: ["VERIFIED — WITH WARNINGS", "warn"],
+    };
+    const workStatus = item.role === "assistant" && item.workStatus
+      ? (workStatusLabels[item.workStatus] || ["WORK STATUS UNKNOWN", "unknown"])
+      : null;
+    const workStatusEl = workStatus
+      ? el("span", {
+          className: `work-status-tag work-status-${item.workStatus}`,
+          title: item.workDetail || "Server-reported execution state",
+          role: "status",
+        }, workStatus[0])
+      : null;
     return el(
       "div",
       { className: `msg msg-${item.role}` },
@@ -799,8 +822,12 @@ function renderStudioTranscript() {
         "div",
         { className: "msg-meta" },
         el("strong", null, roleLabel),
-        el("span", null, item.meta || "")
+        el("span", null, item.meta || ""),
+        workStatusEl
       ),
+      workStatus && item.workDetail
+        ? el("div", { className: "work-status-detail" }, item.workDetail)
+        : null,
       bodyEl,
       imageGallery,
       recalledEl
@@ -808,6 +835,39 @@ function renderStudioTranscript() {
   });
   replaceChildren(container, ...nodes);
   container.scrollTop = container.scrollHeight;
+}
+
+/**
+ * Wait for a durable Core agent job to reach a terminal state.
+ * Polling observes persisted job state; it does not infer completion from elapsed time.
+ * @param {string} jobId
+ * @param {AbortSignal} signal
+ * @returns {Promise<any>}
+ */
+async function waitForAgentJob(jobId, signal) {
+  while (true) {
+    if (signal.aborted) throw new DOMException("Agent job polling stopped.", "AbortError");
+    const response = await api.getJob(jobId);
+    if (signal.aborted) throw new DOMException("Agent job polling stopped.", "AbortError");
+    const job = response?.job;
+    if (!job) throw new Error("Core returned no persisted agent job record.");
+    const status = String(job.status || "").toLowerCase();
+    if (["succeeded", "failed", "cancelled"].includes(status)) return job;
+    await new Promise((resolve, reject) => {
+      const timer = window.setTimeout(done, 1000);
+      function done() {
+        signal.removeEventListener("abort", aborted);
+        resolve();
+      }
+      function aborted() {
+        window.clearTimeout(timer);
+        signal.removeEventListener("abort", aborted);
+        reject(new DOMException("Agent job polling stopped.", "AbortError"));
+      }
+      signal.addEventListener("abort", aborted, { once: true });
+      if (signal.aborted) aborted();
+    });
+  }
 }
 
 /** @param {SubmitEvent} event */
@@ -870,6 +930,7 @@ async function handleStudioSubmit(event) {
   state.studioBusy = true;
   const controller = new AbortController();
   state.studioAbort = controller;
+  state.studioAgentJobId = "";
 
   const sendBtn = /** @type {HTMLButtonElement} */ (byId("studio-send-btn"));
   const stopBtn = /** @type {HTMLButtonElement} */ (byId("studio-stop-btn"));
@@ -936,6 +997,55 @@ async function handleStudioSubmit(event) {
   };
 
   try {
+    if (isAutoMode) {
+      const accepted = await api.startAgentRun({
+        goal: prompt,
+        session_id: state.activeSessionId || undefined,
+      });
+      const jobId = String(accepted?.job?.id || "");
+      if (!jobId) throw new Error("Core accepted no durable agent job ID.");
+      state.studioAgentJobId = jobId;
+      assistantEntry.agentJobId = jobId;
+      assistantEntry.meta = `Agent job ${jobId} · queued`;
+      assistantEntry.workStatus = "in_progress";
+      assistantEntry.workDetail = "Core accepted the request. The result will not be called complete until the persisted agent job reports its execution evidence.";
+      if (liveMetaNode) liveMetaNode.textContent = assistantEntry.meta;
+      if (liveBodyNode?.parentNode) {
+        liveBodyNode.replaceWith(el("div", { className: "msg-plain" }, "Romy accepted the durable job and is executing it…"));
+        liveBodyNode = null;
+      }
+      runMeta.textContent = `Agent job ${jobId} · waiting for persisted result`;
+
+      const job = await waitForAgentJob(jobId, controller.signal);
+      const result = job.result && typeof job.result === "object" ? job.result : {};
+      assistantEntry.workStatus = String(result.work_status || (job.status === "succeeded" ? "partial" : "not_performed"));
+      assistantEntry.workDetail = String(result.work_detail || job.error || job.message || "Core did not return execution evidence.");
+      assistantEntry.content = String(result.output || "");
+      if (!assistantEntry.content && job.error) assistantEntry.content = `The agent run did not complete: ${job.error}`;
+      if (!assistantEntry.content && !job.error) assistantEntry.content = "The agent job ended without a response or verifiable task output.";
+      if (Array.isArray(result.thinking) && result.thinking.length > 0) assistantEntry.recalled = result.thinking;
+
+      const elapsedSec = ((performance.now() - started) / 1000).toFixed(2);
+      assistantEntry.meta = `Agent job ${jobId} · ${job.status || "unknown"} · ${elapsedSec}s`;
+      state.chatHistory.push({ role: "user", content: prompt });
+      state.chatHistory.push({ role: "assistant", content: assistantEntry.content });
+      void persistSessionTurn(
+        prompt,
+        userMeta,
+        assistantEntry.content,
+        assistantEntry.meta,
+        result.pipeline?.backend_id || "",
+        result.pipeline?.model || ""
+      );
+      runMeta.textContent = assistantEntry.workStatus === "verified" || assistantEntry.workStatus === "verified_with_warnings"
+        ? `Verified task execution · ${elapsedSec}s`
+        : `Task not verified · ${assistantEntry.workStatus.replaceAll("_", " ")} · ${elapsedSec}s`;
+      void loadUnifiedJobs(true);
+      void loadAvailability();
+      void loadWebCrawlJobsQuiet();
+      return;
+    }
+
     await api.executePipelineStream(
       payload,
       {
@@ -987,6 +1097,8 @@ async function handleStudioSubmit(event) {
       : (evalItem?.pipeline?.name || "Romy");
     assistantEntry.meta = `${backendLabel} · ${elapsedSec}s${usage}`;
     assistantEntry.content = accumulated;
+    assistantEntry.workStatus = "response_only";
+    assistantEntry.workDetail = "This direct inference pipeline generated a response. It did not report a separate task-specific action or independent verification.";
 
     if (!selected || selected.operation_id === "inference.chat") {
       state.chatHistory.push({ role: "user", content: prompt });
@@ -1015,6 +1127,8 @@ async function handleStudioSubmit(event) {
         ? `${selected.selection_mode}: ${selected.backend_id} · ${selected.model} · `
         : "";
       assistantEntry.meta = `${targetPrefix}stopped · ${elapsedSec}s`;
+      assistantEntry.workStatus = "partial";
+      assistantEntry.workDetail = "The request was stopped before a task result could be independently verified.";
       if (!accumulated) {
         assistantEntry.content = "(stopped before first token)";
       } else if (!selected || selected.operation_id === "inference.chat") {
@@ -1036,6 +1150,7 @@ async function handleStudioSubmit(event) {
       mdRenderTimer = null;
     }
     state.studioAbort = null;
+    state.studioAgentJobId = "";
     state.studioBusy = false;
     stopBtn.classList.add("hidden");
     sendBtn.disabled = false;
