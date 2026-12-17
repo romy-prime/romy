@@ -102,17 +102,15 @@ func coderWorkEvidence(response CoderChatResponse) (string, string) {
 	lastTestSeen := false
 	lastTestPassed := false
 	for _, event := range events {
-		if !event.OK {
-			continue
-		}
+		// An emitted tool event proves an invocation was attempted, but only an
+		// OK event can establish that the operation completed successfully.
+		ranTool = true
 		switch event.Tool {
-		case "list_files", "read_file", "search_code", "git_status", "git_diff", "git_log", "web_search":
-			ranTool = true
 		case "write_file", "update_canvas", "git_commit", "save_knowledge":
-			ranTool = true
-			changedWorkspace = true
+			if event.OK {
+				changedWorkspace = true
+			}
 		case "run_command":
-			ranTool = true
 			command := strings.ToLower(strings.TrimSpace(event.Args))
 			isTest := strings.Contains(command, "go test") ||
 				strings.Contains(command, "pytest") ||
@@ -124,7 +122,7 @@ func coderWorkEvidence(response CoderChatResponse) (string, string) {
 				strings.Contains(command, "tox")
 			if isTest {
 				lastTestSeen = true
-				lastTestPassed = strings.Contains(strings.ToLower(event.Summary), "exit 0")
+				lastTestPassed = event.OK && strings.Contains(strings.ToLower(event.Summary), "exit 0")
 			}
 		}
 	}
