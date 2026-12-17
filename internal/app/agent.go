@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"romy/internal/jobs"
+	"romy/internal/connectors"
 	"errors"
 	"fmt"
 	"regexp"
@@ -16,10 +17,15 @@ import (
 // AgentRunRequest starts a bounded Think -> Know -> Act -> Verify -> Learn
 // cycle. Research commands use WebBridge/WGPool and the existing polite crawler.
 type AgentRunRequest struct {
-	Goal       string `json:"goal"`
-	SessionID  string `json:"session_id,omitempty"`
-	MaxWaitSec int    `json:"max_wait_seconds,omitempty"`
-	MaxSources int    `json:"max_sources,omitempty"`
+	Goal        string                   `json:"goal"`
+	SessionID   string                   `json:"session_id,omitempty"`
+	Messages    []connectors.ChatMessage `json:"messages,omitempty"`
+	System      string                   `json:"system,omitempty"`
+	Temperature *float64                 `json:"temperature,omitempty"`
+	TopP        *float64                 `json:"top_p,omitempty"`
+	MaxTokens   *int                     `json:"max_tokens,omitempty"`
+	MaxWaitSec  int                      `json:"max_wait_seconds,omitempty"`
+	MaxSources  int                      `json:"max_sources,omitempty"`
 }
 
 // AgentRunResult reports what the agent actually completed. A research result
@@ -139,6 +145,10 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 			result.WorkDetail = fmt.Sprintf("Started %d bounded source crawl job(s); task completion is not yet verified.", len(research.Jobs))
 		}
 		if strings.TrimSpace(research.ManifestDocumentID) == "" {
+			if len(research.Jobs) > 0 {
+				result.WorkStatus = AgentWorkPartial
+				result.WorkDetail = "Source crawl jobs were queued, but their source manifest was not persisted; the research run is incomplete."
+			}
 			result.Status = "incomplete"
 			result.Warnings = append(result.Warnings, "The research source manifest was not persisted in Know; the run cannot be reported as auditable completion.")
 			return result, nil
@@ -286,6 +296,8 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 		result.Status = "acting"
 		pipe, err := s.ExecutePipeline(runCtx, PipelineExecuteRequest{
 			PipelineID: "auto", Prompt: goal, SessionID: result.SessionID,
+			Messages: req.Messages, System: req.System,
+			Temperature: req.Temperature, TopP: req.TopP, MaxTokens: req.MaxTokens,
 		})
 		if err != nil { return result, err }
 		result.Pipeline = &pipe
