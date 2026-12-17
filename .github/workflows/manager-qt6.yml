@@ -6,6 +6,7 @@ on:
       - main
       - feature/romy-manager-qt6-foundation
       - feature/connector-api-foundation
+      - fix/agent-research-intent-validation
     paths:
       - "manager/**"
       - ".github/workflows/manager-qt6.yml"
@@ -15,6 +16,7 @@ on:
     paths:
       - "manager/**"
       - ".github/workflows/manager-qt6.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -51,3 +53,17 @@ jobs:
 
       - name: Run tests
         run: ctest --test-dir build/manager --output-on-failure
+
+      - name: Install Manager into package directory
+        run: cmake --install build/manager --prefix "${{ github.workspace }}/dist"
+
+      - name: Package Qt 6 Manager
+        run: tar -C dist -czf romy-manager-linux-x86_64.tar.gz .
+
+      - name: Upload Manager binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: romy-manager-linux-x86_64
+          path: romy-manager-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 14
