@@ -91,7 +91,17 @@ export class RomyCoreClient {
     return this.request("POST", "/pipelines/execute", payload);
   }
 
-  /** @param {{ goal: string, session_id?: string, max_wait_seconds?: number, max_sources?: number }} payload
+  /** @param {{
+   * goal: string,
+   * session_id?: string,
+   * messages?: import("./types.js").ChatMessage[],
+   * system?: string,
+   * temperature?: number,
+   * top_p?: number,
+   * max_tokens?: number,
+   * max_wait_seconds?: number,
+   * max_sources?: number
+   * }} payload
    * @returns {Promise<{ ok: boolean, job: any, status_url: string }>}
    */
   startAgentRun(payload) {
