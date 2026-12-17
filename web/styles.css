@@ -461,6 +461,62 @@ input:focus, select:focus, textarea:focus {
   margin-left: auto;
 }
 
+.msg-tool-record {
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  font-size: 12px;
+}
+
+.msg-tool-record summary {
+  padding: 7px 9px;
+  cursor: pointer;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.msg-tool-record-list {
+  display: grid;
+  gap: 6px;
+  padding: 0 9px 9px;
+}
+
+.msg-tool-record-item {
+  display: grid;
+  grid-template-columns: auto minmax(80px, auto) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 6px 9px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.msg-tool-result {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.msg-tool-result-ok {
+  color: #6ee7b7;
+}
+
+.msg-tool-result-failed {
+  color: #fca5a5;
+}
+
+.msg-tool-record-item code {
+  color: var(--text-muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.msg-tool-record-item > span:last-child {
+  grid-column: 2 / -1;
+  color: var(--text-muted);
+}
+
 .msg-images {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
