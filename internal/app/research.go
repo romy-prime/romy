@@ -21,29 +21,29 @@ const (
 
 // TopicResearchSource is a public source selected from live WebBridge search.
 type TopicResearchSource struct {
-	Title string \`json:"title"\`
-	URL   string \`json:"url"\`
-	Host  string \`json:"host"\`
+	Title string `json:"title"`
+	URL   string `json:"url"`
+	Host  string `json:"host"`
 }
 
 // TopicResearchJob identifies one bounded, independently observable source crawl.
 type TopicResearchJob struct {
-	ID       string \`json:"id"\`
-	Host     string \`json:"host"\`
-	Status   string \`json:"status"\`
-	MaxPages int    \`json:"max_pages"\`
+	ID       string `json:"id"`
+	Host     string `json:"host"`
+	Status   string `json:"status"`
+	MaxPages int    `json:"max_pages"`
 }
 
 // TopicResearchResult reports work that was actually started, not work that is
 // merely proposed by a language model.
 type TopicResearchResult struct {
-	Topic              string                \`json:"topic"\`
-	Collection         string                \`json:"collection"\`
-	Sources            []TopicResearchSource \`json:"sources"\`
-	Jobs               []TopicResearchJob    \`json:"jobs"\`
-	PageBudget         int                   \`json:"page_budget"\`
-	ManifestDocumentID string                \`json:"manifest_document_id,omitempty"\`
-	Warnings           []string              \`json:"warnings,omitempty"\`
+	Topic              string                `json:"topic"`
+	Collection         string                `json:"collection"`
+	Sources            []TopicResearchSource `json:"sources"`
+	Jobs               []TopicResearchJob    `json:"jobs"`
+	PageBudget         int                   `json:"page_budget"`
+	ManifestDocumentID string                `json:"manifest_document_id,omitempty"`
+	Warnings           []string              `json:"warnings,omitempty"`
 }
 
 // ResearchTopicFromPrompt recognizes an explicit user command. It deliberately
