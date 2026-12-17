@@ -2,6 +2,7 @@ package app
 
 import (
 	"net/url"
+	"strings"
 	"testing"
 
 	"romy/internal/webacquire"
@@ -117,6 +118,7 @@ func TestResearchCrawlPolicyAvoidsWholeSiteNavigation(t *testing.T) {
 	}{
 		{"https://sqlite.org/fts5.html", webacquire.ScopeSinglePage, 1},
 		{"https://example.org/wiki/SQLite_FTS5", webacquire.ScopeSinglePage, 1},
+		{"https://wiki.gentoo.org/wiki/Handbook:AMD64", webacquire.ScopePathPrefix, researchPagesPerSource},
 		{"https://example.org/", webacquire.ScopeSinglePage, 1},
 		{"https://example.org/docs/fts5/index.html", webacquire.ScopePathPrefix, researchPagesPerSource},
 		{"https://example.org/docs/fts5/", webacquire.ScopePathPrefix, researchPagesPerSource},
