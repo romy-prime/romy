@@ -432,7 +432,11 @@ func (e *Engine) extractCurationProposal(ctx context.Context, turns []TransientT
 	if e.runner != nil {
 		var transcript strings.Builder
 		for _, t := range turns {
-			fmt.Fprintf(&transcript, "%s: %s\n", strings.ToUpper(t.Role), truncateRunes(t.Content, 600))
+			limit := 600
+			if strings.EqualFold(strings.TrimSpace(t.Role), "research") {
+				limit = 4000
+			}
+			fmt.Fprintf(&transcript, "%s: %s\n", strings.ToUpper(t.Role), truncateRunes(t.Content, limit))
 		}
 		sys := `You are Romy's Context Manager worker (romy-think / romy-learn).
 Analyze the conversation snippet and return ONE valid JSON object only (no markdown):
@@ -457,6 +461,7 @@ Analyze the conversation snippet and return ONE valid JSON object only (no markd
 }
 Rules:
 - Extract ONLY durable preferences, project facts, decisions, lessons, or corrections worth remembering across sessions. Skip pleasantries and transient chatter.
+- For RESEARCH artifacts, compare the supplied source evidence with the synthesis, identify corroboration, disagreement, and gaps, and propose only traceable conclusions. Mark unverified conclusions tentative; preserve source references in the candidate content.
 - When durable technical knowledge clearly belongs to a dedicated project or domain, set "knowledge_collection" to a clean lowercase-hyphen topic slug so romy-learn can organize or create that Topic Knowledge Base automatically; otherwise use "learned".
 - Mark uncertain claims as "tentative" with confidence < 0.7.
 - Never invent facts not present in the transcript. Output JSON only.`
@@ -497,11 +502,27 @@ func deterministicExtractProposal(turns []TransientTurn) curationBatchProposal {
 	cands := make([]curationCandidate, 0)
 
 	for _, t := range turns {
-		if t.Role != "user" {
-			continue
-		}
 		text := strings.TrimSpace(t.Content)
 		if text == "" {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(t.Role), "research") {
+			// Research artifacts carry source-backed evidence and synthesis.
+			// Keep them tentative until an explicit review; never auto-promote
+			// a model-generated conclusion merely because its crawl succeeded.
+			cands = append(cands, curationCandidate{
+				Action: "tentative",
+				Kind: KindKnowledge,
+				Title: "Research review: " + truncateRunes(text, 54),
+				Content: truncateRunes(text, 4000),
+				Tags: append([]string{"research", "source-backed", "needs-review"}, extractSearchTokens(text)...),
+				Confidence: 0.70,
+				Importance: 0.80,
+				Rationale: "Source evidence and agent synthesis submitted to Learn for review; not auto-confirmed",
+			})
+			continue
+		}
+		if t.Role != "user" {
 			continue
 		}
 		userMsgs = append(userMsgs, text)
