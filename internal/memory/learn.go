@@ -440,30 +440,53 @@ func (e *Engine) ReviewCurationJob(jobID, decision string) (CurationJob, int, er
 		if err := json.Unmarshal([]byte(job.ProposedJSON), &cands); err != nil {
 			// Also accept a full curationBatchProposal shape.
 			var batch curationBatchProposal
-			if bErr := json.Unmarshal([]byte(job.ProposedJSON), &batch); bErr == nil {
-				cands = batch.Candidates
+			if bErr := json.Unmarshal([]byte(job.ProposedJSON), &batch); bErr != nil {
+				return CurationJob{}, 0, fmt.Errorf("decode review candidates for job %s: %w", job.ID, err)
 			}
+			cands = batch.Candidates
+		}
+		if len(cands) == 0 {
+			return CurationJob{}, 0, fmt.Errorf("curation job %s contains no review candidates", job.ID)
 		}
 		committed := 0
+		var commitErrors []string
 		for _, c := range cands {
 			c = normalizeCandidate(c)
 			if c.Content == "" {
 				continue
 			}
 			c.Confidence = 1.0
-			if _, existed, cErr := e.commitCandidateRecord(job.SessionID, c, job.ModelUsed); cErr == nil && !existed {
+			_, existed, cErr := e.commitCandidateRecord(job.SessionID, c, job.ModelUsed)
+			if cErr != nil {
+				commitErrors = append(commitErrors, fmt.Sprintf("%q: %v", c.Title, cErr))
+			} else if !existed {
 				committed++
 			}
 		}
-		job.Status = QueueCompleted
-		job.Summary = fmt.Sprintf("Approved by owner (%d record(s) committed)", committed)
-		_ = e.store.UpdateCurationJob(job)
+		if len(commitErrors) > 0 {
+			job.Status = QueueFailed
+			job.Error = strings.Join(commitErrors, "; ")
+			job.Summary = fmt.Sprintf("Approval incomplete (%d record(s) committed)", committed)
+		} else {
+			job.Status = QueueCompleted
+			job.Error = ""
+			job.Summary = fmt.Sprintf("Approved by owner (%d record(s) committed)", committed)
+		}
+		if updateErr := e.store.UpdateCurationJob(job); updateErr != nil {
+			return job, committed, fmt.Errorf("update approved curation job %s: %w", job.ID, updateErr)
+		}
+		if len(commitErrors) > 0 {
+			return job, committed, fmt.Errorf("one or more review candidates could not be committed: %s", job.Error)
+		}
 		return job, committed, nil
 
 	case "dismiss", "reject":
 		job.Status = QueueDismissed
+		job.Error = ""
 		job.Summary = "Dismissed by owner"
-		_ = e.store.UpdateCurationJob(job)
+		if updateErr := e.store.UpdateCurationJob(job); updateErr != nil {
+			return job, 0, fmt.Errorf("update dismissed curation job %s: %w", job.ID, updateErr)
+		}
 		return job, 0, nil
 
 	default:
