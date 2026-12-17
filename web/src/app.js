@@ -842,15 +842,17 @@ function renderStudioTranscript() {
  * Polling observes persisted job state; it does not infer completion from elapsed time.
  * @param {string} jobId
  * @param {AbortSignal} signal
+ * @param {(job: any) => void} [onUpdate]
  * @returns {Promise<any>}
  */
-async function waitForAgentJob(jobId, signal) {
+async function waitForAgentJob(jobId, signal, onUpdate) {
   while (true) {
     if (signal.aborted) throw new DOMException("Agent job polling stopped.", "AbortError");
     const response = await api.getJob(jobId);
     if (signal.aborted) throw new DOMException("Agent job polling stopped.", "AbortError");
     const job = response?.job;
     if (!job) throw new Error("Core returned no persisted agent job record.");
+    if (typeof onUpdate === "function") onUpdate(job);
     const status = String(job.status || "").toLowerCase();
     if (["succeeded", "failed", "cancelled"].includes(status)) return job;
     await new Promise((resolve, reject) => {
@@ -1023,16 +1025,23 @@ async function handleStudioSubmit(event) {
       state.studioAgentJobId = jobId;
       assistantEntry.agentJobId = jobId;
       assistantEntry.meta = `Agent job ${jobId} · queued`;
+      assistantEntry.content = "";
       assistantEntry.workStatus = "in_progress";
       assistantEntry.workDetail = "Core accepted the request. The result will not be called complete until the persisted agent job reports its execution evidence.";
-      if (liveMetaNode) liveMetaNode.textContent = assistantEntry.meta;
-      if (liveBodyNode?.parentNode) {
-        liveBodyNode.replaceWith(el("div", { className: "msg-plain" }, "Romy accepted the durable job and is executing it…"));
-        liveBodyNode = null;
-      }
+      renderStudioTranscript();
+      const agentMessageNode = container.lastElementChild;
+      const agentMetaNode = agentMessageNode ? agentMessageNode.querySelector(".msg-meta span") : null;
+      const agentDetailNode = agentMessageNode ? agentMessageNode.querySelector(".work-status-detail") : null;
       runMeta.textContent = `Agent job ${jobId} · waiting for persisted result`;
 
-      const job = await waitForAgentJob(jobId, controller.signal);
+      const job = await waitForAgentJob(jobId, controller.signal, (current) => {
+        const message = String(current.message || "Agent job is running.");
+        assistantEntry.meta = `Agent job ${jobId} · ${current.status || "running"}`;
+        assistantEntry.workDetail = message;
+        if (agentMetaNode) agentMetaNode.textContent = assistantEntry.meta;
+        if (agentDetailNode) agentDetailNode.textContent = message;
+        runMeta.textContent = message;
+      });
       const result = job.result && typeof job.result === "object" ? job.result : {};
       assistantEntry.workStatus = String(result.work_status || (job.status === "succeeded" ? "partial" : "not_performed"));
       assistantEntry.workDetail = String(result.work_detail || job.error || job.message || "Core did not return execution evidence.");
