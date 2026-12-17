@@ -83,6 +83,45 @@ func TestPoliteCrawlRespectsRobotsScopeAndVariablePacing(t *testing.T) {
 	}
 }
 
+func TestCrawlRefusesRedirectOutsideDeclaredHost(t *testing.T) {
+	var destinationHits int
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		destinationHits++
+		_, _ = io.WriteString(w, "<html><body>This page must not be requested by the crawl.</body></html>")
+	}))
+	defer destination.Close()
+
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			http.NotFound(w, r)
+			return
+		}
+		http.Redirect(w, r, destination.URL+"/redirected", http.StatusFound)
+	}))
+	defer source.Close()
+
+	prog, err := Crawl(context.Background(), CrawlRequest{
+		SeedURL:    source.URL + "/start",
+		Scope:      ScopeSameHost,
+		MaxPages:   2,
+		MaxDepth:   1,
+		MinDelayMS: 1000,
+		MaxDelayMS: 1000,
+	}, nil, func(PagePayload) (bool, error) {
+		t.Fatal("redirected page must not be ingested")
+		return false, nil
+	}, nil)
+	if err != nil {
+		t.Fatalf("Crawl returned unexpected error: %v", err)
+	}
+	if destinationHits != 0 {
+		t.Fatalf("crawler followed a redirect outside the seed host %d time(s)", destinationHits)
+	}
+	if prog.Fetched != 0 || prog.Skipped != 1 {
+		t.Fatalf("expected redirected seed to be skipped, got %+v", prog)
+	}
+}
+
 func TestSOCKS5UsernamePasswordTunnel(t *testing.T) {
 	// Target HTTP server
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

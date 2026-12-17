@@ -714,6 +714,49 @@ func (s *Server) listPipelines(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "pipelines": pipelines})
 }
 
+
+func (s *Server) startTopicResearchFromPrompt(ctx context.Context, request app.PipelineExecuteRequest) (app.PipelineExecuteResponse, bool, error) {
+	prompt := strings.TrimSpace(request.Prompt)
+	if prompt == "" {
+		for i := len(request.Messages) - 1; i >= 0; i-- {
+			if request.Messages[i].Role == "user" && strings.TrimSpace(request.Messages[i].Content) != "" {
+				prompt = request.Messages[i].Content
+				break
+			}
+		}
+	}
+	topic, matched := app.ResearchTopicFromPrompt(prompt)
+	if !matched {
+		return app.PipelineExecuteResponse{}, false, nil
+	}
+	if strings.EqualFold(strings.TrimSpace(request.WebMode), "off") {
+		return app.PipelineExecuteResponse{}, true, fmt.Errorf("live research was not run because web mode is off; enable WebBridge to search and crawl sources")
+	}
+
+	researchCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	result, err := s.app.StartTopicResearch(researchCtx, topic)
+	if err != nil {
+		return app.PipelineExecuteResponse{}, true, err
+	}
+	message := result.Acknowledgement()
+	chatMessage := connectors.ChatMessage{Role: "assistant", Content: message}
+	return app.PipelineExecuteResponse{
+		PipelineID:      "knowledge.research",
+		OperationID:     "knowledge.research",
+		BackendID:       "romy-core",
+		Provider:        "webbridge+romy-know",
+		Model:           "WebBridge search + polite crawler",
+		SelectionMode:   "tool-execution",
+		SelectionReason: "Explicit research command executed by Romy Core; source crawls queued and tracked as jobs",
+		Output:          message,
+		Message:         &chatMessage,
+		Done:            true,
+		FinishReason:    "stop",
+		Research:        &result,
+	}, true, nil
+}
+
 func (s *Server) executePipeline(w http.ResponseWriter, r *http.Request) {
 	var request app.PipelineExecuteRequest
 	if err := decodeBody(w, r, &request); err != nil {
@@ -722,6 +765,18 @@ func (s *Server) executePipeline(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(request.PipelineID) == "" {
 		writeError(w, http.StatusBadRequest, "pipeline_id is required")
+		return
+	}
+	if research, handled, researchErr := s.startTopicResearchFromPrompt(r.Context(), request); handled {
+		if researchErr != nil {
+			status := http.StatusBadGateway
+			if strings.Contains(strings.ToLower(researchErr.Error()), "web mode is off") {
+				status = http.StatusConflict
+			}
+			writeError(w, status, researchErr.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": research})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
@@ -1223,6 +1278,38 @@ func (s *Server) executePipelineStream(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(request.PipelineID) == "" {
 		writeError(w, http.StatusBadRequest, "pipeline_id is required")
+		return
+	}
+	if research, handled, researchErr := s.startTopicResearchFromPrompt(r.Context(), request); handled {
+		if researchErr != nil {
+			status := http.StatusBadGateway
+			if strings.Contains(strings.ToLower(researchErr.Error()), "web mode is off") {
+				status = http.StatusConflict
+			}
+			writeError(w, status, researchErr.Error())
+			return
+		}
+		flusher, ok := prepareSSE(w)
+		if !ok {
+			writeError(w, http.StatusInternalServerError, "streaming is not supported by HTTP writer")
+			return
+		}
+		selection := app.PipelineSelection{
+			PipelineID:      research.PipelineID,
+			OperationID:     research.OperationID,
+			BackendID:       research.BackendID,
+			Provider:        research.Provider,
+			Model:           research.Model,
+			SelectionMode:   research.SelectionMode,
+			SelectionReason: research.SelectionReason,
+		}
+		if err := writeSSE(w, flusher, "selected", selection); err != nil {
+			return
+		}
+		if err := writeSSE(w, flusher, "delta", map[string]string{"delta": research.Output}); err != nil {
+			return
+		}
+		_ = writeSSE(w, flusher, "done", research)
 		return
 	}
 
