@@ -2,6 +2,9 @@ package app
 
 import (
 	"testing"
+
+	"romy/internal/advisor"
+	"romy/internal/hardware"
 )
 
 func TestEvaluatePythonQualityBenchmark(t *testing.T) {
@@ -60,6 +63,43 @@ func TestQualityFirstModelAndPipeRanking(t *testing.T) {
 	if !(score32CPU > score7CUDA && score7CUDA > scoreSmallCUDA && score7CUDA > scoreLlamaCUDA) {
 		t.Fatalf("expected quality-first order 32b(CPU)=%d > 7b(CUDA)=%d > 1.5b(CUDA)=%d & codellama(CUDA)=%d",
 			score32CPU, score7CUDA, scoreSmallCUDA, scoreLlamaCUDA)
+	}
+}
+
+func TestTotalCUDAVRAMBytesSumsMultipleNVIDIADevices(t *testing.T) {
+	const gib = uint64(1024 * 1024 * 1024)
+	devices := []hardware.Device{
+		{Vendor: "NVIDIA", RuntimeName: "GeForce RTX 3090", VRAMTotalBytes: 24 * gib},
+		{Vendor: "NVIDIA", RuntimeName: "GeForce RTX 3090", VRAMTotalBytes: 24 * gib},
+		{Vendor: "AMD", RuntimeName: "Integrated GPU", VRAMTotalBytes: 16 * gib},
+	}
+	if got, want := totalCUDAVRAMBytes(devices), uint64(48*gib); got != want {
+		t.Fatalf("totalCUDAVRAMBytes() = %d, want %d", got, want)
+	}
+}
+
+func TestTotalDedicatedVRAMBytesSumsOnlyDedicatedDevices(t *testing.T) {
+	const gib = uint64(1024 * 1024 * 1024)
+	pipes := []advisor.DetectedComputePipe{
+		{ComputeClass: "cuda", MemoryBasis: "dedicated_vram", VRAMTotalBytes: 24 * gib},
+		{ComputeClass: "cuda", MemoryBasis: "dedicated_vram", VRAMTotalBytes: 24 * gib},
+		{ComputeClass: "vulkan", MemoryBasis: "shared_system_ram", VRAMTotalBytes: 0},
+		{ComputeClass: "cpu", MemoryBasis: "system_ram", VRAMTotalBytes: 64 * gib},
+	}
+	if got, want := totalDedicatedVRAMBytes(pipes), uint64(48*gib); got != want {
+		t.Fatalf("totalDedicatedVRAMBytes() = %d, want %d", got, want)
+	}
+}
+
+func TestDual3090CanPromote70BModelToCUDAWhenCombinedVRAMFits(t *testing.T) {
+	tier, quality := classifyModelTier("llama3.3:70b")
+	if tier != "heavy-70b" {
+		t.Fatalf("70B tier = %q, want heavy-70b", tier)
+	}
+	scoreCUDA := quality + computePipeBonus("CUDA", tier, 48)
+	scoreCPU := quality + computePipeBonus("CPU", tier, 48)
+	if scoreCUDA <= scoreCPU {
+		t.Fatalf("with 48 GiB combined CUDA VRAM, CUDA score %d should exceed CPU score %d", scoreCUDA, scoreCPU)
 	}
 }
 
