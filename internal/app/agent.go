@@ -427,7 +427,7 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 		result.Status = "acting"
 		progress(24, "ACT: routing the coding task through the locked workspace agent")
 		coderResult, err := s.CoderChatStream(runCtx, CoderChatRequest{
-			Prompt: goal, SessionID: result.SessionID, WebMode: "auto",
+			Prompt: goal, Messages: req.Messages, SessionID: result.SessionID, WebMode: "auto",
 			KnowledgeCollection: "",
 		}, func(event CoderStreamEvent) error {
 			switch event.Event {
