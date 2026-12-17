@@ -94,6 +94,18 @@ func TestCoderWorkEvidenceRequiresExecutedTools(t *testing.T) {
 	if status != AgentWorkPartial {
 		t.Fatalf("failed test status = %q, want partial", status)
 	}
+
+	staleTest := CoderChatResponse{
+		Message: coder.ChatMessage{ToolEvents: []coder.ToolEvent{
+			{Tool: "write_file", Args: "agent.go", Summary: "Wrote first version", OK: true},
+			{Tool: "run_command", Args: "go test ./...", Summary: "Exit 0", OK: true},
+			{Tool: "write_file", Args: "agent.go", Summary: "Wrote second version", OK: true},
+		}},
+	}
+	status, _ = coderWorkEvidence(staleTest)
+	if status != AgentWorkPartial {
+		t.Fatalf("stale test result status = %q, want partial", status)
+	}
 }
 
 func TestCoderWorkEvidenceDoesNotCountPendingApprovalAsExecution(t *testing.T) {
