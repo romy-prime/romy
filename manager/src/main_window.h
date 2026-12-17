@@ -100,6 +100,7 @@ private:
     QCheckBox *expertModeCheck_ = nullptr;
     QPushButton *toggleConnBtn_ = nullptr;
     QStackedWidget *mainStack_ = nullptr;
+    QTabWidget *createPages_ = nullptr;
     QWidget *connectionDrawer_ = nullptr;
     QTabWidget *pages_ = nullptr;
     HomePage *homePage_ = nullptr;

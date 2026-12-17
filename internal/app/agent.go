@@ -70,6 +70,10 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 		research, err := s.StartTopicResearch(runCtx, topic)
 		if err != nil { return result, err }
 		result.Research = &research
+		// Surface source-discovery and manifest-persistence warnings at the
+		// agent-run level; callers should not need to inspect a nested object
+		// to learn that part of the research setup was degraded.
+		result.Warnings = append(result.Warnings, research.Warnings...)
 		if len(research.Jobs) == 0 {
 			result.Status = "blocked"
 			result.Warnings = append(result.Warnings, "No crawl jobs were queued; no research synthesis was attempted.")
@@ -144,7 +148,11 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 			ChangeNote: "Evidence synthesis generated after crawl completion and Know retrieval",
 			Provenance: "romy-agent:" + result.SessionID,
 		})
-		if err != nil { result.Warnings = append(result.Warnings, "Synthesis was produced but could not be stored in Know: "+err.Error()) }
+		if err != nil {
+			result.Status = "incomplete"
+			result.Warnings = append(result.Warnings, "Synthesis was produced but could not be stored in Know: "+err.Error())
+			return result, nil
+		}
 	} else {
 		// Ordinary requests still use Think context and Romy's live model router.
 		result.Status = "acting"
@@ -159,12 +167,39 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 	// LEARN: run the existing policy-gated consolidation path. This does not
 	// directly promote model assertions into confirmed facts.
 	result.Status = "learning"
-	if _, err := s.ConsolidateMemory(runCtx, result.SessionID); err != nil {
-		result.Warnings = append(result.Warnings, "The task completed, but Learn consolidation reported: "+err.Error())
-	} else {
-		result.Learned = true
+	var learningInputs []memory.TransientTurn
+	if result.Research != nil && strings.TrimSpace(result.Output) != "" {
+		// Give Learn the actual research artifact, not just the user's command.
+		// It is explicitly tagged as research so the deterministic path can
+		// hold it for review rather than silently treating model output as fact.
+		var learningEvidence strings.Builder
+		fmt.Fprintf(&learningEvidence, "Research topic: %s\nKnowledge collection: %s\n\n", result.Research.Topic, result.Research.Collection)
+		for i, hit := range result.Evidence {
+			fmt.Fprintf(&learningEvidence, "[%d] %s\nSource: %s\n%s\n\n", i+1, hit.Title, firstNonEmpty(hit.SourceRef, hit.Citation), hit.Excerpt)
+		}
+		learningInputs = append(learningInputs, memory.TransientTurn{
+			SessionID: result.SessionID,
+			Role: "research",
+			Content: "Evidence reviewed:\n" + learningEvidence.String() + "\nResearch synthesis:\n" + result.Output,
+			Timestamp: time.Now().UTC(),
+		})
 	}
+	report, err := s.ConsolidateMemory(runCtx, result.SessionID, learningInputs...)
+	if err != nil {
+		result.Warnings = append(result.Warnings, "Learn consolidation failed: "+err.Error())
+		result.Status = "incomplete"
+		return result, nil
+	}
+	if len(report.Errors) > 0 {
+		result.Warnings = append(result.Warnings, "Learn consolidation reported errors: "+strings.Join(report.Errors, "; "))
+		result.Status = "incomplete"
+		return result, nil
+	}
+	result.Learned = true
 	result.Status = "completed"
+	if len(result.Warnings) > 0 {
+		result.Status = "completed_with_warnings"
+	}
 	return result, nil
 }
 
@@ -233,10 +268,13 @@ func (s *Service) StartAgentJob(req AgentRunRequest) (jobs.Job, error) {
 				return
 			}
 			switch result.Status {
-			case "completed":
+			case "completed", "completed_with_warnings":
 				j.Status = "succeeded"
 				j.Progress = 100
 				j.Message = "Agent completed Think / Know / Act / Verify / Learn"
+				if result.Status == "completed_with_warnings" {
+					j.Message += " with warnings; inspect the result"
+				}
 			case "waiting_for_crawls", "incomplete", "blocked":
 				j.Status = "failed"
 				j.Error = "Agent run did not complete: " + result.Status

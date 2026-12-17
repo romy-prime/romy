@@ -86,13 +86,24 @@ func (e *Engine) ConsolidateNow(ctx context.Context, sessionID string, extraTurn
 
 	// Also drain any previously queued pending jobs (crash recovery!).
 	pendingJobs, qErr := e.store.ListCurationQueue(QueuePending, 20)
-	if qErr == nil {
+	if qErr != nil {
+		rep.Errors = append(rep.Errors, fmt.Sprintf("list pending curation jobs: %v", qErr))
+	} else {
 		for _, job := range pendingJobs {
 			var turns []TransientTurn
-			if uErr := json.Unmarshal([]byte(job.Payload), &turns); uErr == nil && len(turns) > 0 {
-				sub := e.processCurationJob(ctx, job, turns)
-				mergeConsolidationReport(&rep, sub)
+			if uErr := json.Unmarshal([]byte(job.Payload), &turns); uErr != nil {
+				rep.Errors = append(rep.Errors, fmt.Sprintf("decode pending curation job %s: %v", job.ID, uErr))
+				job.Status, job.Error = QueueFailed, uErr.Error()
+				if updateErr := e.store.UpdateCurationJob(job); updateErr != nil {
+					rep.Errors = append(rep.Errors, fmt.Sprintf("mark curation job %s failed: %v", job.ID, updateErr))
+				}
+				continue
 			}
+			if len(turns) == 0 {
+				continue
+			}
+			sub := e.processCurationJob(ctx, job, turns)
+			mergeConsolidationReport(&rep, sub)
 		}
 	}
 	return rep, nil
@@ -118,7 +129,9 @@ func (e *Engine) consolidateSessionsMap(ctx context.Context, sessions map[string
 		}
 		sub := e.processCurationJob(ctx, job, turns)
 		mergeConsolidationReport(&rep, sub)
-		e.hot.MarkConsolidated(sid, now)
+		if len(sub.Errors) == 0 {
+			e.hot.MarkConsolidated(sid, now)
+		}
 	}
 
 	if rep.SessionsProcessed > 0 {
@@ -135,7 +148,10 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 
 	job.Status = QueueRunning
 	job.Attempts++
-	_ = e.store.UpdateCurationJob(job)
+	if err := e.store.UpdateCurationJob(job); err != nil {
+		rep.Errors = append(rep.Errors, fmt.Sprintf("start curation job %s: %v", job.ID, err))
+		return rep
+	}
 
 	proposal, modelUsed, usedLLM := e.extractCurationProposal(ctx, turns)
 	rep.ModelUsed = modelUsed
@@ -173,7 +189,11 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 		if searchQ == "" {
 			searchQ = cand.Title
 		}
-		if existing, err := e.store.QueryRecords(QueryFilter{Query: searchQ, Limit: 3}); err == nil && len(existing) > 0 {
+		existing, queryErr := e.store.QueryRecords(QueryFilter{Query: searchQ, Limit: 3})
+		if queryErr != nil {
+			rep.Errors = append(rep.Errors, fmt.Sprintf("find related record for %q: %v", cand.Title, queryErr))
+			continue
+		} else if len(existing) > 0 {
 			matchRec = &existing[0]
 		}
 
@@ -182,7 +202,9 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 			if matchRec == nil {
 				// No prior record found — treat as new confirmed fact.
 				rec, existed, err := e.commitCandidateRecord(job.SessionID, cand, modelUsed)
-				if err == nil {
+				if err != nil {
+					rep.Errors = append(rep.Errors, fmt.Sprintf("save correction candidate %q: %v", cand.Title, err))
+				} else {
 					if existed {
 						rep.DuplicatesSkipped++
 					} else {
@@ -202,7 +224,9 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 			if _, err := e.store.UpdateMetadata(matchRec.ID, UpdateRecordInput{
 				CorrectionText: &corr,
 				Rationale:      nonEmpty(cand.Rationale, "Consolidated correction from session "+job.SessionID),
-			}); err == nil {
+			}); err != nil {
+				rep.Errors = append(rep.Errors, fmt.Sprintf("save correction for %q: %v", cand.Title, err))
+			} else {
 				rep.RevisionsAdded++
 			}
 
@@ -212,13 +236,17 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 				if _, err := e.store.UpdateMetadata(matchRec.ID, UpdateRecordInput{
 					Alternative: &alt,
 					Rationale:   nonEmpty(cand.Rationale, "Conflicting/alternative claim preserved without overwriting original"),
-				}); err == nil {
+				}); err != nil {
+					rep.Errors = append(rep.Errors, fmt.Sprintf("save conflict revision for %q: %v", cand.Title, err))
+				} else {
 					rep.RevisionsAdded++
 				}
 				// Also store as linked record with conflicts_with relation so both perspectives stay searchable.
 				cand.Kind = nonEmpty(cand.Kind, KindFact)
 				rec, existed, err := e.commitCandidateRecord(job.SessionID, cand, modelUsed)
-				if err == nil && !existed {
+				if err != nil {
+					rep.Errors = append(rep.Errors, fmt.Sprintf("save conflicting record %q: %v", cand.Title, err))
+				} else if !existed {
 					rep.RecordsCreated++
 					createdIDs = append(createdIDs, rec.ID)
 					if _, rErr := e.store.AddRelation(Relation{
@@ -228,7 +256,9 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 						Weight:     cand.Confidence,
 						Rationale:  nonEmpty(cand.Rationale, "Preserved alternative interpretation"),
 						Provenance: "romy-learn:" + job.ID,
-					}); rErr == nil {
+					}); rErr != nil {
+						rep.Errors = append(rep.Errors, fmt.Sprintf("link conflict record %q: %v", cand.Title, rErr))
+					} else {
 						rep.RelationsAdded++
 					}
 				}
@@ -257,7 +287,9 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 						Weight:     0.75,
 						Rationale:  nonEmpty(cand.Rationale, "Extracted concept relationship"),
 						Provenance: "romy-learn:" + job.ID,
-					}); rErr == nil {
+					}); rErr != nil {
+						rep.Errors = append(rep.Errors, fmt.Sprintf("link record %q: %v", cand.Title, rErr))
+					} else {
 						rep.RelationsAdded++
 					}
 				}
@@ -269,23 +301,29 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 				col, displayName := normalizeLearnedTopic(cand.KnowledgeCol)
 				if col != "learned" && col != "general" {
 					exists := false
-					if cols, cErr := e.know.Collections(); cErr == nil {
-						for _, existing := range cols {
-							if strings.EqualFold(existing.Name, col) {
-								exists = true
-								break
-							}
+					cols, cErr := e.know.Collections()
+					if cErr != nil {
+						rep.Errors = append(rep.Errors, fmt.Sprintf("list knowledge collections for %q: %v", cand.Title, cErr))
+						continue
+					}
+					for _, existing := range cols {
+						if strings.EqualFold(existing.Name, col) {
+							exists = true
+							break
 						}
 					}
 					if !exists {
 						enabled := true
-						_, _ = e.know.UpsertCollection(KnowledgeCollectionInput{
+						if _, collectionErr := e.know.UpsertCollection(KnowledgeCollectionInput{
 							Name:        col,
 							DisplayName: displayName,
 							Description: fmt.Sprintf("Self-learned Knowledge Base topic created automatically by romy-learn from session %s.", job.SessionID),
 							Tags:        []string{"auto-learned", col},
 							Enabled:     &enabled,
-						})
+						}); collectionErr != nil {
+							rep.Errors = append(rep.Errors, fmt.Sprintf("create knowledge collection %q: %v", col, collectionErr))
+							continue
+						}
 					}
 				}
 				if _, changed, kErr := e.know.Ingest(KnowledgeIngestInput{
@@ -297,7 +335,9 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 					Tags:       cand.Tags,
 					ChangeNote: "Promoted by romy-learn from session " + job.SessionID,
 					Provenance: fmt.Sprintf("session=%s model=%s confidence=%.2f", job.SessionID, nonEmpty(modelUsed, "deterministic"), cand.Confidence),
-				}); kErr == nil && changed {
+				}); kErr != nil {
+					rep.Errors = append(rep.Errors, fmt.Sprintf("promote %q to knowledge collection %q: %v", cand.Title, col, kErr))
+				} else if changed {
 					rep.KnowledgePromoted++
 				}
 			}
@@ -313,7 +353,9 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 			Weight:     0.65,
 			Rationale:  "Co-observed in session " + job.SessionID,
 			Provenance: "romy-learn:" + job.ID,
-		}); err == nil {
+		}); err != nil {
+			rep.Errors = append(rep.Errors, fmt.Sprintf("link co-extracted records in session %s: %v", job.SessionID, err))
+		} else {
 			rep.RelationsAdded++
 		}
 	}
@@ -321,18 +363,29 @@ func (e *Engine) processCurationJob(ctx context.Context, job CurationJob, turns 
 	// If any candidates require human review, persist a review job cleanly.
 	if len(needsReviewCandidates) > 0 {
 		revBytes, _ := json.Marshal(needsReviewCandidates)
-		_, _ = e.store.EnqueueCuration(CurationJob{
+		if _, enqueueErr := e.store.EnqueueCuration(CurationJob{
 			JobKind:      "review_candidate",
 			SessionID:    job.SessionID,
 			Status:       QueueNeedsReview,
 			ProposedJSON: string(revBytes),
 			Summary:      fmt.Sprintf("%d tentative/conflicting item(s) awaiting confirmation", len(needsReviewCandidates)),
 			ModelUsed:    modelUsed,
-		})
+		}); enqueueErr != nil {
+			rep.Errors = append(rep.Errors, fmt.Sprintf("queue review candidates for session %s: %v", job.SessionID, enqueueErr))
+		}
 	}
 
-	job.Status = QueueCompleted
-	_ = e.store.UpdateCurationJob(job)
+	job.ProposedJSON = string(propJSON)
+	if len(rep.Errors) > 0 {
+		job.Status = QueueFailed
+		job.Error = strings.Join(rep.Errors, "; ")
+	} else {
+		job.Status = QueueCompleted
+		job.Error = ""
+	}
+	if err := e.store.UpdateCurationJob(job); err != nil {
+		rep.Errors = append(rep.Errors, fmt.Sprintf("finish curation job %s: %v", job.ID, err))
+	}
 	return rep
 }
 
@@ -387,30 +440,53 @@ func (e *Engine) ReviewCurationJob(jobID, decision string) (CurationJob, int, er
 		if err := json.Unmarshal([]byte(job.ProposedJSON), &cands); err != nil {
 			// Also accept a full curationBatchProposal shape.
 			var batch curationBatchProposal
-			if bErr := json.Unmarshal([]byte(job.ProposedJSON), &batch); bErr == nil {
-				cands = batch.Candidates
+			if bErr := json.Unmarshal([]byte(job.ProposedJSON), &batch); bErr != nil {
+				return CurationJob{}, 0, fmt.Errorf("decode review candidates for job %s: %w", job.ID, err)
 			}
+			cands = batch.Candidates
+		}
+		if len(cands) == 0 {
+			return CurationJob{}, 0, fmt.Errorf("curation job %s contains no review candidates", job.ID)
 		}
 		committed := 0
+		var commitErrors []string
 		for _, c := range cands {
 			c = normalizeCandidate(c)
 			if c.Content == "" {
 				continue
 			}
 			c.Confidence = 1.0
-			if _, existed, cErr := e.commitCandidateRecord(job.SessionID, c, job.ModelUsed); cErr == nil && !existed {
+			_, existed, cErr := e.commitCandidateRecord(job.SessionID, c, job.ModelUsed)
+			if cErr != nil {
+				commitErrors = append(commitErrors, fmt.Sprintf("%q: %v", c.Title, cErr))
+			} else if !existed {
 				committed++
 			}
 		}
-		job.Status = QueueCompleted
-		job.Summary = fmt.Sprintf("Approved by owner (%d record(s) committed)", committed)
-		_ = e.store.UpdateCurationJob(job)
+		if len(commitErrors) > 0 {
+			job.Status = QueueFailed
+			job.Error = strings.Join(commitErrors, "; ")
+			job.Summary = fmt.Sprintf("Approval incomplete (%d record(s) committed)", committed)
+		} else {
+			job.Status = QueueCompleted
+			job.Error = ""
+			job.Summary = fmt.Sprintf("Approved by owner (%d record(s) committed)", committed)
+		}
+		if updateErr := e.store.UpdateCurationJob(job); updateErr != nil {
+			return job, committed, fmt.Errorf("update approved curation job %s: %w", job.ID, updateErr)
+		}
+		if len(commitErrors) > 0 {
+			return job, committed, fmt.Errorf("one or more review candidates could not be committed: %s", job.Error)
+		}
 		return job, committed, nil
 
 	case "dismiss", "reject":
 		job.Status = QueueDismissed
+		job.Error = ""
 		job.Summary = "Dismissed by owner"
-		_ = e.store.UpdateCurationJob(job)
+		if updateErr := e.store.UpdateCurationJob(job); updateErr != nil {
+			return job, 0, fmt.Errorf("update dismissed curation job %s: %w", job.ID, updateErr)
+		}
 		return job, 0, nil
 
 	default:
@@ -432,7 +508,11 @@ func (e *Engine) extractCurationProposal(ctx context.Context, turns []TransientT
 	if e.runner != nil {
 		var transcript strings.Builder
 		for _, t := range turns {
-			fmt.Fprintf(&transcript, "%s: %s\n", strings.ToUpper(t.Role), truncateRunes(t.Content, 600))
+			limit := 600
+			if strings.EqualFold(strings.TrimSpace(t.Role), "research") {
+				limit = 4000
+			}
+			fmt.Fprintf(&transcript, "%s: %s\n", strings.ToUpper(t.Role), truncateRunes(t.Content, limit))
 		}
 		sys := `You are Romy's Context Manager worker (romy-think / romy-learn).
 Analyze the conversation snippet and return ONE valid JSON object only (no markdown):
@@ -457,6 +537,7 @@ Analyze the conversation snippet and return ONE valid JSON object only (no markd
 }
 Rules:
 - Extract ONLY durable preferences, project facts, decisions, lessons, or corrections worth remembering across sessions. Skip pleasantries and transient chatter.
+- For RESEARCH artifacts, compare the supplied source evidence with the synthesis, identify corroboration, disagreement, and gaps, and propose only traceable conclusions. Mark unverified conclusions tentative; preserve source references in the candidate content.
 - When durable technical knowledge clearly belongs to a dedicated project or domain, set "knowledge_collection" to a clean lowercase-hyphen topic slug so romy-learn can organize or create that Topic Knowledge Base automatically; otherwise use "learned".
 - Mark uncertain claims as "tentative" with confidence < 0.7.
 - Never invent facts not present in the transcript. Output JSON only.`
@@ -465,11 +546,39 @@ Rules:
 		defer cancel()
 		if res, err := e.runner.RunRolePrompt(cctx, "context.curate", sys, transcript.String(), 480); err == nil {
 			if parsed, ok := parseCurationProposalJSON(res.Content); ok {
+				// The model may omit or misclassify a research artifact. Always
+				// append a deterministic, review-only evidence record so Learn
+				// receives the source bundle even when model curation is imperfect.
+				deterministic := deterministicExtractProposal(turns)
+				for _, candidate := range deterministic.Candidates {
+					if candidate.Action != "tentative" || !containsTag(candidate.Tags, "research") {
+						continue
+					}
+					alreadyIncluded := false
+					for _, existing := range parsed.Candidates {
+						if strings.EqualFold(strings.TrimSpace(existing.Title), strings.TrimSpace(candidate.Title)) {
+							alreadyIncluded = true
+							break
+						}
+					}
+					if !alreadyIncluded {
+						parsed.Candidates = append(parsed.Candidates, candidate)
+					}
+				}
 				return parsed, res.Model, true
 			}
 		}
 	}
 	return deterministicExtractProposal(turns), "deterministic", false
+}
+
+func containsTag(tags []string, target string) bool {
+	for _, tag := range tags {
+		if strings.EqualFold(strings.TrimSpace(tag), target) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseCurationProposalJSON(raw string) (curationBatchProposal, bool) {
@@ -497,11 +606,27 @@ func deterministicExtractProposal(turns []TransientTurn) curationBatchProposal {
 	cands := make([]curationCandidate, 0)
 
 	for _, t := range turns {
-		if t.Role != "user" {
-			continue
-		}
 		text := strings.TrimSpace(t.Content)
 		if text == "" {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(t.Role), "research") {
+			// Research artifacts carry source-backed evidence and synthesis.
+			// Keep them tentative until an explicit review; never auto-promote
+			// a model-generated conclusion merely because its crawl succeeded.
+			cands = append(cands, curationCandidate{
+				Action: "tentative",
+				Kind: KindKnowledge,
+				Title: "Research review: " + truncateRunes(text, 54),
+				Content: truncateRunes(text, 4000),
+				Tags: append([]string{"research", "source-backed", "needs-review"}, extractSearchTokens(text)...),
+				Confidence: 0.70,
+				Importance: 0.80,
+				Rationale: "Source evidence and agent synthesis submitted to Learn for review; not auto-confirmed",
+			})
+			continue
+		}
+		if t.Role != "user" {
 			continue
 		}
 		userMsgs = append(userMsgs, text)

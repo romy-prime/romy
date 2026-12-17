@@ -4,12 +4,14 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QString>
 #include <QWidget>
 
 class QGroupBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QTimer;
 class QTableWidget;
 
 class HomePage final : public QWidget
@@ -25,6 +27,7 @@ public:
 signals:
     void openSetupWizardRequested();
     void openCatalogRequested();
+    void openKnowledgeRequested();
     void openPipelinesRequested();
     void openImportsRequested();
     void openStorageRequested();
@@ -65,6 +68,8 @@ private:
     QPushButton *askCoachButton_ = nullptr;
     QLabel *adviceSummaryLabel_ = nullptr;
     QTableWidget *adviceTable_ = nullptr;
+    QTimer *agentPollTimer_ = nullptr;
+    QString activeAgentJobId_;
 
     QJsonObject setupData_;
     QJsonArray livePipes_;
