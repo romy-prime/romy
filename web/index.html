@@ -1896,7 +1896,8 @@
             <select id="coder-model-select" class="coder-select" style="max-width:290px;">
               <option value="">Auto Orchestrator · Best Code Model</option>
             </select>
-            <button type="button" class="btn btn-sm" id="coder-smoketest-btn" title="Run executed Python coding-quality benchmark across CUDA, Vulkan &amp; CPU pools">🧪 Benchmark</button>
+            <button type="button" class="btn btn-sm" id="coder-smoketest-btn" title="Run quick code-output checks">🧪 Output Test</button>
+            <button type="button" class="btn btn-sm btn-primary" id="coder-engineering-btn" title="Give local models a disposable repository, real bug, protected tests and repair attempts">🛠 Engineering Test</button>
             <span class="pill pill-unknown" id="coder-webbridge-pill">🌐 WebBridge: checking…</span>
             <span class="pill pill-unknown" id="coder-agent-mode-pill">⚡ Agent: probing…</span>
           </div>
@@ -1963,6 +1964,7 @@
             </div>
             <div id="coder-approvals-list" class="coder-approvals hidden"></div>
             <div id="coder-smoketest-panel" class="coder-approvals hidden"></div>
+            <div id="coder-engineering-panel" class="coder-approvals hidden"></div>
             <div id="coder-chat-log" class="coder-chat-log coder-scroll"></div>
             <div class="coder-chat-composer">
               <div class="coder-chat-composer-inner">
