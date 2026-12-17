@@ -2,13 +2,50 @@ package app
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
+	"testing"
 
 	"romy/internal/coder"
 	"romy/internal/connectors"
+	"romy/internal/jobs"
 	"romy/internal/memory"
-	"testing"
 )
+
+func TestAgentProgressDoesNotOverwriteCancellation(t *testing.T) {
+	manager, err := jobs.NewManager(filepath.Join(t.TempDir(), "jobs.json"))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	job, err := manager.Create(jobs.Job{Type: "agent.run", Name: "test agent job"})
+	if err != nil {
+		t.Fatalf("Create job: %v", err)
+	}
+	if err := manager.Update(job.ID, func(current *jobs.Job) {
+		current.Status = "running"
+	}); err != nil {
+		t.Fatalf("mark running: %v", err)
+	}
+
+	service := &Service{Jobs: manager}
+	service.updateAgentJobProgress(job.ID, 35, "ACT: running workspace tools")
+	got, ok := manager.Get(job.ID)
+	if !ok || got.Progress != 35 || got.Message != "ACT: running workspace tools" {
+		t.Fatalf("progress update not persisted: %+v", got)
+	}
+
+	if err := manager.Update(job.ID, func(current *jobs.Job) {
+		current.Status = "cancelling"
+		current.Message = "Cancellation requested"
+	}); err != nil {
+		t.Fatalf("mark cancelling: %v", err)
+	}
+	service.updateAgentJobProgress(job.ID, 70, "VERIFY: this update must be ignored")
+	got, ok = manager.Get(job.ID)
+	if !ok || got.Status != "cancelling" || got.Progress != 35 || got.Message != "Cancellation requested" {
+		t.Fatalf("progress update overwrote cancellation state: %+v", got)
+	}
+}
 
 func TestRunAgentRejectsInvalidGoalBeforeServiceAccess(t *testing.T) {
 	var service *Service
