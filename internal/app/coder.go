@@ -15,6 +15,7 @@ import (
 
 	"romy/internal/coder"
 	"romy/internal/connectors"
+	"romy/internal/hardware"
 	"romy/internal/memory"
 	"romy/internal/webacquire"
 )
@@ -298,21 +299,24 @@ func computePipeBonus(computeTag, tier string, cudaVRAMGiB float64) int {
 	}
 }
 
+func totalCUDAVRAMBytes(devices []hardware.Device) uint64 {
+	var total uint64
+	for _, device := range devices {
+		identity := strings.ToLower(device.Vendor + " " + device.Driver + " " + device.RuntimeName)
+		if strings.Contains(identity, "nvidia") || strings.Contains(identity, "cuda") {
+			total += device.VRAMTotalBytes
+		}
+	}
+	return total
+}
+
 func (s *Service) detectedCUDAVRAMGiB(ctx context.Context) float64 {
 	if s == nil {
 		return 0
 	}
 	hw := s.Hardware(ctx)
-	var maxBytes uint64
-	for _, g := range hw.GPUs {
-		v := strings.ToLower(g.Vendor + " " + g.Driver + " " + g.RuntimeName)
-		if strings.Contains(v, "nvidia") || strings.Contains(v, "cuda") {
-			if g.VRAMTotalBytes > maxBytes {
-				maxBytes = g.VRAMTotalBytes
-			}
-		}
-	}
-	return float64(maxBytes) / float64(1024*1024*1024)
+	totalBytes := totalCUDAVRAMBytes(hw.GPUs)
+	return float64(totalBytes) / float64(1024*1024*1024)
 }
 
 // CoderPools inspects all connection pools via Romy's Orchestrator for `code.assist`,
