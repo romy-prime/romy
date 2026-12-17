@@ -41,6 +41,7 @@ type AgentRunResult struct {
 	Evidence      []memory.KnowledgeSearchHit `json:"evidence,omitempty"`
 	Output        string                 `json:"output,omitempty"`
 	Pipeline      *PipelineExecuteResponse `json:"pipeline,omitempty"`
+	Coder         *CoderChatResponse     `json:"coder,omitempty"`
 	Learned       bool                   `json:"learned"`
 	Warnings      []string               `json:"warnings,omitempty"`
 	Crawls        []ResearchCrawlReport  `json:"crawls,omitempty"`
@@ -82,6 +83,77 @@ const (
 
 func agentWorkVerified(result AgentRunResult) bool {
 	return result.WorkStatus == AgentWorkVerified || result.WorkStatus == AgentWorkVerifiedWithWarnings
+}
+
+// coderWorkEvidence derives task state only from concrete tool events returned
+// by the workspace executor. A model response, plan, or pending approval alone
+// can never satisfy this predicate.
+func coderWorkEvidence(response CoderChatResponse) (string, string) {
+	events := response.Message.ToolEvents
+	if len(response.PendingApprovals) > 0 {
+		return AgentWorkPartial, fmt.Sprintf(
+			"%d operation(s) are waiting for explicit approval. They have not executed and are not reported as complete.",
+			len(response.PendingApprovals),
+		)
+	}
+
+	ranTool := false
+	changedWorkspace := false
+	lastTestSeen := false
+	lastTestPassed := false
+	for _, event := range events {
+		if !event.OK {
+			continue
+		}
+		switch event.Tool {
+		case "list_files", "read_file", "search_code", "git_status", "git_diff", "git_log", "web_search":
+			ranTool = true
+		case "write_file", "update_canvas", "git_commit", "save_knowledge":
+			ranTool = true
+			changedWorkspace = true
+		case "run_command":
+			ranTool = true
+			command := strings.ToLower(strings.TrimSpace(event.Args))
+			isTest := strings.Contains(command, "go test") ||
+				strings.Contains(command, "pytest") ||
+				strings.Contains(command, "npm test") ||
+				strings.Contains(command, "npm run test") ||
+				strings.Contains(command, "cargo test") ||
+				strings.Contains(command, "ctest") ||
+				strings.Contains(command, "make test") ||
+				strings.Contains(command, "tox")
+			if isTest {
+				lastTestSeen = true
+				lastTestPassed = strings.Contains(strings.ToLower(event.Summary), "exit 0")
+			}
+		}
+	}
+	if !ranTool {
+		return AgentWorkResponseOnly, "The coding model returned a response but did not successfully invoke a workspace or research tool. No task-specific work was performed."
+	}
+	if changedWorkspace && lastTestSeen && lastTestPassed {
+		return AgentWorkVerified, "The workspace agent performed a change and a recognized test command subsequently returned exit code 0."
+	}
+	if lastTestSeen && lastTestPassed {
+		return AgentWorkVerified, "The workspace agent ran a recognized test command and recorded exit code 0."
+	}
+	if changedWorkspace {
+		return AgentWorkPartial, "The workspace agent changed files, Canvas or stored knowledge, but no successful test run was recorded. The result is not fully verified."
+	}
+	return AgentWorkPartial, "The workspace agent performed inspection or other tool work, but the requested outcome was not independently verified."
+}
+
+func looksLikeAgentCodeTask(goal string) bool {
+	low := strings.ToLower(goal)
+	pipeline, _ := classifyUserIntent(goal)
+	if pipeline == "code.assist" {
+		return true
+	}
+	return containsAnyWord(low,
+		"implement", "refactor", "compile", "debug", "repository", "repo",
+		"source code", "unit test", "build the agent", "fix the agent",
+		"modify the code", "edit the code", "patch the code", "fix romy",
+	)
 }
 
 var researchCitationRE = regexp.MustCompile(`\[(\d+(?:\s*,\s*\d+)*)\]`)
@@ -291,8 +363,23 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 		result.SynthesisDocumentID = doc.ID
 		result.WorkStatus = AgentWorkPartial
 		result.WorkDetail = "The source-backed synthesis is persisted in Know; Learn consolidation is still pending."
+	} else if looksLikeAgentCodeTask(goal) {
+		// ACT: use Romy's existing workspace-locked coding executor. It owns
+		// the file/Git/tool policy and approval gates; the model cannot bypass them.
+		result.Status = "acting"
+		coderResult, err := s.CoderChat(runCtx, CoderChatRequest{
+			Prompt: goal, SessionID: result.SessionID, WebMode: "auto",
+			KnowledgeCollection: "",
+		})
+		if err != nil { return result, fmt.Errorf("workspace agent: %w", err) }
+		result.Coder = &coderResult
+		result.Output = coderResult.Message.Content
+		result.WorkStatus, result.WorkDetail = coderWorkEvidence(coderResult)
+		if result.WorkStatus == AgentWorkResponseOnly {
+			result.Warnings = append(result.Warnings, "No successful workspace tool invocation was recorded. The model response is not task execution.")
+		}
 	} else {
-		// Ordinary requests still use Think context and Romy's live model router.
+		// Conversation remains available, but is explicitly not task execution.
 		result.Status = "acting"
 		pipe, err := s.ExecutePipeline(runCtx, PipelineExecuteRequest{
 			PipelineID: "auto", Prompt: goal, SessionID: result.SessionID,
@@ -345,9 +432,24 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 		return result, nil
 	}
 	result.Learned = true
+	if result.Coder != nil {
+		if agentWorkVerified(result) {
+			result.Status = "completed"
+			if len(result.Warnings) > 0 {
+				result.WorkStatus = AgentWorkVerifiedWithWarnings
+				result.Status = "completed_with_warnings"
+			}
+			return result, nil
+		}
+		if result.WorkStatus == AgentWorkResponseOnly {
+			result.Status = "response_only"
+		} else {
+			result.Status = "incomplete"
+		}
+		return result, nil
+	}
 	if result.Research == nil {
-		// Ordinary goals currently run inference only. Memory consolidation does
-		// not count as executing the user's requested task.
+		// Ordinary conversational inference is not an agent action.
 		result.WorkStatus = AgentWorkResponseOnly
 		result.WorkDetail = "A model response and memory consolidation completed; no task-specific action or tool was invoked. The requested task was not executed."
 		result.Status = "response_only"
