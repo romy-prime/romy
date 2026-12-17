@@ -101,6 +101,7 @@ func coderWorkEvidence(response CoderChatResponse) (string, string) {
 	changedWorkspace := false
 	lastTestSeen := false
 	lastTestPassed := false
+	changesAfterPassingTest := false
 	for _, event := range events {
 		// An emitted tool event proves an invocation was attempted, but only an
 		// OK event can establish that the operation completed successfully.
@@ -109,6 +110,7 @@ func coderWorkEvidence(response CoderChatResponse) (string, string) {
 		case "write_file", "update_canvas", "git_commit", "save_knowledge":
 			if event.OK {
 				changedWorkspace = true
+				changesAfterPassingTest = true
 			}
 		case "run_command":
 			command := strings.ToLower(strings.TrimSpace(event.Args))
@@ -123,17 +125,18 @@ func coderWorkEvidence(response CoderChatResponse) (string, string) {
 			if isTest {
 				lastTestSeen = true
 				lastTestPassed = event.OK && strings.Contains(strings.ToLower(event.Summary), "exit 0")
+				changesAfterPassingTest = !lastTestPassed
 			}
 		}
 	}
 	if !ranTool {
 		return AgentWorkResponseOnly, "The coding model returned a response but did not successfully invoke a workspace or research tool. No task-specific work was performed."
 	}
-	if changedWorkspace && lastTestSeen && lastTestPassed {
-		return AgentWorkVerified, "The workspace agent performed a change and a recognized test command subsequently returned exit code 0."
+	if changedWorkspace && lastTestSeen && lastTestPassed && !changesAfterPassingTest {
+		return AgentWorkVerified, "The workspace agent performed a change and a recognized test command subsequently returned exit code 0, with no later recorded change."
 	}
-	if lastTestSeen && lastTestPassed {
-		return AgentWorkVerified, "The workspace agent ran a recognized test command and recorded exit code 0."
+	if lastTestSeen && lastTestPassed && !changesAfterPassingTest {
+		return AgentWorkVerified, "The workspace agent ran a recognized test command and recorded exit code 0, with no later recorded change."
 	}
 	if changedWorkspace {
 		return AgentWorkPartial, "The workspace agent changed files, Canvas or stored knowledge, but no successful test run was recorded. The result is not fully verified."
