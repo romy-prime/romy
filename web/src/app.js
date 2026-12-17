@@ -38,6 +38,7 @@ const api = new RomyCoreClient("/api/v1");
  * @property {string} [workDetail]
  * @property {string} [agentJobId]
  * @property {any[]} [approvals]
+ * @property {any[]} [toolEvents]
  */
 
 const state = {
@@ -830,6 +831,30 @@ function renderStudioTranscript() {
             }, "Review in Coder")
           )
         : null;
+    const toolEventsEl =
+      item.role === "assistant" && Array.isArray(item.toolEvents) && item.toolEvents.length > 0
+        ? el(
+            "details",
+            { className: "msg-tool-record" },
+            el("summary", null, `Execution record · ${item.toolEvents.length} tool event(s)`),
+            el(
+              "div",
+              { className: "msg-tool-record-list" },
+              ...item.toolEvents.map((event) =>
+                el(
+                  "div",
+                  { className: "msg-tool-record-item" },
+                  el("span", {
+                    className: `msg-tool-result ${event.ok ? "msg-tool-result-ok" : "msg-tool-result-failed"}`,
+                  }, event.ok ? "OK" : "FAILED"),
+                  el("strong", null, event.tool || "tool"),
+                  event.args ? el("code", null, event.args) : null,
+                  el("span", null, event.summary || "")
+                )
+              )
+            )
+          )
+        : null;
     return el(
       "div",
       { className: `msg msg-${item.role}` },
@@ -844,6 +869,7 @@ function renderStudioTranscript() {
         ? el("div", { className: "work-status-detail" }, item.workDetail)
         : null,
       approvalsEl,
+      toolEventsEl,
       bodyEl,
       imageGallery,
       recalledEl
@@ -1062,10 +1088,15 @@ async function handleStudioSubmit(event) {
       assistantEntry.workStatus = String(result.work_status || (job.status === "succeeded" ? "partial" : "not_performed"));
       assistantEntry.workDetail = String(result.work_detail || job.error || job.message || "Core did not return execution evidence.");
       assistantEntry.approvals = Array.isArray(result.coder?.pending_approvals) ? result.coder.pending_approvals : [];
+      assistantEntry.toolEvents = Array.isArray(result.coder?.message?.tool_events) ? result.coder.message.tool_events : [];
       assistantEntry.content = String(result.output || "");
+      if (Array.isArray(result.thinking) && result.thinking.length > 0) {
+        assistantEntry.recalled = result.thinking;
+      } else if (Array.isArray(result.coder?.recalled_context) && result.coder.recalled_context.length > 0) {
+        assistantEntry.recalled = result.coder.recalled_context;
+      }
       if (!assistantEntry.content && job.error) assistantEntry.content = `The agent run did not complete: ${job.error}`;
       if (!assistantEntry.content && !job.error) assistantEntry.content = "The agent job ended without a response or verifiable task output.";
-      if (Array.isArray(result.thinking) && result.thinking.length > 0) assistantEntry.recalled = result.thinking;
 
       const elapsedSec = ((performance.now() - started) / 1000).toFixed(2);
       assistantEntry.meta = `Agent job ${jobId} · ${job.status || "unknown"} · ${elapsedSec}s`;
