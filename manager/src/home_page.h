@@ -10,6 +10,7 @@ class QGroupBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QTimer;
 class QTableWidget;
 
 class HomePage final : public QWidget
@@ -66,6 +67,8 @@ private:
     QPushButton *askCoachButton_ = nullptr;
     QLabel *adviceSummaryLabel_ = nullptr;
     QTableWidget *adviceTable_ = nullptr;
+    QTimer *agentPollTimer_ = nullptr;
+    QString activeAgentJobId_;
 
     QJsonObject setupData_;
     QJsonArray livePipes_;
