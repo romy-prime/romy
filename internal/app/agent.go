@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"romy/internal/connectors"
 	"romy/internal/memory"
 )
 
@@ -174,6 +173,3 @@ func firstNonEmpty(values ...string) string {
 
 func intPtr(v int) *int { return &v }
 
-// Keep the connector type referenced here so the agent contract stays coupled
-// to the same chat operation contract used by ExecutePipeline.
-var _ = connectors.ChatOperationID
