@@ -221,6 +221,11 @@ func (s *Service) StartAgentJob(req AgentRunRequest) (jobs.Job, error) {
 		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
 			if len(raw) > 0 { j.Result = raw }
 			j.FinishedAt = time.Now().UTC()
+			if errors.Is(ctx.Err(), context.Canceled) {
+				j.Status = "cancelled"
+				j.Message = "Agent execution cancelled"
+				return
+			}
 			if runErr != nil {
 				j.Status = "failed"
 				j.Error = runErr.Error()
