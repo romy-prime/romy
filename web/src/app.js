@@ -1107,8 +1107,8 @@ async function handleStudioSubmit(event) {
         userMeta,
         assistantEntry.content,
         assistantEntry.meta,
-        result.pipeline?.backend_id || "",
-        result.pipeline?.model || ""
+        result.pipeline?.backend_id || result.coder?.backend_id || "",
+        result.pipeline?.model || result.coder?.model || ""
       );
       runMeta.textContent = assistantEntry.workStatus === "verified" || assistantEntry.workStatus === "verified_with_warnings"
         ? `Verified task execution · ${elapsedSec}s`
