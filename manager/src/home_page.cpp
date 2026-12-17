@@ -57,197 +57,127 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     , api_(api)
 {
     auto *outer = new QVBoxLayout(this);
-    outer->setContentsMargins(0, 0, 0, 0);
-    outer->setSpacing(6);
+    outer->setContentsMargins(8, 8, 8, 8);
+    outer->setSpacing(16);
 
-    auto *splitter = new QSplitter(Qt::Vertical, this);
-    splitter->setChildrenCollapsible(true);
-    splitter->setHandleWidth(6);
+    auto *welcome = new QGroupBox(this);
+    auto *welcomeLayout = new QVBoxLayout(welcome);
+    auto *heading = new QLabel(tr("What would you like to do?"), welcome);
+    heading->setObjectName(QStringLiteral("heroTitle"));
+    QFont headingFont = heading->font();
+    headingFont.setPointSize(20);
+    headingFont.setBold(true);
+    heading->setFont(headingFont);
+    auto *intro = new QLabel(
+        tr("Romy brings your creative tools, research, and knowledge together. "
+           "Start with a task; Romy can help choose the tools and resources."),
+        welcome);
+    intro->setWordWrap(true);
+    welcomeLayout->addWidget(heading);
+    welcomeLayout->addWidget(intro);
+    outer->addWidget(welcome);
 
-    // Top Pane: System & Coach Overview + Quick Choices (scrollable if window is small)
-    auto *topScroll = new QScrollArea(splitter);
-    topScroll->setWidgetResizable(true);
-    topScroll->setFrameShape(QFrame::NoFrame);
-    auto *content = new QWidget(topScroll);
-    auto *layout = new QVBoxLayout(content);
-    layout->setContentsMargins(0, 0, 0, 4);
-    layout->setSpacing(10);
-
-    // Hero Hardware + Coach Status Card
-    auto *heroCard = new QGroupBox(tr("Your System && Coach Overview"), content);
-    auto *heroLayout = new QVBoxLayout(heroCard);
-
-    bannerTitle_ = new QLabel(tr("Scanning your compute hardware…"), heroCard);
-    bannerTitle_->setObjectName(QStringLiteral("heroTitle"));
-    bannerTitle_->setWordWrap(true);
-
-    bannerSummary_ = new QLabel(
-        tr("Romy inspects your actual GPUs, integrated graphics, or CPU-only memory and lets "
-           "your Romy Coach handle compute pipes, unified storage, and model sizing automatically."),
-        heroCard);
-    bannerSummary_->setWordWrap(true);
-
-    coachStatusLabel_ = new QLabel(tr("Coach status: checking…"), heroCard);
-    coachStatusLabel_->setWordWrap(true);
-
-    auto *heroActions = new QHBoxLayout;
-    wizardButton_ = new QPushButton(tr("Launch Guided Setup Wizard…"), heroCard);
-    wizardButton_->setObjectName(QStringLiteral("primaryBtn"));
-    auto *refreshBtn = new QPushButton(tr("Refresh"), heroCard);
-    auto *catalogBtn = new QPushButton(tr("Browse Compatible Models && Tools →"), heroCard);
-    auto *pipelinesBtn = new QPushButton(tr("View Pipelines && Possibilities →"), heroCard);
-    heroActions->addWidget(wizardButton_);
-    heroActions->addWidget(refreshBtn);
-    heroActions->addWidget(catalogBtn);
-    heroActions->addWidget(pipelinesBtn);
-    heroActions->addStretch(1);
-
-    heroLayout->addWidget(bannerTitle_);
-    heroLayout->addWidget(bannerSummary_);
-    heroLayout->addWidget(coachStatusLabel_);
-    heroLayout->addLayout(heroActions);
-    layout->addWidget(heroCard);
-
-    // First-run / Quick Setup Callout (shown prominently when setup is incomplete)
-    wizardCard_ = new QGroupBox(tr("Guided Initial Setup — Coach Handles the Plumbing"), content);
+    wizardCard_ = new QGroupBox(tr("Finish setting up Romy"), this);
     auto *wizardLayout = new QVBoxLayout(wizardCard_);
     wizardHintLabel_ = new QLabel(
-        tr("Run the step-by-step Setup Wizard to choose one storage location (such as a dedicated SSD) "
-           "for models, contexts, ComfyUI, and runtimes, pick what you want to do, and let Romy "
-           "automatically wire all compute pipes and assign your Coach model."),
+        tr("A few setup choices are still needed before Romy is ready. "
+           "The guided setup checks your system and explains each change before applying it."),
         wizardCard_);
     wizardHintLabel_->setWordWrap(true);
-    auto *wizardCardActions = new QHBoxLayout;
-    auto *startWizardBtn = new QPushButton(tr("Start Step-by-Step Setup Wizard →"), wizardCard_);
-    startWizardBtn->setObjectName(QStringLiteral("primaryBtn"));
-    wizardCardActions->addWidget(startWizardBtn);
-    wizardCardActions->addStretch(1);
+    wizardButton_ = new QPushButton(tr("Continue setup"), wizardCard_);
+    wizardButton_->setObjectName(QStringLiteral("primaryBtn"));
     wizardLayout->addWidget(wizardHintLabel_);
-    wizardLayout->addLayout(wizardCardActions);
+    wizardLayout->addWidget(wizardButton_, 0, Qt::AlignLeft);
     wizardCard_->setVisible(false);
-    layout->addWidget(wizardCard_);
+    outer->addWidget(wizardCard_);
 
-    // "Things You May Want to Change or Select" — clean human-level summary
-    auto *choicesCard = new QGroupBox(tr("Things You May Want to Change or Select (Everything Else Is Handled)"), content);
-    auto *choicesLayout = new QVBoxLayout(choicesCard);
-    choicesLayout->setSpacing(10);
-
-    auto *grid = new QGridLayout;
-    grid->setHorizontalSpacing(18);
-    grid->setVerticalSpacing(8);
-    grid->setColumnStretch(0, 0);
-    grid->setColumnStretch(1, 1);
-
-    auto makeValueLabel = [choicesCard]() {
-        auto *lbl = new QLabel(QObject::tr("—"), choicesCard);
-        lbl->setWordWrap(true);
-        lbl->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-        lbl->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
-        lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        return lbl;
+    auto *actions = new QGroupBox(tr("Explore Romy"), this);
+    auto *actionsLayout = new QGridLayout(actions);
+    auto makeAction = [actions](const QString &title, const QString &description,
+                                const QString &objectName) {
+        auto *button = new QPushButton(actions);
+        button->setObjectName(objectName);
+        button->setMinimumHeight(76);
+        auto *layout = new QVBoxLayout(button);
+        auto *name = new QLabel(title, button);
+        name->setStyleSheet(QStringLiteral("font-weight: 700;"));
+        auto *detail = new QLabel(description, button);
+        detail->setWordWrap(true);
+        detail->setStyleSheet(QStringLiteral("color: #94a3b8; font-size: 11px;"));
+        layout->addWidget(name);
+        layout->addWidget(detail);
+        return button;
     };
-    auto addChoiceRow = [grid, choicesCard](int row, const QString &keyText, QLabel *valueLbl) {
-        auto *k = new QLabel(keyText, choicesCard);
-        k->setAlignment(Qt::AlignRight | Qt::AlignTop);
-        k->setStyleSheet(QStringLiteral("color: #94a3b8; font-weight: 600;"));
-        k->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Minimum);
-        grid->addWidget(k, row, 0);
-        grid->addWidget(valueLbl, row, 1);
-    };
+    auto *createButton = makeAction(
+        tr("Create something"), tr("Run a creative or technical workflow."), QStringLiteral("primaryBtn"));
+    auto *discoverButton = makeAction(
+        tr("Find models & tools"), tr("Browse available models and connected capabilities."), QString());
+    auto *knowledgeButton = makeAction(
+        tr("Open knowledge"), tr("Search and work with your saved knowledge."), QString());
+    actionsLayout->addWidget(createButton, 0, 0);
+    actionsLayout->addWidget(discoverButton, 0, 1);
+    actionsLayout->addWidget(knowledgeButton, 1, 0, 1, 2);
+    outer->addWidget(actions);
 
-    storageRootValueLabel_ = makeValueLabel();
-    sharedModelsValueLabel_ = makeValueLabel();
-    contextsValueLabel_ = makeValueLabel();
-    coachSummaryValueLabel_ = makeValueLabel();
-    discoveredValueLabel_ = makeValueLabel();
-
-    addChoiceRow(0, tr("Unified storage root:"), storageRootValueLabel_);
-    addChoiceRow(1, tr("Shared model store (all pipes):"), sharedModelsValueLabel_);
-    addChoiceRow(2, tr("Contexts & ComfyUI location:"), contextsValueLabel_);
-    addChoiceRow(3, tr("Romy Coach (automatic):"), coachSummaryValueLabel_);
-    addChoiceRow(4, tr("Local discovered services:"), discoveredValueLabel_);
-    choicesLayout->addLayout(grid);
-
-    auto *quickBtns = new QHBoxLayout;
-    importsBtn_ = new QPushButton(tr("Imports && Ownership…"), choicesCard);
-    advancedBtn_ = new QPushButton(tr("Advanced Runtimes…"), choicesCard);
-    quickBtns->addWidget(importsBtn_);
-    quickBtns->addWidget(advancedBtn_);
-    quickBtns->addStretch(1);
-    choicesLayout->addLayout(quickBtns);
-    layout->addWidget(choicesCard);
-    layout->addStretch(1);
-    topScroll->setWidget(content);
-
-    // Middle Pane: Live Managed Pipes & Workloads (Expert Mode)
-    livePipesGroup_ = new QGroupBox(tr("Live Compute Pipes && Current Workloads"), splitter);
-    auto *liveLayout = new QVBoxLayout(livePipesGroup_);
-    livePipesTable_ = new QTableWidget(livePipesGroup_);
-    initTable(livePipesTable_, {
-        tr("Compute Pipe"), tr("Provider"), tr("State"),
-        tr("Active Workload"), tr("Installed Models"), tr("Supported Pipelines")
-    });
-    livePipesTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    livePipesTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    livePipesTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    livePipesTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    livePipesTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-    livePipesTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
-    liveLayout->addWidget(livePipesTable_, 1);
-
-    // Bottom Pane: Ask Coach Interactive Task Advisor
-    auto *coachBox = new QGroupBox(tr("Ask Coach — Best Model && Pipe Right Now"), splitter);
-    auto *coachBoxLayout = new QVBoxLayout(coachBox);
-
+    auto *coach = new QGroupBox(tr("Ask Romy"), this);
+    auto *coachLayout = new QVBoxLayout(coach);
+    auto *coachIntro = new QLabel(
+        tr("Describe what you want to accomplish. Romy will check the available tools and recommend a way forward."),
+        coach);
+    coachIntro->setWordWrap(true);
     auto *askRow = new QHBoxLayout;
-    taskInput_ = new QLineEdit(coachBox);
-    taskInput_->setPlaceholderText(
-        tr("Describe what you want to do (e.g. 'write a Python script', 'generate an image', 'summarize notes')…"));
-    askCoachButton_ = new QPushButton(tr("Ask Coach"), coachBox);
+    taskInput_ = new QLineEdit(coach);
+    taskInput_->setPlaceholderText(tr("For example: research a topic, create an image, or write a script…"));
+    askCoachButton_ = new QPushButton(tr("Ask Romy"), coach);
+    askCoachButton_->setObjectName(QStringLiteral("primaryBtn"));
     askRow->addWidget(taskInput_, 1);
     askRow->addWidget(askCoachButton_);
-    coachBoxLayout->addLayout(askRow);
-
-    adviceSummaryLabel_ = new QLabel(
-        tr("Coach inspects your live managed pipes and current workloads to pick the best model and pipe at this moment."),
-        coachBox);
-    adviceSummaryLabel_->setObjectName(QStringLiteral("pageSubtitle"));
+    adviceSummaryLabel_ = new QLabel(tr("Ready when you are."), coach);
     adviceSummaryLabel_->setWordWrap(true);
-    coachBoxLayout->addWidget(adviceSummaryLabel_);
+    adviceTable_ = new QTableWidget(coach);
+    initTable(adviceTable_, {tr("Compute Pipe"), tr("Model"), tr("Usable Now"),
+                             tr("Active Load"), tr("Reason")});
+    adviceTable_->setVisible(false);
+    coachLayout->addWidget(coachIntro);
+    coachLayout->addLayout(askRow);
+    coachLayout->addWidget(adviceSummaryLabel_);
+    coachLayout->addWidget(adviceTable_);
+    outer->addWidget(coach);
 
-    adviceTable_ = new QTableWidget(coachBox);
-    initTable(adviceTable_, {
-        tr("Compute Pipe"), tr("Model"), tr("Usable Now"), tr("Active Load"), tr("Coach Reason")
-    });
-    adviceTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    adviceTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    adviceTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    adviceTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    adviceTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
-    coachBoxLayout->addWidget(adviceTable_, 1);
-
-    splitter->addWidget(topScroll);
-    splitter->addWidget(livePipesGroup_);
-    splitter->addWidget(coachBox);
-    splitter->setStretchFactor(0, 2);
-    splitter->setStretchFactor(1, 2);
-    splitter->setStretchFactor(2, 2);
-    splitter->setSizes({310, 220, 220});
-    outer->addWidget(splitter, 1);
-
-    statusLabel_ = new QLabel(tr("Ready"), this);
+    statusLabel_ = new QLabel(tr("Connecting to Romy…"), this);
     statusLabel_->setObjectName(QStringLiteral("pageSubtitle"));
     statusLabel_->setWordWrap(true);
     outer->addWidget(statusLabel_);
+    outer->addStretch(1);
 
-    connect(refreshBtn, &QPushButton::clicked, this, &HomePage::refresh);
+    // Detailed machine diagnostics remain available in Expert Mode, not on the
+    // everyday landing page. Keep their data widgets alive for existing API
+    // response handling without making them part of the normal workflow.
+    auto *diagnostics = new QWidget(this);
+    diagnostics->hide();
+    bannerTitle_ = new QLabel(diagnostics);
+    bannerSummary_ = new QLabel(diagnostics);
+    coachStatusLabel_ = new QLabel(diagnostics);
+    storageRootValueLabel_ = new QLabel(diagnostics);
+    sharedModelsValueLabel_ = new QLabel(diagnostics);
+    contextsValueLabel_ = new QLabel(diagnostics);
+    coachSummaryValueLabel_ = new QLabel(diagnostics);
+    discoveredValueLabel_ = new QLabel(diagnostics);
+    livePipesGroup_ = new QGroupBox(diagnostics);
+    livePipesTable_ = new QTableWidget(livePipesGroup_);
+    initTable(livePipesTable_, {tr("Compute Pipe"), tr("Provider"), tr("State"),
+                                tr("Active Workload"), tr("Installed Models"),
+                                tr("Supported Pipelines")});
+    importsBtn_ = new QPushButton(diagnostics);
+    advancedBtn_ = new QPushButton(diagnostics);
+
     connect(wizardButton_, &QPushButton::clicked, this, &HomePage::launchSetupWizard);
-    connect(startWizardBtn, &QPushButton::clicked, this, &HomePage::launchSetupWizard);
-    connect(catalogBtn, &QPushButton::clicked, this, &HomePage::openCatalogRequested);
-    connect(pipelinesBtn, &QPushButton::clicked, this, &HomePage::openPipelinesRequested);
-    connect(importsBtn_, &QPushButton::clicked, this, &HomePage::openImportsRequested);
-    connect(advancedBtn_, &QPushButton::clicked, this, &HomePage::openAdvancedRuntimeRequested);
-    setExpertMode(false);
+    connect(createButton, &QPushButton::clicked, this, &HomePage::openPipelinesRequested);
+    connect(discoverButton, &QPushButton::clicked, this, &HomePage::openCatalogRequested);
+    connect(knowledgeButton, &QPushButton::clicked, this, [this]() {
+        // Knowledge is the third primary work area in the Manager.
+        emit openStorageRequested();
+    });
     connect(askCoachButton_, &QPushButton::clicked, this, &HomePage::askCoach);
     connect(taskInput_, &QLineEdit::returnPressed, this, &HomePage::askCoach);
 
