@@ -28,6 +28,8 @@ type AgentRunResult struct {
 	Goal          string                 `json:"goal"`
 	SessionID     string                 `json:"session_id,omitempty"`
 	Status        string                 `json:"status"`
+	WorkStatus    string                 `json:"work_status"`
+	WorkDetail    string                 `json:"work_detail,omitempty"`
 	Thinking      []memory.RecallHit     `json:"thinking,omitempty"`
 	Research      *TopicResearchResult   `json:"research,omitempty"`
 	Evidence      []memory.KnowledgeSearchHit `json:"evidence,omitempty"`
@@ -61,6 +63,19 @@ func researchCrawlsVerified(crawls []ResearchCrawlReport, expected int) bool {
 		}
 	}
 	return true
+}
+
+const (
+	AgentWorkNotPerformed        = "not_performed"
+	AgentWorkResponseOnly        = "response_only"
+	AgentWorkInProgress          = "in_progress"
+	AgentWorkPartial              = "partial"
+	AgentWorkVerified             = "verified"
+	AgentWorkVerifiedWithWarnings = "verified_with_warnings"
+)
+
+func agentWorkVerified(result AgentRunResult) bool {
+	return result.WorkStatus == AgentWorkVerified || result.WorkStatus == AgentWorkVerifiedWithWarnings
 }
 
 var researchCitationRE = regexp.MustCompile(`\[(\d+(?:\s*,\s*\d+)*)\]`)
@@ -102,7 +117,11 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(wait)*time.Second)
 	defer cancel()
 
-	result := AgentRunResult{Goal: goal, SessionID: strings.TrimSpace(req.SessionID), Status: "thinking"}
+	result := AgentRunResult{
+		Goal: goal, SessionID: strings.TrimSpace(req.SessionID), Status: "thinking",
+		WorkStatus: AgentWorkNotPerformed,
+		WorkDetail: "No task-specific execution has been verified yet.",
+	}
 	if result.SessionID == "" { result.SessionID = "agent-" + fmt.Sprintf("%x", time.Now().UTC().UnixNano()) }
 
 	// THINK: retrieve existing context before deciding to research or answer.
@@ -115,6 +134,10 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 		research, err := s.StartTopicResearch(runCtx, topic)
 		if err != nil { return result, err }
 		result.Research = &research
+		if len(research.Jobs) > 0 {
+			result.WorkStatus = AgentWorkInProgress
+			result.WorkDetail = fmt.Sprintf("Started %d bounded source crawl job(s); task completion is not yet verified.", len(research.Jobs))
+		}
 		if strings.TrimSpace(research.ManifestDocumentID) == "" {
 			result.Status = "incomplete"
 			result.Warnings = append(result.Warnings, "The research source manifest was not persisted in Know; the run cannot be reported as auditable completion.")
@@ -161,6 +184,8 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 
 		// VERIFY: require a terminal audit record and evidence of acquired pages.
 		if !researchCrawlsVerified(result.Crawls, len(research.Jobs)) {
+			result.WorkStatus = AgentWorkPartial
+			result.WorkDetail = "Source acquisition did not produce a complete set of successful audit records; any collected work remains unverified."
 			result.Status = "incomplete"
 			result.Warnings = append(result.Warnings, "At least one required source crawl failed or lacked a terminal audit record; no synthesis was attempted.")
 			return result, nil
@@ -172,10 +197,15 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 			totalUnchanged += crawl.Unchanged
 		}
 		if totalFetched == 0 || totalIngested+totalUnchanged == 0 {
+			result.WorkStatus = AgentWorkNotPerformed
+			result.WorkDetail = "No usable source pages were acquired or retained; no research synthesis was performed."
 			result.Status = "incomplete"
 			result.Warnings = append(result.Warnings, fmt.Sprintf("Crawls fetched %d pages and stored %d new/updated pages (%d unchanged); no source material was collected, so synthesis was not attempted.", totalFetched, totalIngested, totalUnchanged))
 			return result, nil
 		}
+
+		result.WorkStatus = AgentWorkPartial
+		result.WorkDetail = fmt.Sprintf("Source crawls completed and %d page(s) were newly ingested or unchanged; evidence synthesis and learning are not yet verified.", totalIngested+totalUnchanged)
 
 		// KNOW: retrieve ingested source passages, with original source references.
 		result.Status = "verifying"
@@ -235,6 +265,8 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 			return result, nil
 		}
 		result.SynthesisDocumentID = doc.ID
+		result.WorkStatus = AgentWorkPartial
+		result.WorkDetail = "The source-backed synthesis is persisted in Know; Learn consolidation is still pending."
 	} else {
 		// Ordinary requests still use Think context and Romy's live model router.
 		result.Status = "acting"
@@ -244,6 +276,15 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 		if err != nil { return result, err }
 		result.Pipeline = &pipe
 		result.Output = pipe.Output
+		if strings.TrimSpace(result.Output) == "" {
+			result.Status = "incomplete"
+			result.WorkStatus = AgentWorkNotPerformed
+			result.WorkDetail = "The model returned no response; no task-specific action was executed."
+			result.Warnings = append(result.Warnings, "The model returned no output; the requested task was not performed.")
+			return result, nil
+		}
+		result.WorkStatus = AgentWorkResponseOnly
+		result.WorkDetail = "A model response was generated, but no task-specific action or tool was invoked. This is not task completion."
 	}
 
 	// LEARN: run the existing policy-gated consolidation path. This does not
@@ -278,8 +319,19 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 		return result, nil
 	}
 	result.Learned = true
+	if result.Research == nil {
+		// Ordinary goals currently run inference only. Memory consolidation does
+		// not count as executing the user's requested task.
+		result.WorkStatus = AgentWorkResponseOnly
+		result.WorkDetail = "A model response and memory consolidation completed; no task-specific action or tool was invoked. The requested task was not executed."
+		result.Status = "response_only"
+		return result, nil
+	}
+	result.WorkStatus = AgentWorkVerified
+	result.WorkDetail = "Source crawls, acquisition audits, evidence retrieval, cited synthesis persistence and Learn consolidation all completed."
 	result.Status = "completed"
 	if len(result.Warnings) > 0 {
+		result.WorkStatus = AgentWorkVerifiedWithWarnings
 		result.Status = "completed_with_warnings"
 	}
 	return result, nil
@@ -351,12 +403,22 @@ func (s *Service) StartAgentJob(req AgentRunRequest) (jobs.Job, error) {
 			}
 			switch result.Status {
 			case "completed", "completed_with_warnings":
+				if !agentWorkVerified(result) {
+					j.Status = "failed"
+					j.Error = "Agent returned a completion state without verified task-execution evidence."
+					j.Message = "UNVERIFIED COMPLETION CLAIM — inspect the agent work report"
+					return
+				}
 				j.Status = "succeeded"
 				j.Progress = 100
 				j.Message = "Agent completed Think / Know / Act / Verify / Learn"
 				if result.Status == "completed_with_warnings" {
 					j.Message += " with warnings; inspect the result"
 				}
+			case "response_only":
+				j.Status = "failed"
+				j.Error = "No task-specific work was performed; the model generated a response only."
+				j.Message = "NO WORK PERFORMED — response only"
 			case "waiting_for_crawls", "incomplete", "blocked":
 				j.Status = "failed"
 				j.Error = "Agent run did not complete: " + result.Status
