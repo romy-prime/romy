@@ -11,6 +11,8 @@ func TestResearchTopicFromPrompt(t *testing.T) {
 		{prompt: "hey Romy, research \"SteamOS\"", want: "SteamOS", ok: true},
 		{prompt: "Research 'Arch Linux' and safely crawl it for later", want: "Arch Linux", ok: true},
 		{prompt: "please research Gentoo Portage and store it in the knowledge base", want: "Gentoo Portage", ok: true},
+		{prompt: "Romy, research SQLite FTS5: official documentation, indexing capabilities, query syntax, and practical limitations. Compare findings and retain useful source-backed knowledge for later retrieval.", want: "SQLite FTS5", ok: true},
+		{prompt: "Romy, research PostgreSQL indexing and compare findings across official documentation, then retain useful results for later retrieval.", want: "PostgreSQL indexing", ok: true},
 		{prompt: "I would like you to research \"Linux namespaces\"", want: "Linux namespaces", ok: true},
 		{prompt: "What is research mode in Arch Linux?", ok: false},
 		{prompt: "Can you explain how Arch Linux works?", ok: false},
