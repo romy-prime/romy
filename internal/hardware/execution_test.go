@@ -247,7 +247,7 @@ func TestObserveBackendExecutionSkipsVendorRuntimeCommandsWhenRequested(t *testi
 	root := t.TempDir()
 	probeLog := filepath.Join(root, "probes.log")
 	for _, name := range []string{"vulkaninfo", "nvidia-smi"} {
-		script := "#!/bin/sh\\nprintf '%s\\\\n' \\"" + name + "\\" >> \\"$ROMY_HARDWARE_PROBE_TEST_LOG\\"\\n"
+		script := "#!/bin/sh\nprintf '%s\\n' \"" + name + "\" >> \"$ROMY_HARDWARE_PROBE_TEST_LOG\"\n"
 		if err := os.WriteFile(filepath.Join(root, name), []byte(script), 0o755); err != nil {
 			t.Fatalf("write fake %s: %v", name, err)
 		}
@@ -266,7 +266,7 @@ func TestObserveBackendExecutionSkipsVendorRuntimeCommandsWhenRequested(t *testi
 	if len(observation.ServerPIDs) == 0 {
 		t.Fatalf("expected the current test process to be discovered as the local listener; observation=%+v", observation)
 	}
-	if !strings.Contains(strings.Join(observation.Limitations, "\\n"), "Vulkan device classification and NVIDIA process telemetry were skipped") {
+	if !strings.Contains(strings.Join(observation.Limitations, "\n"), "Vulkan device classification and NVIDIA process telemetry were skipped") {
 		t.Fatalf("expected explicit skipped-probe limitation, got: %#v", observation.Limitations)
 	}
 	if _, err := os.Stat(probeLog); !os.IsNotExist(err) {
