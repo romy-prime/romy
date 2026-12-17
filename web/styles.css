@@ -387,10 +387,60 @@ input:focus, select:focus, textarea:focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 6px;
   font-size: 11px;
   color: var(--text-muted);
+}
+
+.work-status-tag {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px 7px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.045em;
+  line-height: 1.35;
+  white-space: normal;
+}
+
+.work-status-not_performed,
+.work-status-response_only {
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.14);
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.work-status-in_progress {
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.38);
+}
+
+.work-status-partial,
+.work-status-verified_with_warnings {
+  color: #fde68a;
+  background: rgba(251, 191, 36, 0.12);
+  border-color: rgba(251, 191, 36, 0.4);
+}
+
+.work-status-verified {
+  color: #6ee7b7;
+  background: rgba(52, 211, 153, 0.12);
+  border-color: rgba(52, 211, 153, 0.4);
+}
+
+.work-status-detail {
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border-left: 2px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 .msg-images {
