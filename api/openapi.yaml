@@ -940,6 +940,13 @@ paths:
               properties:
                 goal: { type: string, minLength: 1, maxLength: 4000 }
                 session_id: { type: string }
+                messages:
+                  type: array
+                  items: { $ref: '#/components/schemas/ChatMessage' }
+                system: { type: string }
+                temperature: { type: number, minimum: 0 }
+                top_p: { type: number, minimum: 0, maximum: 1 }
+                max_tokens: { type: integer, minimum: 1 }
                 max_wait_seconds: { type: integer, minimum: 1, maximum: 7200 }
                 max_sources: { type: integer, minimum: 1, maximum: 40 }
       responses:
