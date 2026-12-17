@@ -108,6 +108,9 @@ MainWindow::MainWindow(QWidget *parent)
     });
 
     connect(homePage_, &HomePage::openSetupWizardRequested, this, &MainWindow::openEnvironmentInstaller);
+    connect(homePage_, &HomePage::openKnowledgeRequested, this, [this]() {
+        if (navList_) navList_->setCurrentRow(2);
+    });
     connect(homePage_, &HomePage::openCatalogRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(1);
         if (createPages_) createPages_->setCurrentIndex(1);
