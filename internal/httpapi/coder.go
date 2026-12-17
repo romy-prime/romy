@@ -65,9 +65,9 @@ func (s *Server) coderEngineeringBenchmarkRun(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	timeout := 15 * time.Minute
+	timeout := 45 * time.Minute
 	if strings.EqualFold(strings.TrimSpace(body.Mode), "all") {
-		timeout = 45 * time.Minute
+		timeout = 120 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
