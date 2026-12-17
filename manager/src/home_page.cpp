@@ -182,6 +182,16 @@ HomePage::HomePage(CoreApiClient *api, QWidget *parent)
     connect(askCoachButton_, &QPushButton::clicked, this, &HomePage::askCoach);
     connect(taskInput_, &QLineEdit::returnPressed, this, &HomePage::askCoach);
 
+    agentPollTimer_ = new QTimer(this);
+    agentPollTimer_->setInterval(1500);
+    connect(agentPollTimer_, &QTimer::timeout, this, [this]() {
+        if (api_ && !activeAgentJobId_.isEmpty()) {
+            api_->getJson(QStringLiteral("jobs/") + activeAgentJobId_);
+        } else {
+            agentPollTimer_->stop();
+        }
+    });
+
     if (api_) {
         connect(api_, &CoreApiClient::requestSucceeded, this, &HomePage::handleResponse);
         connect(api_, &CoreApiClient::requestFailed, this, &HomePage::handleFailure);
@@ -230,16 +240,82 @@ void HomePage::handleResponse(const QString &endpoint, const QJsonObject &respon
         return;
     }
 
-    if (endpoint == QStringLiteral("advisor/recommend")) {
-        populateCoachAdvice(response.value(QStringLiteral("advice")).toObject());
+    if (endpoint == QStringLiteral("agent/run")) {
+        const QJsonObject job = response.value(QStringLiteral("job")).toObject();
+        activeAgentJobId_ = job.value(QStringLiteral("id")).toString();
+        if (activeAgentJobId_.isEmpty()) {
+            askCoachButton_->setEnabled(true);
+            statusLabel_->setText(tr("Romy accepted the request but Core did not return a job ID."));
+            return;
+        }
+        adviceSummaryLabel_->setText(
+            tr("Romy is working — %1").arg(job.value(QStringLiteral("message")).toString(
+                tr("Think / Know / Act / Verify / Learn"))));
+        statusLabel_->setText(tr("Agent job %1 is running.").arg(activeAgentJobId_));
+        agentPollTimer_->start();
+        api_->getJson(QStringLiteral("jobs/") + activeAgentJobId_);
+        return;
+    }
+
+    if (endpoint.startsWith(QStringLiteral("jobs/"))
+        && endpoint.mid(QStringLiteral("jobs/").size()) == activeAgentJobId_) {
+        const QJsonObject job = response.value(QStringLiteral("job")).toObject();
+        const QString state = job.value(QStringLiteral("status")).toString();
+        const QString message = job.value(QStringLiteral("message")).toString();
+        adviceSummaryLabel_->setText(
+            tr("Romy — %1%2").arg(state, message.isEmpty() ? QString() : QStringLiteral(": ") + message));
+
+        if (state == QStringLiteral("queued") || state == QStringLiteral("running")
+            || state == QStringLiteral("cancelling")) {
+            return;
+        }
+
+        agentPollTimer_->stop();
+        askCoachButton_->setEnabled(true);
+        activeAgentJobId_.clear();
+        const QJsonObject result = job.value(QStringLiteral("result")).toObject();
+        QStringList sections;
+        const QString output = result.value(QStringLiteral("output")).toString();
+        if (!output.isEmpty()) {
+            sections << output;
+        }
+        const QJsonArray warnings = result.value(QStringLiteral("warnings")).toArray();
+        if (!warnings.isEmpty()) {
+            QStringList warningLines;
+            for (const QJsonValue &warning : warnings) {
+                warningLines << QStringLiteral("• ") + warning.toString();
+            }
+            sections << tr("Warnings:\n%1").arg(warningLines.join(QStringLiteral("\n")));
+        }
+        if (sections.isEmpty()) {
+            const QString error = job.value(QStringLiteral("error")).toString();
+            sections << (error.isEmpty() ? message : error);
+        }
+        adviceSummaryLabel_->setText(sections.join(QStringLiteral("\n\n")));
+        adviceSummaryLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        statusLabel_->setText(
+            state == QStringLiteral("succeeded")
+                ? tr("Romy finished the task.")
+                : tr("Romy stopped without verified completion (%1).").arg(state));
+        taskInput_->clear();
         return;
     }
 }
 
 void HomePage::handleFailure(const QString &endpoint, const QString &message)
 {
-    if (endpoint == QStringLiteral("advisor/setup") || endpoint == QStringLiteral("advisor/recommend")) {
+    if (endpoint == QStringLiteral("advisor/setup")) {
         statusLabel_->setText(tr("Error (%1): %2").arg(endpoint, message));
+        return;
+    }
+    if (endpoint == QStringLiteral("agent/run")) {
+        askCoachButton_->setEnabled(true);
+        statusLabel_->setText(tr("Romy could not start the task: %1").arg(message));
+        return;
+    }
+    if (endpoint.startsWith(QStringLiteral("jobs/"))
+        && endpoint.mid(QStringLiteral("jobs/").size()) == activeAgentJobId_) {
+        statusLabel_->setText(tr("Could not refresh agent status: %1").arg(message));
     }
 }
 
@@ -386,10 +462,17 @@ void HomePage::askCoach()
         statusLabel_->setText(tr("Enter a task description to ask Coach."));
         return;
     }
-    statusLabel_->setText(tr("Asking Coach to evaluate live pipes and workloads…"));
+    if (!activeAgentJobId_.isEmpty()) {
+        statusLabel_->setText(tr("Romy is already working on a task."));
+        return;
+    }
+    askCoachButton_->setEnabled(false);
+    adviceTable_->setVisible(false);
+    adviceSummaryLabel_->setText(tr("Romy is starting Think / Know / Act / Verify / Learn…"));
+    statusLabel_->setText(tr("Submitting task to Romy's agent…"));
     QJsonObject payload;
-    payload.insert(QStringLiteral("task"), task);
-    api_->postJson(QStringLiteral("advisor/recommend"), payload);
+    payload.insert(QStringLiteral("goal"), task);
+    api_->postJson(QStringLiteral("agent/run"), payload);
 }
 
 void HomePage::populateCoachAdvice(const QJsonObject &advice)
