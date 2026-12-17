@@ -109,18 +109,24 @@ func ResearchTopicFromPrompt(prompt string) (string, bool) {
 	}
 
 	lowerRemainder := strings.ToLower(remainder)
-	for _, marker := range []string{
+	// Markers are not ordered by priority: choose the earliest boundary in the
+	// prompt so a later instruction can never become part of the topic.
+	markers := []string{
 		" and safely crawl", " and crawl", " and store", " and learn",
-		" and save", " and retain", " retain useful", " and compare findings", " compare findings",
+		" and save", " and retain", " retain useful", " and compare findings",
+		" compare findings", " and compare", " then retain", " then save",
 		" for later retrieval", " for later use", " for later",
 		": official documentation", " official documentation for",
+		" official documentation", " source-backed knowledge",
 		" into the knowledge base", " in the knowledge base",
-	} {
-		if i := strings.Index(lowerRemainder, marker); i >= 0 {
-			remainder = remainder[:i]
-			break
+	}
+	boundary := len(remainder)
+	for _, marker := range markers {
+		if i := strings.Index(lowerRemainder, marker); i >= 0 && i < boundary {
+			boundary = i
 		}
 	}
+	remainder = remainder[:boundary]
 	topic := strings.Trim(strings.TrimSpace(remainder), " \t\r\n.,:;!?")
 	if topic == "" || !utf8.ValidString(topic) || utf8.RuneCountInString(topic) > 120 {
 		return "", false
