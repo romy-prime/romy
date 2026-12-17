@@ -151,6 +151,13 @@ func isExplicitAgentCodeGoal(goal string) bool {
 	if pipeline == "code.assist" {
 		return true
 	}
+	if containsAnyWord(low, ".go", ".py", ".js", ".ts", ".rs", "cmake", "ebuild", "go test", "pytest") {
+		return true
+	}
+	if containsAnyWord(low, "agent", "romy-core", "romy core", "romy-face", "romy face") &&
+		containsAnyWord(low, "fix", "build", "repair", "implement", "change", "update", "test", "patch", "refactor") {
+		return true
+	}
 	return containsAnyWord(low,
 		"implement", "refactor", "compile", "debug", "repository", "repo",
 		"source code", "unit test", "build the agent", "fix the agent",
