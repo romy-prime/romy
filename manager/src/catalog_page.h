@@ -2,6 +2,7 @@
 
 #include "core_api_client.h"
 
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -51,12 +52,15 @@ private:
     void refreshInstalledInventory();
     void rebuildInstalledInventory();
     void refreshArenaCandidates();
+    void refreshArenaReviewStatus();
     void startArenaRun();
     void runNextArenaPrompt();
     void finishArenaRun();
     void handleArenaResponse(const QString &endpoint, const QJsonObject &response);
     void handleArenaFailure(const QString &endpoint, const QString &message);
     void exportArenaReport();
+    void importArenaScorecard();
+    void applyArenaRecommendations();
     void importArenaScorecard();
 
     QJsonObject selectedCatalogEntry() const;
@@ -84,6 +88,7 @@ private:
     QPushButton *arenaRunButton_ = nullptr;
     QPushButton *arenaExportButton_ = nullptr;
     QPushButton *arenaImportScorecardButton_ = nullptr;
+    QPushButton *arenaApplyButton_ = nullptr;
     QLabel *arenaStatusLabel_ = nullptr;
     QProgressBar *arenaProgress_ = nullptr;
     QPlainTextEdit *arenaResultsView_ = nullptr;
@@ -137,6 +142,8 @@ private:
     int arenaTotalCalls_ = 0;
     QString arenaRunId_;
     QString arenaRole_;
+    QDateTime arenaRunStartedAt_;
+    QJsonObject arenaLatestScorecard_;
     bool arenaRunActive_ = false;
     bool arenaSnapshotPending_ = false;
 };
