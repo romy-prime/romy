@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +17,7 @@ func TestHealthReportsRunningBuildIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	defer svc.Close(t.Context())
+	defer svc.Close(context.Background())
 
 	handler := New(svc, nil)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
