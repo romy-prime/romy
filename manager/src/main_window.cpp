@@ -251,7 +251,7 @@ void MainWindow::buildUi()
     navList_ = new QListWidget(sidebar);
     navList_->setObjectName(QStringLiteral("navList"));
     navList_->addItem(tr("Home"));
-    navList_->addItem(tr("Create & Run"));
+    navList_->addItem(tr("Model Store"));
     navList_->addItem(tr("Knowledge"));
         navList_->addItem(tr("Manage Romy"));
     sideLayout->addWidget(navList_, 1);
