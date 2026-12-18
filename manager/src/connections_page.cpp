@@ -1083,12 +1083,11 @@ void ConnectionsPage::addCredentialDialog()
         const QString value = preset->currentData().toString();
         const bool wireguard = value.endsWith(QStringLiteral("_wg"));
         const bool socks = value.endsWith(QStringLiteral("_socks5"));
-        const bool http = value.endsWith(QStringLiteral("_http"));
         const bool custom = value.startsWith(QStringLiteral("custom_"));
         const bool proxy = !wireguard;
 
         if (name->text().isEmpty() || name->property("presetDefault").toBool()) {
-            else if (value == QStringLiteral("custom_wg")) name->setText(tr("Custom WireGuard"));
+            if (value == QStringLiteral("custom_wg")) name->setText(tr("Custom WireGuard"));
             else if (value == QStringLiteral("custom_socks5")) name->setText(tr("Custom SOCKS5"));
             else name->setText(tr("Custom HTTP Proxy"));
             name->setProperty("presetDefault", true);
