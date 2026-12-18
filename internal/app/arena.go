@@ -620,6 +620,20 @@ func (s *Service) writeArenaScorecardsLocked(cards []ArenaScorecard) error {
 	return nil
 }
 
+func arenaRoleForCapability(capabilityID string) string {
+	id := strings.ToLower(strings.TrimSpace(capabilityID))
+	switch {
+	case strings.HasPrefix(id, "coach."):
+		return "coach"
+	case strings.HasPrefix(id, "code."):
+		return "coding"
+	case strings.HasPrefix(id, "context."), strings.HasPrefix(id, "research."):
+		return "reasoning"
+	default:
+		return ""
+	}
+}
+
 func (s *Service) ImportArenaScorecard(ctx context.Context, card ArenaScorecard, approved bool) (ArenaScorecard, error) {
 	if !approved {
 		return ArenaScorecard{}, errors.New("approved=true is required before importing an external Arena scorecard")
@@ -633,8 +647,35 @@ func (s *Service) ImportArenaScorecard(ctx context.Context, card ArenaScorecard,
 	if card.ReviewedAt.IsZero() {
 		return ArenaScorecard{}, errors.New("scorecard reviewed_at timestamp is required")
 	}
+	if strings.TrimSpace(card.RunID) == "" || strings.TrimSpace(card.EvidenceDigest) == "" {
+		return ArenaScorecard{}, errors.New("scorecard must reference the registered Arena run id and evidence digest")
+	}
 	if len(card.CandidateScores) < 2 {
 		return ArenaScorecard{}, errors.New("scorecard must compare at least two installed model copies")
+	}
+
+	// A scorecard must be grounded in a run that Core itself registered from
+	// the exact prompts and responses exported to the independent reviewer.
+	s.arenaMu.Lock()
+	storedRuns, runReadErr := s.readArenaRunsLocked()
+	s.arenaMu.Unlock()
+	if runReadErr != nil { return ArenaScorecard{}, runReadErr }
+	var registeredRun *ArenaStoredRun
+	for i := range storedRuns {
+		if storedRuns[i].RunID == card.RunID {
+			copy := storedRuns[i]
+			registeredRun = &copy
+			break
+		}
+	}
+	if registeredRun == nil {
+		return ArenaScorecard{}, fmt.Errorf("Arena run %q was not registered by Core; refusing an untraceable scorecard", card.RunID)
+	}
+	if registeredRun.EvidenceDigest != card.EvidenceDigest {
+		return ArenaScorecard{}, errors.New("scorecard evidence digest does not match the prompts and responses registered by Core")
+	}
+	if registeredRun.SnapshotID != card.SnapshotID || registeredRun.SnapshotFingerprint != card.SnapshotFingerprint {
+		return ArenaScorecard{}, errors.New("scorecard snapshot does not match the registered Arena run")
 	}
 
 	current, err := s.CaptureArenaSnapshot(ctx)
@@ -648,26 +689,46 @@ func (s *Service) ImportArenaScorecard(ctx context.Context, card ArenaScorecard,
 
 	validCandidates := make(map[string]ArenaCandidate, len(current.Candidates))
 	for _, candidate := range current.Candidates { validCandidates[candidate.ID] = candidate }
+	runCandidates := make(map[string]bool, len(registeredRun.CandidateIDs))
+	for _, candidateID := range registeredRun.CandidateIDs { runCandidates[candidateID] = true }
 	seen := make(map[string]bool, len(card.CandidateScores))
+	roleCounts := make(map[string]int)
 	for _, score := range card.CandidateScores {
-		candidate, ok := validCandidates[score.CandidateID]
-		if !ok { return ArenaScorecard{}, fmt.Errorf("scorecard candidate %q is not an installed model copy in the current hive snapshot", score.CandidateID) }
+		if _, ok := validCandidates[score.CandidateID]; !ok {
+			return ArenaScorecard{}, fmt.Errorf("scorecard candidate %q is not an installed model copy in the current hive snapshot", score.CandidateID)
+		}
+		if !runCandidates[score.CandidateID] {
+			return ArenaScorecard{}, fmt.Errorf("scorecard candidate %q was not tested in registered run %s", score.CandidateID, card.RunID)
+		}
 		if seen[score.CandidateID] { return ArenaScorecard{}, fmt.Errorf("scorecard contains duplicate candidate %q", score.CandidateID) }
 		seen[score.CandidateID] = true
-		if strings.TrimSpace(score.Role) == "" { return ArenaScorecard{}, fmt.Errorf("candidate %s has no evaluated role", score.CandidateID) }
+		if score.Role != registeredRun.Role {
+			return ArenaScorecard{}, fmt.Errorf("candidate %s was scored for role %q, but registered run %s evaluated %q", score.CandidateID, score.Role, card.RunID, registeredRun.Role)
+		}
+		roleCounts[score.Role]++
 		if math.IsNaN(score.Overall) || math.IsInf(score.Overall, 0) || score.Overall < 0 || score.Overall > 100 {
 			return ArenaScorecard{}, fmt.Errorf("candidate %s overall score must be between 0 and 100", score.CandidateID)
 		}
+		if len(score.Scores) == 0 { return ArenaScorecard{}, fmt.Errorf("candidate %s has no scored evaluation dimensions", score.CandidateID) }
 		for metric, value := range score.Scores {
 			if strings.TrimSpace(metric) == "" || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 100 {
 				return ArenaScorecard{}, fmt.Errorf("candidate %s has an invalid score for %q", score.CandidateID, metric)
 			}
 		}
-		_ = candidate // proves that the card's candidate is still an exact installed copy.
+	}
+	for role, count := range roleCounts {
+		if count < 2 { return ArenaScorecard{}, fmt.Errorf("scorecard role %q compares fewer than two model copies", role) }
 	}
 	for capabilityID, candidateID := range card.RecommendedAssignments {
 		if strings.TrimSpace(capabilityID) == "" || !seen[candidateID] {
 			return ArenaScorecard{}, fmt.Errorf("recommended assignment %q references a candidate that was not scored", capabilityID)
+		}
+		if expectedRole := arenaRoleForCapability(capabilityID); expectedRole != "" {
+			for _, score := range card.CandidateScores {
+				if score.CandidateID == candidateID && score.Role != expectedRole {
+					return ArenaScorecard{}, fmt.Errorf("recommendation for %s must come from a %s evaluation, not %s", capabilityID, expectedRole, score.Role)
+				}
+			}
 		}
 	}
 
