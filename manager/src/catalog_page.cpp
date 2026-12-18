@@ -487,7 +487,6 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
     }
     if (endpoint == QStringLiteral("backends")) {
         backends_ = response.value(QStringLiteral("backends")).toArray();
-        populateTargetPipes();
         if (!modelInventoryBackends_.isEmpty()) rebuildInstalledInventory();
         return;
     }
