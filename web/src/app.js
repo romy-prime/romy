@@ -37,7 +37,7 @@ const api = new RomyCoreClient("/api/v1");
  */
 
 const state = {
-  /** @type {"studio"|"kb"|"dub"|"connectors"|"models"|"memory"|"router"|"system"} */
+  /** @type {"studio"|"kb"|"dub"|"connectors"|"models"|"memory"|"router"} */
   view: "studio",
   /** @type {import("./types.js").ConnectorTypeProfile[]} */
   connectorTypes: [],
@@ -177,7 +177,7 @@ function showToast(message, kind = "info") {
 }
 
 /**
- * @param {"studio"|"kb"|"dub"|"restore"|"videogen"|"connectors"|"models"|"memory"|"router"|"system"} nextView
+ * @param {"studio"|"kb"|"dub"|"restore"|"videogen"|"connectors"|"models"|"memory"|"router"} nextView
  */
 function setView(nextView) {
   state.view = nextView;
@@ -194,9 +194,6 @@ function setView(nextView) {
   document.querySelectorAll(".view").forEach((section) => {
     section.classList.toggle("active", section.id === `view-${nextView}`);
   });
-  if (nextView === "system") {
-    void loadSystemData();
-  }
   if (nextView === "memory") {
     void loadMemoryData();
   }
@@ -485,9 +482,6 @@ async function refreshAll() {
     loadWebCrawlJobsQuiet(),
     loadUnifiedJobs(true).catch(() => {}),
   ]);
-  if (state.view === "system") {
-    await loadSystemData();
-  }
   if (state.view === "memory") {
     await loadMemoryData();
   }
@@ -1501,7 +1495,6 @@ function renderSystemView() {
     }
   }
 
-  renderUnifiedJobsPanel();
 }
 
 /* ==================== UNIFIED JOBS CONTROL CENTER ==================== */
@@ -1714,10 +1707,10 @@ function updateUnifiedJobsBadge() {
 }
 
 function ensureUnifiedJobsPolling(hasActive) {
-  const shouldPoll = hasActive || state.view === "system";
+  const shouldPoll = hasActive;
   if (shouldPoll && unifiedJobsUI.pollTimer === null) {
     unifiedJobsUI.pollTimer = window.setInterval(() => {
-      if (state.view === "system" || unifiedJobsUI.items.some((i) => i.active)) {
+      if (unifiedJobsUI.items.some((i) => i.active)) {
         void loadUnifiedJobs(true);
       } else {
         ensureUnifiedJobsPolling(false);
@@ -1789,10 +1782,7 @@ async function loadUnifiedJobs(quiet = false) {
       cinemaRes.sessions || [],
       vgenRes.jobs || []
     );
-    updateUnifiedJobsBadge();
-    if (state.view === "system") {
-      renderUnifiedJobsPanel();
-    }
+    // Keep job polling internal so task-specific progress cards can update.
     if (state.view === "restore") {
       renderRestoreJobs(restoreRes.jobs || []);
     }
@@ -1806,194 +1796,6 @@ async function loadUnifiedJobs(quiet = false) {
       showToast(err instanceof Error ? err.message : "Failed to load unified jobs", "err");
     }
   }
-}
-
-function openUnifiedJobs(filter = "all") {
-  unifiedJobsUI.filter = filter || "all";
-  setView("system");
-  renderUnifiedJobsPanel();
-  void loadUnifiedJobs(true);
-}
-
-function renderUnifiedJobsPanel() {
-  const wrap = document.getElementById("jobs-body");
-  const summaryEl = document.getElementById("unified-jobs-summary");
-  if (!wrap) return;
-
-  const all = unifiedJobsUI.items || [];
-  const counts = {
-    all: all.length,
-    active: all.filter((i) => i.active).length,
-    restore: all.filter((i) => i.category === "restore").length,
-    videogen: all.filter((i) => i.category === "videogen").length,
-    web: all.filter((i) => i.category === "web").length,
-    vision: all.filter((i) => i.category === "vision").length,
-    cinema: all.filter((i) => i.category === "cinema").length,
-    core: all.filter((i) => i.category === "core").length,
-  };
-
-  document.querySelectorAll("#unified-jobs-filters [data-jobs-filter]").forEach((btn) => {
-    const f = btn.getAttribute("data-jobs-filter") || "all";
-    btn.classList.toggle("active", f === unifiedJobsUI.filter);
-    const baseLabels = {
-      all: "All",
-      active: "Active",
-      restore: "🎞 Restore",
-      videogen: "🎥 Video Gen",
-      web: "🌐 Web",
-      vision: "👁 Vision",
-      cinema: "🎬 Cinema",
-      core: "⚙ Core",
-    };
-    const c = counts[f] ?? 0;
-    btn.textContent = c > 0 ? `${baseLabels[f] || f} (${c})` : (baseLabels[f] || f);
-  });
-
-  if (summaryEl) {
-    summaryEl.textContent = counts.active > 0
-      ? `${counts.active} active · ${counts.all} total job(s) across all Romy subsystems`
-      : `${counts.all} total job(s) across Video Restore, Web Absorb, Vision, Cinema & Core`;
-  }
-
-  const visible = all.filter((i) => {
-    if (unifiedJobsUI.filter === "all") return true;
-    if (unifiedJobsUI.filter === "active") return i.active;
-    return i.category === unifiedJobsUI.filter;
-  });
-
-  if (visible.length === 0) {
-    wrap.innerHTML = `<div class="empty-state">No jobs match this filter.</div>`;
-    return;
-  }
-
-  wrap.innerHTML = visible.map((item) => {
-    const st = String(item.status || "unknown").toLowerCase();
-    const pillClass =
-      st === "succeeded" || st === "completed" ? "pill-ok" :
-      st === "failed" || st === "error" ? "pill-err" :
-      st === "cancelled" || st === "stopped" ? "pill-warn" : "pill-info";
-    const pct = Math.max(0, Math.min(100, Number(item.progress) || 0));
-
-    let extraHTML = "";
-    if (item.category === "restore" && Array.isArray(item.raw?.outputs) && item.raw.outputs.length > 0) {
-      const links = item.raw.outputs.map((o) => {
-        const idx = Number(o.index || 0);
-        const dlURL = `/api/v1/restore/jobs/${encodeURIComponent(item.id)}/files/${idx}/video?download=1`;
-        const cmpURL = `/api/v1/restore/jobs/${encodeURIComponent(item.id)}/files/${idx}/compare.jpg`;
-        return `<div class="ujob-meta" style="margin-top:4px;">
-          <strong>${escapeHtml(o.source_file || "Output")}</strong>
-          <span>${escapeHtml(`${o.target_width || 0}×${o.target_height || 0} · ${o.size_mb ?? 0} MB`)}</span>
-          <a class="btn btn-secondary btn-sm" href="${dlURL}" download>⬇ MP4</a>
-          ${o.has_compare ? `<a class="btn btn-secondary btn-sm" href="${cmpURL}" target="_blank" rel="noopener">🖼 Before/After</a>` : ""}
-        </div>`;
-      }).join("");
-      extraHTML = `<details><summary class="small muted" style="cursor:pointer;">Restored outputs (${item.raw.outputs.length})</summary>${links}</details>`;
-    } else if (item.category === "web" && Array.isArray(item.auditLog) && item.auditLog.length > 0) {
-      const entries = item.auditLog.slice(-25).reverse().map((e) =>
-        `<div class="kb-audit-entry"><span class="pill ${e.decision === "ingested" ? "pill-ok" : e.decision === "unchanged" ? "pill-info" : "pill-warn"}">${escapeHtml(e.decision || "")}</span><span>${escapeHtml(e.url || "")}</span>${e.reason ? `<span class="muted">— ${escapeHtml(e.reason)}</span>` : ""}</div>`
-      ).join("");
-      extraHTML = `<details class="kb-audit-log"><summary>Acquisition audit log (${item.auditLog.length} URL${item.auditLog.length === 1 ? "" : "s"})</summary><div class="kb-audit-list">${entries}</div></details>`;
-    }
-
-    return `
-      <div class="ujob-card ${item.active ? "ujob-running" : ""}" data-ujob-uid="${escapeHtml(item.uid)}">
-        <div class="ujob-head">
-          <div>
-            <div class="ujob-title-row">
-              <span class="pill pill-purple">${escapeHtml(item.categoryLabel)}</span>
-              <span class="pill ${pillClass}">${escapeHtml(item.status)}</span>
-              <span class="ujob-title">${escapeHtml(item.title)}</span>
-            </div>
-            <div class="ujob-meta" style="margin-top:4px;">
-              ${item.meta ? `<span>${escapeHtml(item.meta)}</span>` : ""}
-              ${item.updatedAt ? `<span>· ${escapeHtml(formatTime(item.updatedAt))}</span>` : ""}
-            </div>
-          </div>
-          <div class="ujob-actions">
-            ${item.openTarget ? `<button type="button" class="btn btn-secondary btn-sm" data-ujob-open="${escapeHtml(item.openTarget)}">↗ ${escapeHtml(item.openLabel || "Open")}</button>` : ""}
-            ${item.canCancel ? `<button type="button" class="btn btn-danger btn-sm" data-ujob-cancel="${escapeHtml(item.category)}" data-ujob-id="${escapeHtml(item.id)}">⏹ Stop</button>` : ""}
-            ${item.canClear ? `<button type="button" class="btn btn-secondary btn-sm" data-ujob-clear="${escapeHtml(item.category)}" data-ujob-id="${escapeHtml(item.id)}">✕ Clear</button>` : ""}
-          </div>
-        </div>
-        ${item.active ? `
-          <div class="restore-progress-track"><div class="restore-progress-fill" style="width:${pct.toFixed(1)}%;"></div></div>
-        ` : ""}
-        ${item.message ? `<div class="muted small">${escapeHtml(item.message)}</div>` : ""}
-        ${item.error ? `<div class="small" style="color:#f87171;word-break:break-word;">${escapeHtml(item.error)}</div>` : ""}
-        ${extraHTML}
-      </div>
-    `;
-  }).join("");
-}
-
-function bindUnifiedJobsEvents() {
-  document.getElementById("unified-jobs-filters")?.addEventListener("click", (ev) => {
-    const btn = /** @type {HTMLElement | null} */ (ev.target)?.closest("[data-jobs-filter]");
-    if (!btn) return;
-    unifiedJobsUI.filter = btn.getAttribute("data-jobs-filter") || "all";
-    renderUnifiedJobsPanel();
-  });
-
-  document.addEventListener("click", (ev) => {
-    const btn = /** @type {HTMLElement | null} */ (ev.target)?.closest("[data-open-jobs-filter]");
-    if (!btn) return;
-    openUnifiedJobs(btn.getAttribute("data-open-jobs-filter") || "all");
-  });
-
-  document.getElementById("jobs-body")?.addEventListener("click", async (ev) => {
-    const target = /** @type {HTMLElement | null} */ (ev.target);
-    const openBtn = target?.closest("[data-ujob-open]");
-    if (openBtn) {
-      const dest = openBtn.getAttribute("data-ujob-open") || "";
-      if (dest === "restore") {
-        setView("restore");
-      } else if (dest === "videogen") {
-        setView("videogen");
-      } else if (dest === "kb-web") {
-        setView("kb");
-        setKBSubTab("web");
-      } else if (dest === "kb-add") {
-        setView("kb");
-        setKBSubTab("add");
-      } else if (dest === "dub-cinema") {
-        setView("dub");
-        document.querySelector('.dub-subtab[data-dub-tab="cinema"]')?.dispatchEvent(new Event("click"));
-      }
-      return;
-    }
-
-    const cancelBtn = target?.closest("[data-ujob-cancel]");
-    if (cancelBtn) {
-      const cat = cancelBtn.getAttribute("data-ujob-cancel");
-      const id = cancelBtn.getAttribute("data-ujob-id");
-      if (!id) return;
-      try {
-        if (cat === "restore") await api.cancelRestoreJob(id);
-        else if (cat === "videogen") await api.cancelVideoGenJob(id);
-        else if (cat === "web") await api.cancelWebCrawlJob(id);
-        else if (cat === "cinema") await api.stopCinemaSession(id, false);
-        else await api.cancelJob(id);
-        showToast("Stopping job…", "info");
-        await loadUnifiedJobs(true);
-      } catch (err) {
-        showToast(`Could not stop job: ${err?.message || err}`, "err");
-      }
-      return;
-    }
-
-    const clearBtn = target?.closest("[data-ujob-clear]");
-    if (clearBtn) {
-      const cat = clearBtn.getAttribute("data-ujob-clear");
-      const id = clearBtn.getAttribute("data-ujob-id");
-      if (!id) return;
-      try {
-        if (cat === "restore") await api.deleteRestoreJob(id);
-        await loadUnifiedJobs(true);
-      } catch (err) {
-        showToast(`Could not clear job: ${err?.message || err}`, "err");
-      }
-    }
-  });
 }
 
 /* ==================== WIRING & BOOTSTRAP ==================== */
@@ -2010,8 +1812,7 @@ function bindEvents() {
         target === "connectors" ||
         target === "models" ||
         target === "memory" ||
-        target === "router" ||
-        target === "system"
+        target === "router"
       ) {
         setView(target);
       }
@@ -2027,8 +1828,7 @@ function bindEvents() {
         target === "kb" ||
         target === "dub" ||
         target === "restore" ||
-        target === "videogen" ||
-        target === "system"
+        target === "videogen"
       ) {
         setView(target);
       }
@@ -2062,7 +1862,8 @@ function bindEvents() {
   });
 
   byId("topbar-crawl-pill").addEventListener("click", () => {
-    openUnifiedJobs("web");
+    setView("kb");
+    setKBSubTab("web");
   });
 
   document.querySelectorAll("#kb-subnav .kb-subtab").forEach((btn) => {
@@ -2257,10 +2058,6 @@ function bindEvents() {
 
   byId("router-form").addEventListener("submit", (e) => {
     void handleRouterSubmit(/** @type {SubmitEvent} */ (e));
-  });
-
-  byId("refresh-system-btn").addEventListener("click", () => {
-    void loadSystemData().then(() => showToast("Activity refreshed.", "ok"));
   });
 
   byId("refresh-memory-btn").addEventListener("click", () => {
@@ -7136,7 +6933,7 @@ function renderRestoreJobs(jobs) {
           <div><strong>Restoring:</strong> ${escapeHtml(r.current_file || r.display_name || r.id)} (${Math.round(pct)}%${r.fps > 0 ? ` · ${Number(r.fps).toFixed(1)} fps` : ""}${eta ? ` · ETA ${eta}` : ""})</div>
           <div class="restore-progress-track" style="margin-top:6px;"><div class="restore-progress-fill" style="width:${pct.toFixed(1)}%;"></div></div>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" data-open-jobs-filter="restore">Manage / Stop in Jobs →</button>
+        <span class="muted small">Romy is tracking this restoration and will report the result here.</span>
       `;
     } else {
       bannerEl.classList.add("hidden");
@@ -7708,8 +7505,7 @@ function renderVideoGenOutputs() {
         banner,
         el("span", null, `🎥 Rendering "${top.title}": ${Math.round(top.percent || 0)}% — ${top.message || ""}`),
         el("div", { style: "display:flex;gap:6px;" },
-          el("button", { type: "button", className: "btn btn-sm btn-danger", onClick: () => void api.cancelVideoGenJob(top.id).then(() => loadVideoGenView(true)) }, "⏹ Stop"),
-          el("button", { type: "button", className: "btn btn-sm btn-secondary", onClick: () => openUnifiedJobs("videogen") }, "⚙ Settings & Jobs →")
+          el("button", { type: "button", className: "btn btn-sm btn-danger", onClick: () => void api.cancelVideoGenJob(top.id).then(() => loadVideoGenView(true)) }, "⏹ Stop")
         )
       );
     } else {
@@ -7926,7 +7722,6 @@ function bindVideoGenEvents() {
 }
 
 bindEvents();
-bindUnifiedJobsEvents();
 bindPipeWireAndVoiceStudioEvents();
 bindBufferedCinemaEvents();
 bindVideoRestoreEvents();
