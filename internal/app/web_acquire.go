@@ -364,7 +364,8 @@ func (s *Service) resolveWebRoute(req webacquire.CrawlRequest) (*credentials.Res
 		var ifaces []string
 		var dnsList []string
 		for _, item := range st.Interfaces {
-			if item.Up && !item.IsDefaultRoute && len(item.Addresses) > 0 {
+			if webacquire.IsManagedOutboundWireGuard(item.Name) && item.IsWireGuard &&
+				item.Up && !item.IsDefaultRoute && len(item.Addresses) > 0 {
 				ifaces = append(ifaces, item.Name)
 				dnsList = append(dnsList, savedDNS[item.Name])
 			}
