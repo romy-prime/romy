@@ -148,6 +148,7 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
         const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
         const QJsonObject installed = entry.value(QStringLiteral("installed_model")).toObject();
         const bool isRuntime = entry.value(QStringLiteral("source")).toString() == QStringLiteral("runtime");
+        const bool isImport = entry.value(QStringLiteral("source")).toString() == QStringLiteral("import");
         const bool isInstalled = entry.value(QStringLiteral("already_installed")).toBool();
         const QString installState = entry.value(QStringLiteral("install_state")).toString();
         const QString name = item.value(QStringLiteral("name")).toString();
@@ -180,6 +181,31 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
                         + QStringLiteral("/start"), {});
                 });
             }
+        } else if (isImport) {
+            const QJsonObject record = entry.value(QStringLiteral("import_record")).toObject();
+            const QString importStatus = record.value(QStringLiteral("status")).toString();
+            if (importStatus == QStringLiteral("verified_retained")) {
+                QAction *removeOriginal = menu.addAction(tr("Remove original file (verified Romy copy remains)…"));
+                connect(removeOriginal, &QAction::triggered, this, [this, record]() {
+                    const QString source = record.value(QStringLiteral("source_path")).toString();
+                    const QString destination = record.value(QStringLiteral("destination_path")).toString();
+                    if (QMessageBox::warning(this, tr("Remove original source file"),
+                            tr("Permanently remove the original file? Romy's verified managed copy will remain.\n\nOriginal: %1\nManaged copy: %2")
+                                .arg(source, destination),
+                            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
+                    const QString id = record.value(QStringLiteral("id")).toString();
+                    api_->postJson(QStringLiteral("manage/imports/")
+                        + QString::fromUtf8(QUrl::toPercentEncoding(id))
+                        + QStringLiteral("/remove-source"),
+                        QJsonObject{
+                            {QStringLiteral("approved"), true},
+                            {QStringLiteral("confirm_source_path"), source}
+                        });
+                });
+            } else {
+                QAction *state = menu.addAction(tr("Import state: %1").arg(importStatus));
+                state->setEnabled(false);
+            }
         } else if (installState == QStringLiteral("installing") || installState == QStringLiteral("cancelling")) {
             QAction *cancel = menu.addAction(tr("Cancel download"));
             cancel->setEnabled(installState == QStringLiteral("installing")
@@ -197,6 +223,7 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
             connect(install, &QAction::triggered, this, &CatalogPage::installSelectedItem);
         }
 
+        if (!isRuntime && !isImport) {
         menu.addSeparator();
         QMenu *assignMenu = menu.addMenu(tr("Assign this model to…"));
         QMenu *clearMenu = menu.addMenu(tr("Remove assignment from…"));
@@ -236,6 +263,7 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
         if (clearMenu->isEmpty()) {
             QAction *none = clearMenu->addAction(tr("This model is not assigned"));
             none->setEnabled(false);
+        }
         }
         menu.exec(catalogTable_->viewport()->mapToGlobal(pos));
     });
@@ -767,6 +795,7 @@ void CatalogPage::populateCatalog()
             installed.value(QStringLiteral("size_bytes")).toDouble());
         const QString compatibility = isRuntime
             ? (livePipe.value(QStringLiteral("managed")).toBool() ? tr("Romy-managed") : tr("External · read-only"))
+            : isImport ? tr("Local file copy")
             : isInstalled ? tr("Installed") :
                 entry.value(QStringLiteral("compatibility")).toString(selectable ? tr("Compatible") : tr("Won't run here"));
         QString bestPipe = isRuntime
@@ -843,7 +872,16 @@ void CatalogPage::populateCatalog()
         }
 
         QString status;
-        if (isRuntime) {
+        if (isImport) {
+            const QString importStatus = entry.value(QStringLiteral("import_record")).toObject()
+                .value(QStringLiteral("status")).toString();
+            status = importStatus == QStringLiteral("verified_retained")
+                ? tr("Verified · source retained")
+                : importStatus == QStringLiteral("queued") || importStatus == QStringLiteral("copying")
+                    || importStatus == QStringLiteral("verifying")
+                    ? tr("Importing · %1").arg(importStatus)
+                    : tr("Import · %1").arg(importStatus);
+        } else if (isRuntime) {
             const QString runtimeState = livePipe.value(QStringLiteral("state")).toString();
             status = !livePipe.value(QStringLiteral("enabled")).toBool()
                 ? tr("Disabled")
@@ -863,8 +901,10 @@ void CatalogPage::populateCatalog()
         } else {
             status = selectable ? tr("Available") : tr("Not compatible with detected hardware");
         }
-        QString reason = isRuntime
-            ? item.value(QStringLiteral("description")).toString()
+        QString reason = isImport
+            ? item.value(QStringLiteral("description")).toString() + QStringLiteral(" · ")
+                + entry.value(QStringLiteral("reason")).toString()
+            : isRuntime ? item.value(QStringLiteral("description")).toString()
             : detail;
         if (isInstalled) {
             reason = installed.value(QStringLiteral("family")).toString();
@@ -949,7 +989,12 @@ void CatalogPage::updateActionButtons()
     const QString name = item.value(QStringLiteral("name")).toString();
     const QString source = entry.value(QStringLiteral("source")).toString();
     const QString state = entry.value(QStringLiteral("install_state")).toString();
-    if (source == QStringLiteral("runtime")) {
+    if (source == QStringLiteral("import")) {
+        const QString importState = entry.value(QStringLiteral("import_record")).toObject()
+            .value(QStringLiteral("status")).toString();
+        statusLabel_->setText(tr("%1 · %2. Right-click for the original-source action.")
+            .arg(name, importState));
+    } else if (source == QStringLiteral("runtime")) {
         const QJsonObject pipe = entry.value(QStringLiteral("live_pipe")).toObject();
         statusLabel_->setText(tr("%1 · %2. Right-click the row to start or stop this Romy-managed compute pipe.")
             .arg(name, pipe.value(QStringLiteral("state")).toString()));
