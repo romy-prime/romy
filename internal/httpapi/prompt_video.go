@@ -50,9 +50,15 @@ func (s *Server) startVideoGenerationFromPrompt(ctx context.Context, request app
 		return app.PipelineExecuteResponse{}, true, err
 	}
 
-	probeCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	status := s.app.VideoGenStatus(probeCtx)
+	// Video is an explicit user action, so let Core start its configured
+	// Romy-managed ComfyUI runtime on demand before checking model availability.
+	// This avoids requiring a separate trip to Manager just to press Start.
+	probeCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
+	status, runtimeErr := s.app.EnsureVideoGenRuntime(probeCtx)
 	cancel()
+	if runtimeErr != nil {
+		return app.PipelineExecuteResponse{}, true, fmt.Errorf("video render not started: %w", runtimeErr)
+	}
 	if !status.ComfyReachable {
 		reason := strings.TrimSpace(status.Note)
 		if reason == "" {
