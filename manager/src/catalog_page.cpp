@@ -9,8 +9,6 @@
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFormLayout>
-#include <QAction>
-#include <QMenu>
 #include <QSet>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -694,9 +692,8 @@ void CatalogPage::populateCatalog()
                     install.value(QStringLiteral("backend_id")).toString(),
                     install.value(QStringLiteral("model_id")).toString());
                 if (!match.isEmpty()) {
-                    selectedInstalled = match;
+                    if (selectedInstalled.isEmpty()) selectedInstalled = match;
                     representedInstalled.insert(match.value(QStringLiteral("key")).toString());
-                    break;
                 }
             }
 
@@ -1284,7 +1281,8 @@ void CatalogPage::updateDetailPanel()
         || source == QStringLiteral("ollama_library");
     installButton_->setVisible(!isInstalled && !installing && !isImport);
     installButton_->setEnabled(!isInstalled && !installing && !isImport && selectable && autoInstallable);
-    installButton_->setText(source == QStringLiteral("ollama_library") ? tr("Download & install") : tr("Install model"));
+    installButton_->setText(installState == QStringLiteral("failed") ? tr("Retry installation")
+        : source == QStringLiteral("ollama_library") ? tr("Download & install") : tr("Install model"));
     uninstallButton_->setText(tr("Uninstall / delete"));
     cancelButton_->setVisible(installing);
     cancelButton_->setEnabled(installState == QStringLiteral("installing")
