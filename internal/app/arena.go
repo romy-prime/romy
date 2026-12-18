@@ -41,15 +41,18 @@ type ArenaHiveStatus struct {
 }
 
 type ArenaBackendStatus struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Provider        string `json:"provider"`
-	Enabled         bool   `json:"enabled"`
-	Managed         bool   `json:"managed"`
-	ExecutionTarget string `json:"execution_target"`
-	TargetVerified  bool   `json:"target_verified"`
-	ComputeTag      string `json:"compute_tag,omitempty"`
-	State           string `json:"state"`
+	ID                  string `json:"id"`
+	Name                string `json:"name"`
+	Provider            string `json:"provider"`
+	Enabled             bool   `json:"enabled"`
+	Managed             bool   `json:"managed"`
+	ExecutionTarget     string `json:"execution_target"`
+	TargetVerified      bool   `json:"target_verified"`
+	ComputeTag          string `json:"compute_tag,omitempty"`
+	State               string `json:"state"`
+	RuntimeVersion      string `json:"runtime_version,omitempty"`
+	RuntimeConnectivity string `json:"runtime_connectivity,omitempty"`
+	RuntimeReadiness    string `json:"runtime_readiness,omitempty"`
 }
 
 type ArenaCandidate struct {
@@ -200,6 +203,12 @@ type arenaRuntimeIdentity struct {
 	AutoStart  bool   `json:"auto_start"`
 }
 
+type arenaHardwareRuntimeIdentity struct {
+	Name    string `json:"name"`
+	Status  string `json:"status"`
+	Version string `json:"version,omitempty"`
+}
+
 type arenaModelIdentity struct {
 	EntryID      string                 `json:"entry_id"`
 	Name         string                 `json:"name"`
@@ -245,12 +254,18 @@ func (s *Service) CaptureArenaSnapshot(ctx context.Context) (ArenaSnapshot, erro
 			state = "stopped"
 		}
 		tags := s.ComputeBackendDisplayTags(backend)
-		backends = append(backends, ArenaBackendStatus{
+		backendStatus := ArenaBackendStatus{
 			ID: backend.ID, Name: backend.Name, Provider: backend.Provider,
 			Enabled: backend.Enabled, Managed: isManaged,
 			ExecutionTarget: backend.ExecutionTarget, TargetVerified: backend.TargetVerified,
 			ComputeTag: tags.ComputeTag, State: state,
-		})
+		}
+		if observation, ok := s.ConnectorObservations.Get(backend.ID); ok {
+			backendStatus.RuntimeVersion = observation.Version
+			backendStatus.RuntimeConnectivity = string(observation.Connectivity)
+			backendStatus.RuntimeReadiness = string(observation.Readiness)
+		}
+		backends = append(backends, backendStatus)
 		if isManaged {
 			managed++
 			if backend.Enabled {
@@ -384,6 +399,18 @@ func arenaSnapshotFingerprint(snapshot ArenaSnapshot) (string, error) {
 		})
 	}
 	sort.Slice(runtimeIDs, func(i, j int) bool { return runtimeIDs[i].BackendID < runtimeIDs[j].BackendID })
+	hardwareRuntimeIDs := make([]arenaHardwareRuntimeIdentity, 0, len(snapshot.Hardware.Runtimes))
+	for _, runtime := range snapshot.Hardware.Runtimes {
+		hardwareRuntimeIDs = append(hardwareRuntimeIDs, arenaHardwareRuntimeIdentity{
+			Name: runtime.Name, Status: runtime.Status, Version: runtime.Version,
+		})
+	}
+	sort.Slice(hardwareRuntimeIDs, func(i, j int) bool {
+		if hardwareRuntimeIDs[i].Name != hardwareRuntimeIDs[j].Name {
+			return hardwareRuntimeIDs[i].Name < hardwareRuntimeIDs[j].Name
+		}
+		return hardwareRuntimeIDs[i].Version < hardwareRuntimeIDs[j].Version
+	})
 
 	models := make([]arenaModelIdentity, 0)
 	for _, entry := range snapshot.InstalledModels.Entries {
@@ -419,9 +446,10 @@ func arenaSnapshotFingerprint(snapshot ArenaSnapshot) (string, error) {
 		Pipes []arenaPipeIdentity `json:"pipes"`
 		Runtimes []arenaRuntimeIdentity `json:"runtimes"`
 		Models []arenaModelIdentity `json:"models"`
+		HardwareRuntimes []arenaHardwareRuntimeIdentity `json:"hardware_runtimes"`
 		Assignments map[string]config.Assignment `json:"assignments"`
 	}{snapshot.Hardware.OS, snapshot.Hardware.CPU, snapshot.Hardware.Memory.TotalBytes,
-		gpus, backends, pipes, runtimeIDs, models, assignments}
+		gpus, backends, pipes, runtimeIDs, models, hardwareRuntimeIDs, assignments}
 	data, err := json.Marshal(material)
 	if err != nil { return "", fmt.Errorf("encode hive snapshot fingerprint: %w", err) }
 	sum := sha256.Sum256(data)
