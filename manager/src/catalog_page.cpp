@@ -131,12 +131,12 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
 {
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(2, 2, 2, 2);
-    root->setSpacing(9);
+    root->setSpacing(6);
 
     auto *header = new QHBoxLayout;
     auto *headerText = new QVBoxLayout;
     auto *eyebrow = new QLabel(tr("ROMYCORE  /  MODEL STORE"), this);
-    eyebrow->setStyleSheet(QStringLiteral("color:#a78bfa;font-size:11px;font-weight:800;letter-spacing:1.5px;"));
+    eyebrow->setStyleSheet(QStringLiteral("color:#c4b5fd;font-size:13px;font-weight:800;letter-spacing:1.2px;"));
     auto *title = new QLabel(tr("Model Store"), this);
     title->setStyleSheet(QStringLiteral("font-size:26px;font-weight:750;color:#f4f3f8;"));
     hardwareBanner_ = new QLabel(
@@ -158,7 +158,10 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     modelStoreSummaryLabel_->setWordWrap(true);
     root->addWidget(modelStoreSummaryLabel_);
 
-    auto *toolbar = new QHBoxLayout;
+    catalogFilterToolbar_ = new QWidget(this);
+    auto *toolbar = new QHBoxLayout(catalogFilterToolbar_);
+    toolbar->setContentsMargins(0, 0, 0, 0);
+    toolbar->setSpacing(7);
     categoryCombo_ = new QComboBox(this);
     categoryCombo_->addItem(tr("All models"), QString());
     categoryCombo_->addItem(tr("Chat & writing"), QStringLiteral("chat"));
@@ -178,7 +181,7 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     toolbar->addWidget(categoryCombo_);
     toolbar->addWidget(filterEdit_, 1);
     toolbar->addWidget(importLocalButton_);
-    root->addLayout(toolbar);
+    root->addWidget(catalogFilterToolbar_);
 
     auto *splitter = new QSplitter(Qt::Horizontal, this);
     splitter->setChildrenCollapsible(false);
@@ -255,8 +258,8 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
 
     arenaPage_ = new QWidget(catalogViewStack_);
     auto *arenaLayout = new QVBoxLayout(arenaPage_);
-    arenaLayout->setContentsMargins(4, 4, 4, 4);
-    arenaLayout->setSpacing(8);
+    arenaLayout->setContentsMargins(2, 2, 2, 2);
+    arenaLayout->setSpacing(5);
 
     auto *arenaIntro = new QLabel(
         tr("Hive status comes first. Select installed model copies, run identical role-specific tests, then export the complete evidence package for independent review."),
@@ -272,17 +275,24 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     arenaRoleCombo_->addItem(tr("General reasoning"), QStringLiteral("reasoning"));
     arenaRoleCombo_->addItem(tr("General chat"), QStringLiteral("general"));
 
-    arenaRunButton_ = new QPushButton(tr("Run shootout"), arenaPage_);
+    arenaRunButton_ = new QPushButton(tr("Run comparison"), arenaPage_);
+    arenaRunButton_->setToolTip(tr("Capture the live hive status first, then run the same prompts against each selected installed model copy."));
     arenaRunButton_->setObjectName(QStringLiteral("primaryBtn"));
-    arenaExportButton_ = new QPushButton(tr("Export evidence…"), arenaPage_);
+    arenaExportButton_ = new QPushButton(tr("Export report"), arenaPage_);
+    arenaExportButton_->setToolTip(tr("Register the exact prompts and responses with Core, then save the verified evidence package for independent review."));
     arenaExportButton_->setObjectName(QStringLiteral("secondaryBtn"));
     arenaExportButton_->setEnabled(false);
-    arenaImportScorecardButton_ = new QPushButton(tr("Import review scorecard…"), arenaPage_);
+    arenaImportScorecardButton_ = new QPushButton(tr("Import scorecard"), arenaPage_);
+    arenaImportScorecardButton_->setToolTip(tr("Import the externally reviewed scorecard. Core checks the run digest and exact hive snapshot."));
     arenaImportScorecardButton_->setObjectName(QStringLiteral("secondaryBtn"));
-    arenaApplyButton_ = new QPushButton(tr("Apply reviewed recommendations"), arenaPage_);
+    arenaApplyButton_ = new QPushButton(tr("Apply review"), arenaPage_);
+    arenaApplyButton_->setToolTip(tr("Apply the reviewed role recommendations atomically. Core refuses stale or unverified scorecards."));
     arenaApplyButton_->setObjectName(QStringLiteral("primaryBtn"));
     arenaApplyButton_->setEnabled(false);
 
+    arenaRoleCombo_->setMinimumWidth(155);
+    arenaRoleCombo_->setMaximumWidth(205);
+    arenaToolbar->setSpacing(6);
     arenaToolbar->addWidget(arenaRoleCombo_, 1);
     arenaToolbar->addWidget(arenaRunButton_);
     arenaToolbar->addWidget(arenaExportButton_);
@@ -317,7 +327,7 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     arenaResultsView_ = new QPlainTextEdit(arenaPage_);
     arenaResultsView_->setReadOnly(true);
     arenaResultsView_->setPlaceholderText(tr("Individual prompts, responses, timing and errors will appear here."));
-    arenaResultsView_->setMinimumHeight(130);
+    arenaResultsView_->setMinimumHeight(100);
     arenaLayout->addWidget(arenaResultsView_, 2);
 
     catalogViewStack_->addWidget(arenaPage_);
@@ -417,12 +427,18 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
         if (index == 2) {
             catalogViewStack_->setCurrentWidget(arenaPage_);
             detailGroup_->hide();
+            hardwareBanner_->hide();
+            modelStoreSummaryLabel_->hide();
+            catalogFilterToolbar_->hide();
             hideIncompatibleCheck_->hide();
             refreshArenaCandidates();
             refreshArenaReviewStatus();
         } else {
             catalogViewStack_->setCurrentWidget(catalogTable_);
             detailGroup_->show();
+            hardwareBanner_->show();
+            modelStoreSummaryLabel_->show();
+            catalogFilterToolbar_->show();
             hideIncompatibleCheck_->setVisible(index == 1);
             populateCatalog();
         }
@@ -482,6 +498,9 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     setExpertMode(false);
     if (initialView == 2) {
         hideIncompatibleCheck_->hide();
+        hardwareBanner_->hide();
+        modelStoreSummaryLabel_->hide();
+        catalogFilterToolbar_->hide();
         refreshArenaReviewStatus();
     }
 }
