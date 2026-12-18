@@ -1495,7 +1495,6 @@ function renderSystemView() {
     }
   }
 
-  renderUnifiedJobsPanel();
 }
 
 /* ==================== UNIFIED JOBS CONTROL CENTER ==================== */
@@ -1813,7 +1812,6 @@ function bindEvents() {
         target === "connectors" ||
         target === "models" ||
         target === "memory" ||
-        target === "router" ||
         target === "router"
       ) {
         setView(target);
@@ -1830,8 +1828,7 @@ function bindEvents() {
         target === "kb" ||
         target === "dub" ||
         target === "restore" ||
-        target === "videogen" ||
-        target === "router"
+        target === "videogen"
       ) {
         setView(target);
       }
@@ -1865,7 +1862,8 @@ function bindEvents() {
   });
 
   byId("topbar-crawl-pill").addEventListener("click", () => {
-    openUnifiedJobs("web");
+    setView("kb");
+    setKBSubTab("web");
   });
 
   document.querySelectorAll("#kb-subnav .kb-subtab").forEach((btn) => {
@@ -7507,8 +7505,7 @@ function renderVideoGenOutputs() {
         banner,
         el("span", null, `🎥 Rendering "${top.title}": ${Math.round(top.percent || 0)}% — ${top.message || ""}`),
         el("div", { style: "display:flex;gap:6px;" },
-          el("button", { type: "button", className: "btn btn-sm btn-danger", onClick: () => void api.cancelVideoGenJob(top.id).then(() => loadVideoGenView(true)) }, "⏹ Stop"),
-          el("button", { type: "button", className: "btn btn-sm btn-secondary", onClick: () => openUnifiedJobs("videogen") }, "⚙ Settings & Jobs →")
+          el("button", { type: "button", className: "btn btn-sm btn-danger", onClick: () => void api.cancelVideoGenJob(top.id).then(() => loadVideoGenView(true)) }, "⏹ Stop")
         )
       );
     } else {
