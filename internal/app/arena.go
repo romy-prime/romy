@@ -98,9 +98,61 @@ type ArenaCandidateScore struct {
 	Notes       string             `json:"notes,omitempty"`
 }
 
+type ArenaPrompt struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Prompt string `json:"prompt"`
+	Rubric string `json:"rubric"`
+}
+
+type ArenaRunResult struct {
+	Candidate     ArenaCandidate `json:"candidate"`
+	PromptID      string         `json:"prompt_id"`
+	PromptName    string         `json:"prompt_name"`
+	Prompt        string         `json:"prompt"`
+	Rubric        string         `json:"rubric"`
+	Response      string         `json:"response,omitempty"`
+	ElapsedMS     int64          `json:"elapsed_ms"`
+	FinishReason  string         `json:"finish_reason,omitempty"`
+	Usage         map[string]int64 `json:"usage,omitempty"`
+	Error         string         `json:"error,omitempty"`
+	OK            bool           `json:"ok"`
+}
+
+type ArenaRun struct {
+	ID         string              `json:"id"`
+	Role       string              `json:"role"`
+	StartedAt  time.Time           `json:"started_at"`
+	FinishedAt time.Time           `json:"finished_at"`
+	Candidates []ArenaCandidate    `json:"candidates"`
+	Prompts    []ArenaPrompt       `json:"prompts"`
+	Results    []ArenaRunResult    `json:"results"`
+}
+
+type ArenaRunReport struct {
+	SchemaVersion  int            `json:"schema_version"`
+	HiveStatus     ArenaHiveStatus `json:"hive_status"`
+	Snapshot       ArenaSnapshot  `json:"snapshot"`
+	Run            ArenaRun       `json:"run"`
+	EvidenceDigest string         `json:"evidence_digest,omitempty"`
+}
+
+type ArenaStoredRun struct {
+	RunID                 string    `json:"run_id"`
+	SnapshotID            string    `json:"snapshot_id"`
+	SnapshotFingerprint   string    `json:"snapshot_fingerprint"`
+	EvidenceDigest        string    `json:"evidence_digest"`
+	StoredAt              time.Time `json:"stored_at"`
+	Role                  string    `json:"role"`
+	CandidateIDs          []string  `json:"candidate_ids"`
+	ResultCount           int       `json:"result_count"`
+}
+
 type ArenaScorecard struct {
 	SchemaVersion          int                    `json:"schema_version"`
 	ID                     string                 `json:"id"`
+	RunID                  string                 `json:"run_id"`
+	EvidenceDigest         string                 `json:"evidence_digest"`
 	SnapshotID             string                 `json:"snapshot_id"`
 	SnapshotFingerprint    string                 `json:"snapshot_fingerprint"`
 	ReviewedAt             time.Time              `json:"reviewed_at"`
