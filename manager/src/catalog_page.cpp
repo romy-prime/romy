@@ -2067,3 +2067,369 @@ void CatalogPage::searchOllamaLibrary()
     statusLabel_->setText(tr("Searching the Ollama Library for '%1'…").arg(query));
     api_->getJson(QStringLiteral("catalog/ollama/search"), params);
 }
+
+
+void CatalogPage::refreshArenaCandidates()
+{
+    if (!arenaCandidatesTable_) return;
+    arenaCandidatesTable_->setRowCount(0);
+    for (const QJsonValue &value : installedRows_) {
+        const QJsonObject installed = value.toObject();
+        const QString modelId = installed.value(QStringLiteral("model_id")).toString();
+        const QString modelName = installed.value(QStringLiteral("name")).toString(modelId);
+        const QString provider = installed.value(QStringLiteral("provider")).toString();
+        if (modelId.isEmpty()) continue;
+
+        QStringList backendIds;
+        for (const QJsonValue &idValue : installed.value(QStringLiteral("consumer_backend_ids")).toArray())
+            if (!idValue.toString().isEmpty()) backendIds.append(idValue.toString());
+        if (backendIds.isEmpty()) {
+            const QString fallback = installed.value(QStringLiteral("delete_backend_id")).toString();
+            if (!fallback.isEmpty()) backendIds.append(fallback);
+        }
+
+        for (const QString &backendId : backendIds) {
+            QString pipeName = backendId;
+            for (const QJsonValue &backendValue : backends_) {
+                const QJsonObject backend = backendValue.toObject();
+                if (backend.value(QStringLiteral("id")).toString() == backendId) {
+                    pipeName = backend.value(QStringLiteral("display_label")).toString(
+                        backend.value(QStringLiteral("name")).toString(backendId));
+                    break;
+                }
+            }
+
+            const int row = arenaCandidatesTable_->rowCount();
+            arenaCandidatesTable_->insertRow(row);
+            auto *include = new QTableWidgetItem;
+            include->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+            include->setCheckState(Qt::Unchecked);
+            include->setToolTip(tr("Include this exact installed model copy in the comparison."));
+            include->setData(Qt::UserRole, QJsonDocument(QJsonObject{
+                {QStringLiteral("backend_id"), backendId},
+                {QStringLiteral("provider"), provider},
+                {QStringLiteral("model_id"), modelId},
+                {QStringLiteral("name"), modelName},
+                {QStringLiteral("size_bytes"), installed.value(QStringLiteral("size_bytes"))}
+            }).toJson(QJsonDocument::Compact));
+            arenaCandidatesTable_->setItem(row, 0, include);
+            arenaCandidatesTable_->setItem(row, 1, roItem(modelName));
+            arenaCandidatesTable_->setItem(row, 2, roItem(provider + QStringLiteral(" · ") + pipeName));
+            arenaCandidatesTable_->setItem(row, 3, roItem(fmtSize(installed.value(QStringLiteral("size_bytes")).toDouble())));
+        }
+    }
+    arenaStatusLabel_->setText(tr("%1 installed model copy/copies available for comparison. Select at least two.")
+        .arg(arenaCandidatesTable_->rowCount()));
+    arenaRunButton_->setEnabled(!arenaRunActive_ && arenaCandidatesTable_->rowCount() >= 2);
+}
+
+void CatalogPage::refreshArenaReviewStatus()
+{
+    if (!api_ || !arenaStatusLabel_) return;
+    arenaStatusLabel_->setText(tr("Reading hive status and checking whether an external review scorecard is current…"));
+    api_->getJson(QStringLiteral("arena/review/status"));
+}
+
+void CatalogPage::startArenaRun()
+{
+    if (!api_ || arenaRunActive_) return;
+
+    QJsonArray selected;
+    for (int row = 0; row < arenaCandidatesTable_->rowCount(); ++row) {
+        const QTableWidgetItem *check = arenaCandidatesTable_->item(row, 0);
+        if (!check || check->checkState() != Qt::Checked) continue;
+        const QByteArray raw = check->data(Qt::UserRole).toByteArray();
+        const QJsonDocument doc = QJsonDocument::fromJson(raw);
+        if (doc.isObject()) selected.append(doc.object());
+    }
+    if (selected.size() < 2) {
+        QMessageBox::information(this, tr("Model Arena"),
+            tr("Select at least two installed model copies to compare."));
+        return;
+    }
+    if (selected.size() > 10) {
+        QMessageBox::information(this, tr("Model Arena"),
+            tr("A single shootout is limited to ten model copies so each receives the same bounded test set. Run another comparison for the remaining models."));
+        return;
+    }
+
+    arenaRole_ = arenaRoleCombo_->currentData().toString();
+    arenaPrompts_ = arenaPromptsForRole(arenaRole_);
+    if (arenaPrompts_.isEmpty()) return;
+    arenaQueue_ = selected;
+    arenaRunResults_ = QJsonArray();
+    arenaRunStartedAt_ = QDateTime::currentDateTimeUtc();
+    arenaRunId_.clear();
+    arenaCandidateIndex_ = 0;
+    arenaPromptIndex_ = 0;
+    arenaFinishedCalls_ = 0;
+    arenaTotalCalls_ = 0;
+    arenaSnapshot_ = {};
+    arenaRunActive_ = true;
+    arenaSnapshotPending_ = true;
+    arenaPendingEndpoint_.clear();
+    arenaRunButton_->setEnabled(false);
+    arenaExportButton_->setEnabled(false);
+    arenaProgress_->setValue(0);
+    arenaProgress_->setVisible(true);
+    arenaStatusLabel_->setText(tr("Capturing hive status before running models. No model tests have started yet."));
+    arenaResultsView_->clear();
+    arenaResultsView_->appendPlainText(tr("STEP 1 · Capturing the live hive configuration…"));
+    api_->getJson(QStringLiteral("arena/snapshot"));
+}
+
+void CatalogPage::runNextArenaPrompt()
+{
+    if (!arenaRunActive_ || !api_) return;
+    if (arenaCandidateIndex_ >= arenaQueue_.size()) {
+        finishArenaRun();
+        return;
+    }
+    if (arenaPromptIndex_ >= arenaPrompts_.size()) {
+        ++arenaCandidateIndex_;
+        arenaPromptIndex_ = 0;
+        runNextArenaPrompt();
+        return;
+    }
+
+    const QJsonObject candidate = arenaQueue_.at(arenaCandidateIndex_).toObject();
+    const QJsonObject prompt = arenaPrompts_.at(arenaPromptIndex_).toObject();
+    const QString backendId = candidate.value(QStringLiteral("backend_id")).toString();
+    const QString modelId = candidate.value(QStringLiteral("model_id")).toString();
+    if (backendId.isEmpty() || modelId.isEmpty()) {
+        handleArenaFailure(QString(), tr("An Arena candidate has no backend or model identifier."));
+        return;
+    }
+
+    const QString encodedBackend = QString::fromUtf8(QUrl::toPercentEncoding(backendId));
+    arenaPendingEndpoint_ = QStringLiteral("connectors/") + encodedBackend + QStringLiteral("/inference/chat");
+    QJsonArray messages;
+    messages.append(QJsonObject{
+        {QStringLiteral("role"), QStringLiteral("system")},
+        {QStringLiteral("content"),
+         QStringLiteral("You are taking a standardized model evaluation. Follow the user's prompt exactly. Do not mention the evaluation or its rubric. Do not invent facts. Return the answer only in the format requested.") }
+    });
+    messages.append(QJsonObject{
+        {QStringLiteral("role"), QStringLiteral("user")},
+        {QStringLiteral("content"), prompt.value(QStringLiteral("prompt")).toString()}
+    });
+
+    QJsonObject request{
+        {QStringLiteral("model"), modelId},
+        {QStringLiteral("messages"), messages},
+        {QStringLiteral("temperature"), 0.1},
+        {QStringLiteral("top_p"), 0.9},
+        {QStringLiteral("max_tokens"), arenaRole_ == QStringLiteral("coding") ? 1400 : 900}
+    };
+    arenaStatusLabel_->setText(
+        tr("Testing %1 · %2 · %3/%4")
+            .arg(candidate.value(QStringLiteral("name")).toString(modelId),
+                 prompt.value(QStringLiteral("name")).toString())
+            .arg(arenaFinishedCalls_ + 1).arg(arenaTotalCalls_));
+    arenaRequestTimer_.start();
+    api_->postJson(arenaPendingEndpoint_, request);
+}
+
+void CatalogPage::handleArenaResponse(const QString &endpoint, const QJsonObject &response)
+{
+    Q_UNUSED(endpoint);
+    const QJsonObject result = response.value(QStringLiteral("result")).toObject();
+    const QJsonObject candidate = arenaQueue_.at(arenaCandidateIndex_).toObject();
+    const QJsonObject prompt = arenaPrompts_.at(arenaPromptIndex_).toObject();
+    const QJsonObject message = result.value(QStringLiteral("message")).toObject();
+    const QString answer = message.value(QStringLiteral("content")).toString(
+        result.value(QStringLiteral("output")).toString(result.value(QStringLiteral("text")).toString()));
+    const QJsonObject usage = result.value(QStringLiteral("usage")).toObject();
+
+    QJsonObject record{
+        {QStringLiteral("candidate"), candidate},
+        {QStringLiteral("prompt_id"), prompt.value(QStringLiteral("id"))},
+        {QStringLiteral("prompt_name"), prompt.value(QStringLiteral("name"))},
+        {QStringLiteral("prompt"), prompt.value(QStringLiteral("prompt"))},
+        {QStringLiteral("rubric"), prompt.value(QStringLiteral("rubric"))},
+        {QStringLiteral("response"), answer},
+        {QStringLiteral("elapsed_ms"), static_cast<qint64>(arenaRequestTimer_.elapsed())},
+        {QStringLiteral("finish_reason"), result.value(QStringLiteral("finish_reason"))},
+        {QStringLiteral("usage"), usage},
+        {QStringLiteral("ok"), !answer.trimmed().isEmpty()}
+    };
+    arenaRunResults_.append(record);
+    arenaResultsView_->appendPlainText(
+        QStringLiteral("[%1] %2 · %3 · %4 ms · %5 prompt token(s) / %6 completion token(s)")
+            .arg(candidate.value(QStringLiteral("name")).toString(),
+                 prompt.value(QStringLiteral("name")).toString())
+            .arg(arenaRequestTimer_.elapsed())
+            .arg(usage.value(QStringLiteral("prompt_tokens")).toInt())
+            .arg(usage.value(QStringLiteral("completion_tokens")).toInt()));
+    arenaResultsView_->appendPlainText(answer.left(6000));
+    arenaResultsView_->appendPlainText(QString(72, QLatin1Char('—')));
+
+    ++arenaFinishedCalls_;
+    arenaProgress_->setValue(arenaTotalCalls_ > 0 ? (arenaFinishedCalls_ * 100) / arenaTotalCalls_ : 0);
+    ++arenaPromptIndex_;
+    runNextArenaPrompt();
+}
+
+void CatalogPage::handleArenaFailure(const QString &endpoint, const QString &message)
+{
+    Q_UNUSED(endpoint);
+    QJsonObject candidate;
+    QJsonObject prompt;
+    if (arenaCandidateIndex_ < arenaQueue_.size()) candidate = arenaQueue_.at(arenaCandidateIndex_).toObject();
+    if (arenaPromptIndex_ < arenaPrompts_.size()) prompt = arenaPrompts_.at(arenaPromptIndex_).toObject();
+    arenaRunResults_.append(QJsonObject{
+        {QStringLiteral("candidate"), candidate},
+        {QStringLiteral("prompt_id"), prompt.value(QStringLiteral("id"))},
+        {QStringLiteral("prompt_name"), prompt.value(QStringLiteral("name"))},
+        {QStringLiteral("prompt"), prompt.value(QStringLiteral("prompt"))},
+        {QStringLiteral("rubric"), prompt.value(QStringLiteral("rubric"))},
+        {QStringLiteral("elapsed_ms"), static_cast<qint64>(arenaRequestTimer_.elapsed())},
+        {QStringLiteral("error"), message},
+        {QStringLiteral("ok"), false}
+    });
+    arenaResultsView_->appendPlainText(
+        tr("[FAILED] %1 · %2 · %3").arg(candidate.value(QStringLiteral("name")).toString(),
+            prompt.value(QStringLiteral("name")).toString(), message));
+    ++arenaFinishedCalls_;
+    arenaProgress_->setValue(arenaTotalCalls_ > 0 ? (arenaFinishedCalls_ * 100) / arenaTotalCalls_ : 0);
+    ++arenaPromptIndex_;
+    runNextArenaPrompt();
+}
+
+void CatalogPage::finishArenaRun()
+{
+    arenaRunActive_ = false;
+    arenaSnapshotPending_ = false;
+    arenaPendingEndpoint_.clear();
+    arenaRunButton_->setEnabled(true);
+    arenaExportButton_->setEnabled(!arenaRunResults_.isEmpty());
+    arenaProgress_->setValue(100);
+    arenaRunId_ = arenaSnapshot_.value(QStringLiteral("snapshot_id")).toString()
+        + QStringLiteral("-") + arenaRunStartedAt_.toString(QStringLiteral("yyyyMMddTHHmmssZ"));
+    arenaResultsView_->appendPlainText(tr("RUN COMPLETE · %1 result(s). Export the evidence package and bring it here for independent review.")
+        .arg(arenaRunResults_.size()));
+    arenaStatusLabel_->setText(
+        tr("Tests complete · %1 model copies · %2 requests · no assignments were changed.")
+            .arg(arenaQueue_.size()).arg(arenaRunResults_.size()));
+    refreshArenaReviewStatus();
+}
+
+void CatalogPage::exportArenaReport()
+{
+    if (arenaSnapshot_.isEmpty() || arenaRunResults_.isEmpty()) return;
+    const QString defaultName = QStringLiteral("romy-arena-%1.json")
+        .arg(QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmss")));
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("Export Arena evidence package"), defaultName,
+        tr("JSON evidence package (*.json)"));
+    if (path.isEmpty()) return;
+
+    QJsonObject run{
+        {QStringLiteral("id"), arenaRunId_},
+        {QStringLiteral("role"), arenaRole_},
+        {QStringLiteral("started_at"), arenaRunStartedAt_.toString(Qt::ISODateWithMs)},
+        {QStringLiteral("finished_at"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
+        {QStringLiteral("candidates"), arenaQueue_},
+        {QStringLiteral("prompts"), arenaPrompts_},
+        {QStringLiteral("results"), arenaRunResults_}
+    };
+    QJsonObject report{
+        {QStringLiteral("schema_version"), 1},
+        {QStringLiteral("hive_status"), arenaSnapshot_.value(QStringLiteral("hive_status"))},
+        {QStringLiteral("snapshot"), arenaSnapshot_},
+        {QStringLiteral("run"), run}
+    };
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        QMessageBox::warning(this, tr("Export Arena evidence"),
+            tr("Cannot write %1: %2").arg(path, file.errorString()));
+        return;
+    }
+    const QByteArray bytes = QJsonDocument(report).toJson(QJsonDocument::Indented);
+    if (file.write(bytes) != bytes.size() || !file.commit()) {
+        QMessageBox::warning(this, tr("Export Arena evidence"),
+            tr("Could not commit the evidence package: %1").arg(file.errorString()));
+        return;
+    }
+    arenaStatusLabel_->setText(tr("Evidence package exported: %1").arg(path));
+}
+
+void CatalogPage::importArenaScorecard()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Import external Arena scorecard"), QString(),
+        tr("Arena scorecard (*.json);;JSON files (*.json)"));
+    if (path.isEmpty()) return;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, tr("Import Arena scorecard"), file.errorString());
+        return;
+    }
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseError);
+    file.close();
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        QMessageBox::warning(this, tr("Import Arena scorecard"),
+            tr("The selected file is not a valid JSON scorecard."));
+        return;
+    }
+    const QJsonObject outer = doc.object();
+    const QJsonObject card = outer.value(QStringLiteral("scorecard")).isObject()
+        ? outer.value(QStringLiteral("scorecard")).toObject() : outer;
+    const QString snapshotId = card.value(QStringLiteral("snapshot_id")).toString();
+    const QString summary = card.value(QStringLiteral("summary")).toString();
+    if (snapshotId.isEmpty() || summary.isEmpty()) {
+        QMessageBox::warning(this, tr("Import Arena scorecard"),
+            tr("The scorecard must include snapshot_id and summary."));
+        return;
+    }
+    if (QMessageBox::question(this, tr("Confirm external review"),
+            tr("Import this independent review into Romy?
+
+Hive snapshot: %1
+
+%2
+
+Romy will verify that the scorecard matches the current hardware, pipes, runtimes, installed model copies and assignments. A stale or incomplete review will be refused.")
+                .arg(snapshotId, summary),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
+
+    api_->postJson(QStringLiteral("arena/scorecards/import"), QJsonObject{
+        {QStringLiteral("approved"), true},
+        {QStringLiteral("scorecard"), card}
+    });
+    arenaStatusLabel_->setText(tr("Submitting the reviewed scorecard to Core for snapshot and candidate verification…"));
+}
+
+void CatalogPage::applyArenaRecommendations()
+{
+    if (arenaLatestScorecard_.isEmpty()) return;
+    const QJsonObject recommendations = arenaLatestScorecard_
+        .value(QStringLiteral("recommended_assignments")).toObject();
+    if (recommendations.isEmpty()) {
+        QMessageBox::information(this, tr("No recommendations to apply"),
+            tr("This scorecard has no explicit capability assignments."));
+        return;
+    }
+    QStringList lines;
+    for (auto it = recommendations.constBegin(); it != recommendations.constEnd(); ++it)
+        lines.append(QStringLiteral("%1  ←  %2").arg(it.key(), it.value().toString()));
+    const QString cardId = arenaLatestScorecard_.value(QStringLiteral("id")).toString();
+    if (QMessageBox::question(this, tr("Apply reviewed model recommendations"),
+            tr("Apply all recommendations from the current independent scorecard?
+
+%1
+
+Core will re-check each installed model and commit the complete assignment set in one transaction. If the hive changed or any candidate is missing, nothing will be changed.")
+                .arg(lines.join(QStringLiteral("
+"))),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
+    api_->postJson(QStringLiteral("arena/scorecards/apply"), QJsonObject{
+        {QStringLiteral("approved"), true},
+        {QStringLiteral("scorecard_id"), cardId},
+        {QStringLiteral("assignments"), recommendations}
+    });
+    arenaApplyButton_->setEnabled(false);
+    arenaStatusLabel_->setText(tr("Applying only the explicit recommendations in the imported scorecard…"));
+}
+
