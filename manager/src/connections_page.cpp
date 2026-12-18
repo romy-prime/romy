@@ -826,11 +826,11 @@ void ConnectionsPage::showCredentials(const QJsonObject &response)
 
         auto *actions = new QHBoxLayout;
         if (isWireGuard && isOutboundPoolInterface(endpoint)) {
-            auto *connect = new QPushButton(tr("Connect route"), card);
-            connect->setObjectName(QStringLiteral("secondaryBtn"));
-            connect(connect, &QPushButton::clicked, this,
-                    [this, endpoint, connect]() { connectInterface(endpoint, connect); });
-            actions->addWidget(connect);
+            auto *connectButton = new QPushButton(tr("Connect route"), card);
+            connectButton->setObjectName(QStringLiteral("secondaryBtn"));
+            connect(connectButton, &QPushButton::clicked, this,
+                    [this, endpoint, connectButton]() { connectInterface(endpoint, connectButton); });
+            actions->addWidget(connectButton);
         }
         auto *test = new QPushButton(tr("Test connection"), card);
         test->setObjectName(QStringLiteral("secondaryBtn"));
