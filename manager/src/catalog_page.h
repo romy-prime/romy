@@ -30,7 +30,10 @@ private:
 
     void populateCatalog();
     void populateTargetPipes();
+    void populateFunctionOptions();
     void updateActionButtons();
+    void assignSelectedModelToFunction();
+    void clearSelectedModelFunction();
     void installSelectedItem();
     void cancelSelectedDownload();
     void requestCoachReview();
@@ -57,6 +60,9 @@ private:
     QLineEdit *filterEdit_ = nullptr;
     QLabel *targetPipeLabel_ = nullptr;
     QComboBox *targetPipeCombo_ = nullptr;
+    QComboBox *functionCombo_ = nullptr;
+    QPushButton *assignModelButton_ = nullptr;
+    QPushButton *clearFunctionButton_ = nullptr;
     QTableWidget *catalogTable_ = nullptr;
     QPushButton *installCatalogButton_ = nullptr;
     QPushButton *cancelDownloadButton_ = nullptr;
@@ -70,6 +76,10 @@ private:
     QJsonArray livePipes_;
     QJsonArray libraryResults_;
     QJsonArray installedRows_;
+    QJsonArray pipelineEvaluations_;
+    QJsonArray pipelinePairings_;
+    QJsonArray functionCapabilities_;
+    QJsonObject assignments_;
     QJsonArray modelInventoryBackends_;
     QJsonArray backends_;
     QJsonArray providers_;
