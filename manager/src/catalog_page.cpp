@@ -605,6 +605,30 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         return;
     }
 
+    if (endpoint == QStringLiteral("arena/runs")) {
+        const QString digest = response.value(QStringLiteral("run")).toObject()
+            .value(QStringLiteral("evidence_digest")).toString();
+        if (digest.isEmpty() || arenaPendingExport_.isEmpty() || arenaPendingExportPath_.isEmpty()) {
+            arenaStatusLabel_->setText(tr("Core registered the run but did not return an evidence digest; no report file was written."));
+            arenaExportButton_->setEnabled(true);
+            return;
+        }
+        QJsonObject report = arenaPendingExport_;
+        report.insert(QStringLiteral("evidence_digest"), digest);
+        QSaveFile file(arenaPendingExportPath_);
+        const QByteArray bytes = QJsonDocument(report).toJson(QJsonDocument::Indented);
+        if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+            arenaStatusLabel_->setText(tr("Arena run registered, but the evidence file could not be saved: %1").arg(file.errorString()));
+            arenaExportButton_->setEnabled(true);
+        } else {
+            arenaStatusLabel_->setText(tr("Hive snapshot and run evidence registered by Core. Evidence package saved: %1").arg(arenaPendingExportPath_));
+            arenaExportButton_->setEnabled(false);
+        }
+        arenaPendingExport_ = {};
+        arenaPendingExportPath_.clear();
+        return;
+    }
+
     if (endpoint == QStringLiteral("arena/review/status")) {
         const QJsonObject review = response.value(QStringLiteral("review")).toObject();
         const QString state = review.value(QStringLiteral("state")).toString(QStringLiteral("missing"));
@@ -857,6 +881,14 @@ void CatalogPage::handleFailure(const QString &endpoint, const QString &message)
         arenaRunActive_ = false;
         arenaRunButton_->setEnabled(true);
         arenaStatusLabel_->setText(tr("Could not capture a complete hive snapshot: %1").arg(message));
+        return;
+    }
+    if (endpoint == QStringLiteral("arena/runs")) {
+        arenaPendingExport_ = {};
+        arenaPendingExportPath_.clear();
+        arenaExportButton_->setEnabled(true);
+        arenaStatusLabel_->setText(tr("Core refused to register this Arena evidence package: %1").arg(message));
+        QMessageBox::warning(this, tr("Arena evidence not registered"), message);
         return;
     }
     if (endpoint == QStringLiteral("arena/review/status")) {
@@ -2259,6 +2291,7 @@ void CatalogPage::handleArenaResponse(const QString &endpoint, const QJsonObject
         {QStringLiteral("elapsed_ms"), static_cast<qint64>(arenaRequestTimer_.elapsed())},
         {QStringLiteral("finish_reason"), result.value(QStringLiteral("finish_reason"))},
         {QStringLiteral("usage"), usage},
+        {QStringLiteral("error"), answer.trimmed().isEmpty() ? tr("Model returned no assistant text.") : QString()},
         {QStringLiteral("ok"), !answer.trimmed().isEmpty()}
     };
     arenaRunResults_.append(record);
@@ -2324,7 +2357,7 @@ void CatalogPage::finishArenaRun()
 
 void CatalogPage::exportArenaReport()
 {
-    if (arenaSnapshot_.isEmpty() || arenaRunResults_.isEmpty()) return;
+    if (arenaSnapshot_.isEmpty() || arenaRunResults_.isEmpty() || !api_) return;
     const QString defaultName = QStringLiteral("romy-arena-%1.json")
         .arg(QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmss")));
     const QString path = QFileDialog::getSaveFileName(
@@ -2347,19 +2380,11 @@ void CatalogPage::exportArenaReport()
         {QStringLiteral("snapshot"), arenaSnapshot_},
         {QStringLiteral("run"), run}
     };
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly)) {
-        QMessageBox::warning(this, tr("Export Arena evidence"),
-            tr("Cannot write %1: %2").arg(path, file.errorString()));
-        return;
-    }
-    const QByteArray bytes = QJsonDocument(report).toJson(QJsonDocument::Indented);
-    if (file.write(bytes) != bytes.size() || !file.commit()) {
-        QMessageBox::warning(this, tr("Export Arena evidence"),
-            tr("Could not commit the evidence package: %1").arg(file.errorString()));
-        return;
-    }
-    arenaStatusLabel_->setText(tr("Evidence package exported: %1").arg(path));
+    arenaPendingExport_ = report;
+    arenaPendingExportPath_ = path;
+    arenaExportButton_->setEnabled(false);
+    arenaStatusLabel_->setText(tr("Registering the complete prompt/response evidence with Core and verifying that the hive has not changed…"));
+    api_->postJson(QStringLiteral("arena/runs"), report);
 }
 
 void CatalogPage::importArenaScorecard()
