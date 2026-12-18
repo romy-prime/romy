@@ -88,6 +88,11 @@ type PipelineExecuteRequest struct {
 
 // PipelineExecuteResponse returns normalized output together with the exact
 // connector and model Core selected.
+type AgentJobReference struct {
+	ID        string `json:"id"`
+	StatusURL string `json:"status_url"`
+}
+
 type PipelineExecuteResponse struct {
 	PipelineID      string                      `json:"pipeline_id"`
 	OperationID     string                      `json:"operation_id"`
@@ -106,6 +111,7 @@ type PipelineExecuteResponse struct {
 	FinishReason    string                      `json:"finish_reason,omitempty"`
 	Usage           *connectors.GenerateUsage   `json:"usage,omitempty"`
 	Research        *TopicResearchResult         `json:"research,omitempty"`
+	AgentJob        *AgentJobReference           `json:"agent_job,omitempty"`
 }
 
 var builtinPipelines = []PipelineDefinition{

@@ -734,31 +734,38 @@ func (s *Server) startTopicResearchFromPrompt(ctx context.Context, request app.P
 	if strings.EqualFold(strings.TrimSpace(request.WebMode), "off") {
 		return app.PipelineExecuteResponse{}, true, fmt.Errorf("live research was not run because web mode is off; enable WebBridge to search and crawl sources")
 	}
+	if err := ctx.Err(); err != nil {
+		return app.PipelineExecuteResponse{}, true, err
+	}
 
-	researchCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
-	defer cancel()
-	result, err := s.app.StartTopicResearch(researchCtx, topic)
+	// Conversation research must enter the same durable Think/Know/Act/Verify/Learn
+	// runner as POST /agent/run. Merely queueing source crawls here left Face chat
+	// with an acknowledgement while no agent ever synthesized, verified or learned.
+	job, err := s.app.StartAgentJob(app.AgentRunRequest{
+		Goal: prompt,
+		SessionID: request.SessionID,
+	})
 	if err != nil {
 		return app.PipelineExecuteResponse{}, true, err
 	}
-	message := result.Acknowledgement()
+	statusURL := "/api/v1/jobs/" + job.ID
+	message := fmt.Sprintf("Romy queued a durable Think/Know/Act/Verify/Learn research run for %q. Source discovery, polite crawls, evidence synthesis, citation verification and Learn continue in the background. Job ID: %s. Progress and the finished result are available at %s.", topic, job.ID, statusURL)
 	chatMessage := connectors.ChatMessage{Role: "assistant", Content: message}
 	return app.PipelineExecuteResponse{
-		PipelineID:      "knowledge.research",
-		OperationID:     "knowledge.research",
+		PipelineID:      "agent.run",
+		OperationID:     "agent.run",
 		BackendID:       "romy-core",
-		Provider:        "webbridge+romy-know",
-		Model:           "WebBridge search + polite crawler",
+		Provider:        "romy-agent",
+		Model:           "Think/Know/Act/Verify/Learn",
 		SelectionMode:   "tool-execution",
-		SelectionReason: "Explicit research command executed by Romy Core; source crawls queued and tracked as jobs",
+		SelectionReason: "Explicit research command submitted to the durable agent runner; work continues independently of the chat request.",
 		Output:          message,
 		Message:         &chatMessage,
 		Done:            true,
 		FinishReason:    "stop",
-		Research:        &result,
+		AgentJob:        &app.AgentJobReference{ID: job.ID, StatusURL: statusURL},
 	}, true, nil
 }
-
 func (s *Server) executePipeline(w http.ResponseWriter, r *http.Request) {
 	var request app.PipelineExecuteRequest
 	if err := decodeBody(w, r, &request); err != nil {
