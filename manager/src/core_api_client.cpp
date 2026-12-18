@@ -280,6 +280,14 @@ void CoreApiClient::sendJsonRequest(const QByteArray &method, const QString &end
         timeoutMs = 60000;
     } else if (endpoint == QStringLiteral("router/plan")) {
         timeoutMs = 105000;
+    } else if (endpoint == QStringLiteral("arena/snapshot")
+               || endpoint == QStringLiteral("arena/review/status")
+               || endpoint == QStringLiteral("arena/scorecards/import")
+               || endpoint == QStringLiteral("arena/scorecards/apply")) {
+        timeoutMs = 90000;
+    } else if (endpoint.contains(QStringLiteral("/inference/chat"))
+               || endpoint.contains(QStringLiteral("/inference/generate"))) {
+        timeoutMs = 6 * 60 * 1000;
     } else if (endpoint.endsWith(QStringLiteral("/start"))) {
         // Core waits for the managed provider endpoint to pass its readiness check.
         timeoutMs = 30000;
