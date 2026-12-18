@@ -487,9 +487,6 @@ async function refreshAll() {
   if (state.view === "kb") {
     await loadKBControlCenterData();
   }
-  if (state.view === "connections") {
-    await loadConnectionsData();
-  }
 }
 
 /* ==================== STUDIO & PIPELINES VIEW ==================== */
@@ -2908,7 +2905,6 @@ function scheduleVisionJobsPollIfNeeded() {
 
 function renderKBControlCenter() {
   renderKBCCTopics();
-  renderKBCCCredentials();
   renderKBWebPreview();
   renderKBWebJobs();
   renderKBIntakeCapabilitiesAndVisionJobs();
