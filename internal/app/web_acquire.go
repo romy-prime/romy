@@ -468,6 +468,15 @@ func (s *Service) StartWebCrawl(req webacquire.CrawlRequest) (jobs.Job, error) {
 	if prof != nil {
 		transportDesc = fmt.Sprintf("%s (%s)", prof.Name, prof.Provider)
 	}
+	s.pullsMu.Lock()
+	if s.closing {
+		s.pullsMu.Unlock()
+		return jobs.Job{}, errors.New("Romy Core is shutting down; web crawl was not started")
+	}
+	if s.webCrawlSlots == nil {
+		s.webCrawlSlots = make(chan struct{}, maxConcurrentWebCrawls)
+	}
+	slots := s.webCrawlSlots
 	job, err := s.Jobs.Create(jobs.Job{
 		Type:    "knowledge.crawl",
 		Name:    fmt.Sprintf("Absorb %s -> %s", seedURL.Host, col),
@@ -476,24 +485,19 @@ func (s *Service) StartWebCrawl(req webacquire.CrawlRequest) (jobs.Job, error) {
 		Message: fmt.Sprintf("Preparing polite crawl (%s, max %d pages, %d–%dms jitter) via %s", normReq.Scope, normReq.MaxPages, normReq.MinDelayMS, normReq.MaxDelayMS, transportDesc),
 	})
 	if err != nil {
+		s.pullsMu.Unlock()
 		return jobs.Job{}, err
 	}
-
-	s.pullsMu.Lock()
-	if s.webCrawlSlots == nil {
-		s.webCrawlSlots = make(chan struct{}, maxConcurrentWebCrawls)
-	}
-	slots := s.webCrawlSlots
-	s.pullsMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-	s.pullsMu.Lock()
 	if s.pullCancels == nil {
 		s.pullCancels = make(map[string]context.CancelFunc)
 	}
+	s.pullWG.Add(1)
 	s.pullCancels[job.ID] = cancel
 	s.pullsMu.Unlock()
 
 	go func() {
+		defer s.pullWG.Done()
 		defer func() {
 			cancel()
 			s.pullsMu.Lock()
