@@ -9,6 +9,7 @@
 #include <QStringList>
 
 class QComboBox;
+class QDialog;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -33,6 +34,9 @@ private:
     void updateActionButtons();
     void assignModelToCapability(const QString &capabilityId);
     void clearModelAssignment(const QString &capabilityId);
+    void openLocalImportDialog();
+    void previewLocalImport();
+    void confirmLocalImport();
     void installSelectedItem();
     void cancelSelectedDownload();
     void searchOllamaLibrary();
@@ -50,6 +54,13 @@ private:
     QLabel *targetPipeLabel_ = nullptr;
     QComboBox *targetPipeCombo_ = nullptr;
     QTableWidget *catalogTable_ = nullptr;
+    QDialog *localImportDialog_ = nullptr;
+    QComboBox *localImportProvider_ = nullptr;
+    QLineEdit *localImportPath_ = nullptr;
+    QLineEdit *localImportSubdir_ = nullptr;
+    QLabel *localImportPreviewLabel_ = nullptr;
+    QPushButton *confirmLocalImportButton_ = nullptr;
+    QJsonObject localImportPreview_;
 
 
     QJsonObject hardwareProfile_;
