@@ -1,0 +1,532 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"romy/internal/advisor"
+	"romy/internal/config"
+	"romy/internal/hardware"
+	"romy/internal/modelcatalog"
+	"romy/internal/providers"
+	"romy/internal/runtimes"
+)
+
+const arenaSnapshotSchemaVersion = 1
+const arenaScorecardSchemaVersion = 1
+
+type ArenaHiveStatus struct {
+	GPUCount             int      `json:"gpu_count"`
+	DiscreteGPUCount     int      `json:"discrete_gpu_count"`
+	WorkingPipeCount     int      `json:"working_pipe_count"`
+	ManagedPipeCount     int      `json:"managed_pipe_count"`
+	EnabledPipeCount     int      `json:"enabled_pipe_count"`
+	StoppedPipeCount     int      `json:"stopped_pipe_count"`
+	FailedPipeCount      int      `json:"failed_pipe_count"`
+	InstalledModelCopies int      `json:"installed_model_copies"`
+	InventoryErrors      int      `json:"inventory_errors"`
+	CanBenchmark         bool     `json:"can_benchmark"`
+	Blockers             []string `json:"blockers"`
+}
+
+type ArenaBackendStatus struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Provider        string `json:"provider"`
+	Enabled         bool   `json:"enabled"`
+	Managed         bool   `json:"managed"`
+	ExecutionTarget string `json:"execution_target"`
+	TargetVerified  bool   `json:"target_verified"`
+	ComputeTag      string `json:"compute_tag,omitempty"`
+	State           string `json:"state"`
+}
+
+type ArenaCandidate struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Provider      string `json:"provider"`
+	BackendID     string `json:"backend_id"`
+	BackendName   string `json:"backend_name"`
+	ModelID       string `json:"model_id"`
+	ArtifactID    string `json:"artifact_id"`
+	ArtifactDigest string `json:"artifact_digest,omitempty"`
+	Format        string `json:"format,omitempty"`
+	SizeBytes     int64  `json:"size_bytes"`
+	Family        string `json:"family,omitempty"`
+	ParameterSize string `json:"parameter_size,omitempty"`
+	Quantization  string `json:"quantization,omitempty"`
+}
+
+type ArenaSnapshot struct {
+	SchemaVersion     int                      `json:"schema_version"`
+	SnapshotID        string                   `json:"snapshot_id"`
+	Fingerprint       string                   `json:"fingerprint"`
+	CapturedAt        time.Time                `json:"captured_at"`
+	// HiveStatus is deliberately first: reviewers see the live hive before
+	// model results or rankings.
+	HiveStatus        ArenaHiveStatus          `json:"hive_status"`
+	Hardware          hardware.Report          `json:"hardware"`
+	HardwareProfile   advisor.HardwareProfile  `json:"hardware_profile"`
+	Pipes             []advisor.LivePipe       `json:"pipes"`
+	Backends          []ArenaBackendStatus     `json:"backends"`
+	Runtime           runtimes.Snapshot        `json:"runtime"`
+	Providers         []providers.Info         `json:"providers"`
+	InstalledModels   modelcatalog.Snapshot    `json:"installed_models"`
+	Assignments       map[string]config.Assignment `json:"assignments"`
+	Candidates        []ArenaCandidate         `json:"candidates"`
+	Complete          bool                     `json:"complete"`
+}
+
+type ArenaCandidateScore struct {
+	CandidateID string             `json:"candidate_id"`
+	Role        string             `json:"role"`
+	Scores      map[string]float64 `json:"scores"`
+	Overall     float64            `json:"overall"`
+	Strengths   []string           `json:"strengths,omitempty"`
+	Weaknesses  []string           `json:"weaknesses,omitempty"`
+	Notes       string             `json:"notes,omitempty"`
+}
+
+type ArenaScorecard struct {
+	SchemaVersion          int                    `json:"schema_version"`
+	ID                     string                 `json:"id"`
+	SnapshotID             string                 `json:"snapshot_id"`
+	SnapshotFingerprint    string                 `json:"snapshot_fingerprint"`
+	ReviewedAt             time.Time              `json:"reviewed_at"`
+	Evaluator              string                 `json:"evaluator"`
+	Summary                string                 `json:"summary"`
+	CandidateScores        []ArenaCandidateScore  `json:"candidate_scores"`
+	RecommendedAssignments map[string]string     `json:"recommended_assignments,omitempty"`
+	Conditions             []string               `json:"conditions,omitempty"`
+}
+
+type ArenaReviewStatus struct {
+	State          string          `json:"state"` // missing, fresh, stale, blocked
+	Reason         string          `json:"reason,omitempty"`
+	LatestScorecard *ArenaScorecard `json:"latest_scorecard,omitempty"`
+	CurrentSnapshot ArenaSnapshot  `json:"current_snapshot"`
+}
+
+type arenaGPUIdentity struct {
+	ID             string `json:"id"`
+	VendorID       string `json:"vendor_id,omitempty"`
+	DeviceID       string `json:"device_id,omitempty"`
+	Vendor         string `json:"vendor,omitempty"`
+	Driver         string `json:"driver,omitempty"`
+	Role           string `json:"role"`
+	RuntimeName    string `json:"runtime_name,omitempty"`
+	VRAMTotalBytes uint64 `json:"vram_total_bytes,omitempty"`
+}
+
+type arenaPipeIdentity struct {
+	BackendID  string   `json:"backend_id"`
+	Provider   string   `json:"provider"`
+	ComputeTag string   `json:"compute_tag"`
+	State      string   `json:"state"`
+	Managed    bool     `json:"managed"`
+	Enabled    bool     `json:"enabled"`
+	Models     []string `json:"models,omitempty"`
+}
+
+type arenaRuntimeIdentity struct {
+	BackendID  string `json:"backend_id"`
+	Provider   string `json:"provider"`
+	Management string `json:"management"`
+	State      string `json:"state"`
+	AutoStart  bool   `json:"auto_start"`
+}
+
+type arenaModelIdentity struct {
+	EntryID      string                 `json:"entry_id"`
+	Name         string                 `json:"name"`
+	Family       string                 `json:"family,omitempty"`
+	Artifact     modelcatalog.Artifact  `json:"artifact"`
+}
+
+// CaptureArenaSnapshot puts the current hive status ahead of the installed-model
+// inventory and the model-run evidence. It is a read-only observation.
+func (s *Service) CaptureArenaSnapshot(ctx context.Context) (ArenaSnapshot, error) {
+	if s == nil {
+		return ArenaSnapshot{}, errors.New("Romy Core service is not initialized")
+	}
+	if ctx == nil {
+		return ArenaSnapshot{}, errors.New("Arena snapshot context is required")
+	}
+
+	cfg := s.Config.Snapshot()
+	hw := s.Hardware(ctx)
+	profile := advisor.BuildHardwareProfile(hw)
+	pipes, _ := s.collectLivePipes(ctx)
+	runtimeSnapshot := s.RuntimeSnapshot()
+	models := s.ModelCatalogue(ctx)
+
+	backendByID := make(map[string]config.Backend, len(cfg.Backends))
+	for _, backend := range cfg.Backends {
+		backendByID[backend.ID] = backend
+	}
+
+	runtimeByID := make(map[string]runtimes.ProviderStatus, len(runtimeSnapshot.Providers))
+	for _, runtime := range runtimeSnapshot.Providers {
+		runtimeByID[runtime.BackendID] = runtime
+	}
+
+	backends := make([]ArenaBackendStatus, 0, len(cfg.Backends))
+	working, managed, enabled, stopped, failed := 0, 0, 0, 0, 0
+	for _, backend := range cfg.Backends {
+		isManaged := s.IsManagedBackend(backend.ID)
+		state := "external"
+		if runtime, ok := runtimeByID[backend.ID]; ok {
+			state = runtime.State
+		} else if isManaged {
+			state = "stopped"
+		}
+		tags := s.ComputeBackendDisplayTags(backend)
+		backends = append(backends, ArenaBackendStatus{
+			ID: backend.ID, Name: backend.Name, Provider: backend.Provider,
+			Enabled: backend.Enabled, Managed: isManaged,
+			ExecutionTarget: backend.ExecutionTarget, TargetVerified: backend.TargetVerified,
+			ComputeTag: tags.ComputeTag, State: state,
+		})
+		if isManaged {
+			managed++
+			if backend.Enabled {
+				enabled++
+			}
+			switch state {
+			case "running":
+				if backend.Enabled { working++ }
+			case "stopped", "starting":
+				stopped++
+			case "error", "exited":
+				failed++
+			}
+		}
+	}
+	sort.Slice(backends, func(i, j int) bool { return backends[i].ID < backends[j].ID })
+
+	candidates := make([]ArenaCandidate, 0)
+	installedCopies := 0
+	modelIdentities := make([]arenaModelIdentity, 0)
+	for _, entry := range models.Entries {
+		for _, artifact := range entry.Artifacts {
+			modelIdentities = append(modelIdentities, arenaModelIdentity{
+				EntryID: entry.ID, Name: entry.Name, Family: entry.Family, Artifact: artifact,
+			})
+			for _, install := range artifact.Installations {
+				backend, ok := backendByID[install.BackendID]
+				if !ok || !s.IsManagedBackend(install.BackendID) {
+					continue
+				}
+				installedCopies++
+				candidateID, err := arenaCandidateID(install.Provider, install.BackendID, install.ModelID, artifact.Digest, artifact.Format)
+				if err != nil { return ArenaSnapshot{}, err }
+				candidates = append(candidates, ArenaCandidate{
+					ID: candidateID, Name: entry.Name, Provider: install.Provider,
+					BackendID: install.BackendID, BackendName: backend.Name, ModelID: install.ModelID,
+					ArtifactID: entry.ID, ArtifactDigest: artifact.Digest, Format: artifact.Format,
+					SizeBytes: artifact.SizeBytes, Family: entry.Family,
+					ParameterSize: artifact.ParameterSize, Quantization: artifact.Quantization,
+				})
+			}
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if strings.ToLower(candidates[i].Name) != strings.ToLower(candidates[j].Name) {
+			return strings.ToLower(candidates[i].Name) < strings.ToLower(candidates[j].Name)
+		}
+		if candidates[i].BackendID != candidates[j].BackendID { return candidates[i].BackendID < candidates[j].BackendID }
+		return candidates[i].ModelID < candidates[j].ModelID
+	})
+
+	gpuCount, discreteGPUCount := len(hw.GPUs), 0
+	for _, gpu := range hw.GPUs {
+		if strings.EqualFold(gpu.Role, "gpu") { discreteGPUCount++ }
+	}
+	blockers := make([]string, 0)
+	if working == 0 {
+		blockers = append(blockers, "No enabled Romy-managed compute pipe is currently running.")
+	}
+	if len(models.Errors) > 0 {
+		for _, inventoryError := range models.Errors {
+			blockers = append(blockers, fmt.Sprintf("Model inventory unavailable on %s: %s", inventoryError.BackendID, inventoryError.Error))
+		}
+	}
+	if len(candidates) < 2 {
+		blockers = append(blockers, "At least two installed managed model copies are required for a comparative Arena run.")
+	}
+
+	snapshot := ArenaSnapshot{
+		SchemaVersion: arenaSnapshotSchemaVersion,
+		CapturedAt: time.Now().UTC(),
+		HiveStatus: ArenaHiveStatus{
+			GPUCount: gpuCount, DiscreteGPUCount: discreteGPUCount,
+			WorkingPipeCount: working, ManagedPipeCount: managed,
+			EnabledPipeCount: enabled, StoppedPipeCount: stopped, FailedPipeCount: failed,
+			InstalledModelCopies: installedCopies, InventoryErrors: len(models.Errors),
+			CanBenchmark: working > 0 && len(models.Errors) == 0 && len(candidates) >= 2,
+			Blockers: blockers,
+		},
+		Hardware: hw, HardwareProfile: profile, Pipes: pipes, Backends: backends,
+		Runtime: runtimeSnapshot, Providers: s.ProviderInfos(), InstalledModels: models,
+		Assignments: cfg.Assignments, Candidates: candidates,
+		Complete: len(models.Errors) == 0,
+	}
+	fingerprint, err := arenaSnapshotFingerprint(snapshot)
+	if err != nil { return ArenaSnapshot{}, err }
+	snapshot.Fingerprint = fingerprint
+	snapshot.SnapshotID = "hive-" + strings.TrimPrefix(fingerprint, "sha256:")[:16]
+	return snapshot, nil
+}
+
+func arenaCandidateID(provider, backendID, modelID, digest, format string) (string, error) {
+	raw := strings.Join([]string{
+		strings.ToLower(strings.TrimSpace(provider)),
+		strings.TrimSpace(backendID),
+		strings.ToLower(strings.TrimSpace(modelID)),
+		strings.ToLower(strings.TrimSpace(digest)),
+		strings.ToLower(strings.TrimSpace(format)),
+	}, "\x00")
+	sum := sha256.Sum256([]byte(raw))
+	return "candidate-" + hex.EncodeToString(sum[:12]), nil
+}
+
+func arenaSnapshotFingerprint(snapshot ArenaSnapshot) (string, error) {
+	gpus := make([]arenaGPUIdentity, 0, len(snapshot.Hardware.GPUs))
+	for _, gpu := range snapshot.Hardware.GPUs {
+		gpus = append(gpus, arenaGPUIdentity{
+			ID: gpu.ID, VendorID: gpu.VendorID, DeviceID: gpu.DeviceID,
+			Vendor: gpu.Vendor, Driver: gpu.Driver, Role: gpu.Role,
+			RuntimeName: gpu.RuntimeName, VRAMTotalBytes: gpu.VRAMTotalBytes,
+		})
+	}
+	sort.Slice(gpus, func(i, j int) bool { return gpus[i].ID < gpus[j].ID })
+
+	pipes := make([]arenaPipeIdentity, 0, len(snapshot.Pipes))
+	for _, pipe := range snapshot.Pipes {
+		models := append([]string(nil), pipe.InstalledModels...)
+		sort.Strings(models)
+		pipes = append(pipes, arenaPipeIdentity{
+			BackendID: pipe.BackendID, Provider: pipe.Provider, ComputeTag: pipe.ComputeTag,
+			State: pipe.State, Managed: pipe.Managed, Enabled: pipe.Enabled, Models: models,
+		})
+	}
+	sort.Slice(pipes, func(i, j int) bool { return pipes[i].BackendID < pipes[j].BackendID })
+
+	runtimeIDs := make([]arenaRuntimeIdentity, 0, len(snapshot.Runtime.Providers))
+	for _, runtime := range snapshot.Runtime.Providers {
+		runtimeIDs = append(runtimeIDs, arenaRuntimeIdentity{
+			BackendID: runtime.BackendID, Provider: runtime.Provider,
+			Management: runtime.Management, State: runtime.State, AutoStart: runtime.AutoStart,
+		})
+	}
+	sort.Slice(runtimeIDs, func(i, j int) bool { return runtimeIDs[i].BackendID < runtimeIDs[j].BackendID })
+
+	models := make([]arenaModelIdentity, 0)
+	for _, entry := range snapshot.InstalledModels.Entries {
+		for _, artifact := range entry.Artifacts {
+			installations := append([]modelcatalog.Installation(nil), artifact.Installations...)
+			sort.Slice(installations, func(i, j int) bool {
+				if installations[i].BackendID != installations[j].BackendID { return installations[i].BackendID < installations[j].BackendID }
+				return installations[i].ModelID < installations[j].ModelID
+			})
+			artifact.Installations = installations
+			providersList := append([]string(nil), artifact.Providers...)
+			sort.Strings(providersList)
+			artifact.Providers = providersList
+			models = append(models, arenaModelIdentity{EntryID: entry.ID, Name: entry.Name, Family: entry.Family, Artifact: artifact})
+		}
+	}
+	sort.Slice(models, func(i, j int) bool {
+		if models[i].EntryID != models[j].EntryID { return models[i].EntryID < models[j].EntryID }
+		if models[i].Artifact.Digest != models[j].Artifact.Digest { return models[i].Artifact.Digest < models[j].Artifact.Digest }
+		return models[i].Artifact.Format < models[j].Artifact.Format
+	})
+
+	backends := append([]ArenaBackendStatus(nil), snapshot.Backends...)
+	sort.Slice(backends, func(i, j int) bool { return backends[i].ID < backends[j].ID })
+	assignments := snapshot.Assignments
+	if assignments == nil { assignments = map[string]config.Assignment{} }
+	material := struct {
+		OS string `json:"os"`
+		CPU hardware.CPU `json:"cpu"`
+		SystemRAM uint64 `json:"system_ram_bytes"`
+		GPUs []arenaGPUIdentity `json:"gpus"`
+		Backends []ArenaBackendStatus `json:"backends"`
+		Pipes []arenaPipeIdentity `json:"pipes"`
+		Runtimes []arenaRuntimeIdentity `json:"runtimes"`
+		Models []arenaModelIdentity `json:"models"`
+		Assignments map[string]config.Assignment `json:"assignments"`
+	}{snapshot.Hardware.OS, snapshot.Hardware.CPU, snapshot.Hardware.Memory.TotalBytes,
+		gpus, backends, pipes, runtimeIDs, models, assignments}
+	data, err := json.Marshal(material)
+	if err != nil { return "", fmt.Errorf("encode hive snapshot fingerprint: %w", err) }
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+func (s *Service) arenaScorecardPath() (string, error) {
+	if strings.TrimSpace(s.stateDir) == "" {
+		return "", errors.New("persistent Romy state directory is not configured; Arena scorecards cannot be stored safely")
+	}
+	return filepath.Join(s.stateDir, "arena-scorecards.json"), nil
+}
+
+func (s *Service) readArenaScorecardsLocked() ([]ArenaScorecard, error) {
+	path, err := s.arenaScorecardPath()
+	if err != nil { return nil, err }
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) { return []ArenaScorecard{}, nil }
+	if err != nil { return nil, fmt.Errorf("read Arena scorecards: %w", err) }
+	var cards []ArenaScorecard
+	if err := json.Unmarshal(data, &cards); err != nil {
+		return nil, fmt.Errorf("decode persisted Arena scorecards: %w", err)
+	}
+	return cards, nil
+}
+
+func (s *Service) writeArenaScorecardsLocked(cards []ArenaScorecard) error {
+	path, err := s.arenaScorecardPath()
+	if err != nil { return err }
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create Arena scorecard directory: %w", err)
+	}
+	data, err := json.MarshalIndent(cards, "", "  ")
+	if err != nil { return fmt.Errorf("encode Arena scorecards: %w", err) }
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
+		return fmt.Errorf("write Arena scorecard temporary file: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("commit Arena scorecards: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) ImportArenaScorecard(ctx context.Context, card ArenaScorecard, approved bool) (ArenaScorecard, error) {
+	if !approved {
+		return ArenaScorecard{}, errors.New("approved=true is required before importing an external Arena scorecard")
+	}
+	if card.SchemaVersion != arenaScorecardSchemaVersion {
+		return ArenaScorecard{}, fmt.Errorf("unsupported Arena scorecard schema %d", card.SchemaVersion)
+	}
+	if strings.TrimSpace(card.Evaluator) == "" || strings.TrimSpace(card.Summary) == "" {
+		return ArenaScorecard{}, errors.New("scorecard evaluator and summary are required")
+	}
+	if card.ReviewedAt.IsZero() {
+		return ArenaScorecard{}, errors.New("scorecard reviewed_at timestamp is required")
+	}
+	if len(card.CandidateScores) < 2 {
+		return ArenaScorecard{}, errors.New("scorecard must compare at least two installed model copies")
+	}
+
+	current, err := s.CaptureArenaSnapshot(ctx)
+	if err != nil { return ArenaScorecard{}, err }
+	if !current.Complete {
+		return ArenaScorecard{}, errors.New("current hive inventory is incomplete; refusing to import a scorecard against partial status")
+	}
+	if card.SnapshotID != current.SnapshotID || card.SnapshotFingerprint != current.Fingerprint {
+		return ArenaScorecard{}, fmt.Errorf("scorecard is stale: it was reviewed against %s, but the current hive is %s; run a new Arena comparison and review that report first", card.SnapshotID, current.SnapshotID)
+	}
+
+	validCandidates := make(map[string]ArenaCandidate, len(current.Candidates))
+	for _, candidate := range current.Candidates { validCandidates[candidate.ID] = candidate }
+	seen := make(map[string]bool, len(card.CandidateScores))
+	for _, score := range card.CandidateScores {
+		candidate, ok := validCandidates[score.CandidateID]
+		if !ok { return ArenaScorecard{}, fmt.Errorf("scorecard candidate %q is not an installed model copy in the current hive snapshot", score.CandidateID) }
+		if seen[score.CandidateID] { return ArenaScorecard{}, fmt.Errorf("scorecard contains duplicate candidate %q", score.CandidateID) }
+		seen[score.CandidateID] = true
+		if strings.TrimSpace(score.Role) == "" { return ArenaScorecard{}, fmt.Errorf("candidate %s has no evaluated role", score.CandidateID) }
+		if math.IsNaN(score.Overall) || math.IsInf(score.Overall, 0) || score.Overall < 0 || score.Overall > 100 {
+			return ArenaScorecard{}, fmt.Errorf("candidate %s overall score must be between 0 and 100", score.CandidateID)
+		}
+		for metric, value := range score.Scores {
+			if strings.TrimSpace(metric) == "" || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 100 {
+				return ArenaScorecard{}, fmt.Errorf("candidate %s has an invalid score for %q", score.CandidateID, metric)
+			}
+		}
+		_ = candidate // proves that the card's candidate is still an exact installed copy.
+	}
+	for capabilityID, candidateID := range card.RecommendedAssignments {
+		if strings.TrimSpace(capabilityID) == "" || !seen[candidateID] {
+			return ArenaScorecard{}, fmt.Errorf("recommended assignment %q references a candidate that was not scored", capabilityID)
+		}
+	}
+
+	card.ID = strings.TrimSpace(card.ID)
+	if card.ID == "" {
+		sum := sha256.Sum256([]byte(card.SnapshotID + "|" + card.Evaluator + "|" + card.ReviewedAt.UTC().Format(time.RFC3339Nano)))
+		card.ID = "review-" + hex.EncodeToString(sum[:10])
+	}
+	card.SnapshotID = current.SnapshotID
+	card.SnapshotFingerprint = current.Fingerprint
+	card.ReviewedAt = card.ReviewedAt.UTC()
+
+	s.arenaMu.Lock()
+	defer s.arenaMu.Unlock()
+	cards, err := s.readArenaScorecardsLocked()
+	if err != nil { return ArenaScorecard{}, err }
+	for _, existing := range cards {
+		if existing.ID == card.ID { return ArenaScorecard{}, fmt.Errorf("Arena scorecard %q already exists", card.ID) }
+	}
+	cards = append(cards, card)
+	if len(cards) > 100 { cards = append([]ArenaScorecard(nil), cards[len(cards)-100:]...) }
+	if err := s.writeArenaScorecardsLocked(cards); err != nil { return ArenaScorecard{}, err }
+	return card, nil
+}
+
+func (s *Service) ArenaReviewStatus(ctx context.Context) (ArenaReviewStatus, error) {
+	current, err := s.CaptureArenaSnapshot(ctx)
+	if err != nil { return ArenaReviewStatus{}, err }
+	status := ArenaReviewStatus{State: "missing", CurrentSnapshot: current}
+	if !current.Complete {
+		status.State = "blocked"
+		status.Reason = "Hive inventory is incomplete; a reliable Arena review cannot be applied."
+		return status, nil
+	}
+
+	s.arenaMu.Lock()
+	cards, readErr := s.readArenaScorecardsLocked()
+	s.arenaMu.Unlock()
+	if readErr != nil {
+		status.State = "blocked"
+		status.Reason = readErr.Error()
+		return status, nil
+	}
+	if len(cards) == 0 {
+		status.Reason = "No externally reviewed Arena scorecard has been imported. Automatic configuration changes are locked."
+		return status, nil
+	}
+	latest := cards[len(cards)-1]
+	status.LatestScorecard = &latest
+	if latest.SnapshotID != current.SnapshotID || latest.SnapshotFingerprint != current.Fingerprint {
+		status.State = "stale"
+		status.Reason = fmt.Sprintf("The latest scorecard describes %s, but the hive is now %s. Review the new hive snapshot before changing automatic assignments.", latest.SnapshotID, current.SnapshotID)
+		return status, nil
+	}
+	status.State = "fresh"
+	status.Reason = "An externally reviewed scorecard matches the current hive configuration."
+	return status, nil
+}
+
+func (s *Service) RequireFreshArenaScorecard(ctx context.Context) error {
+	status, err := s.ArenaReviewStatus(ctx)
+	if err != nil { return fmt.Errorf("cannot verify Arena review gate: %w", err) }
+	if status.State != "fresh" {
+		reason := status.Reason
+		if reason == "" { reason = "a current external Arena scorecard is required" }
+		return fmt.Errorf("automatic configuration change refused: %s", reason)
+	}
+	return nil
+}
