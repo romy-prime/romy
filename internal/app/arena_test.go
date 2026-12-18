@@ -8,6 +8,7 @@ import (
 	"romy/internal/config"
 	"romy/internal/hardware"
 	"romy/internal/modelcatalog"
+	"romy/internal/providers"
 	"romy/internal/runtimes"
 )
 
@@ -55,6 +56,12 @@ func testArenaSnapshot() ArenaSnapshot {
 				}},
 			}},
 		},
+		Providers: []providers.Info{{
+			ID: "ollama", Status: "available",
+			Operations: []string{"inference.chat"},
+			Modalities: []string{"text"},
+			ModelFormats: []string{"gguf"},
+		}},
 		Assignments: map[string]config.Assignment{
 			"coach.advise": {BackendID: "gpu", Model: "test-model"},
 		},
@@ -98,6 +105,12 @@ func TestArenaSnapshotFingerprintTracksConfigurationChanges(t *testing.T) {
 			name: "provider runtime version",
 			mutate: func(s *ArenaSnapshot) {
 				s.Backends[0].RuntimeVersion = "0.15.0"
+			},
+		},
+		{
+			name: "provider adapter operations",
+			mutate: func(s *ArenaSnapshot) {
+				s.Providers[0].Operations = append(s.Providers[0].Operations, "inference.generate")
 			},
 		},
 		{
