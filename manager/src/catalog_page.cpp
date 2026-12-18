@@ -260,6 +260,7 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
             api_->getJson(QStringLiteral("advisor/catalog"));
             api_->getJson(QStringLiteral("advisor/matrix"));
             api_->getJson(QStringLiteral("models/catalog"));
+            api_->getJson(QStringLiteral("models/catalog"));
             api_->getJson(QStringLiteral("models/assignments"));
             api_->getJson(QStringLiteral("manage/imports"));
             refreshInstalledInventory();
@@ -410,6 +411,7 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
             const QJsonObject imported = response.value(QStringLiteral("import")).toObject();
             statusLabel_->setText(tr("Import queued (%1). Romy is copying and verifying the managed copy; the original remains untouched.")
                 .arg(imported.value(QStringLiteral("id")).toString()));
+            if (installPollTimer_ && !installPollTimer_->isActive()) installPollTimer_->start();
             localImportPreview_ = {};
             if (confirmLocalImportButton_) confirmLocalImportButton_->setEnabled(false);
             if (localImportDialog_) localImportDialog_->accept();
@@ -498,6 +500,7 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         pendingDeleteModelId_.clear();
         refreshInstalledInventory();
         api_->getJson(QStringLiteral("advisor/catalog"));
+        api_->getJson(QStringLiteral("models/catalog"));
         return;
     }
     if (endpoint == QStringLiteral("advisor/catalog/install") || endpoint.endsWith(QStringLiteral("/models/install"))) {
@@ -1176,6 +1179,7 @@ void CatalogPage::updateDetailPanel()
         : tr("Assigned capabilities: %1").arg(assigned.join(QStringLiteral(", "))));
 
     const QString previousTarget = targetCombo_->currentData().toString();
+    const QString previousCapability = assignmentCombo_->currentData().toString();
     targetCombo_->blockSignals(true);
     targetCombo_->clear();
     targetCombo_->addItem(tr("Romy chooses the best fit"), QString());
@@ -1214,7 +1218,8 @@ void CatalogPage::updateDetailPanel()
         }
     }
     int targetIndex = targetCombo_->findData(previousTarget);
-    if (targetIndex < 0 && targetCombo_->count() > 1) targetIndex = 1;
+    if (targetIndex <= 0 && isInstalled && targetCombo_->count() > 1) targetIndex = 1;
+    else if (targetIndex < 0 && targetCombo_->count() > 1) targetIndex = 1;
     targetCombo_->setCurrentIndex(targetIndex < 0 ? 0 : targetIndex);
     targetCombo_->blockSignals(false);
 
@@ -1246,6 +1251,8 @@ void CatalogPage::updateDetailPanel()
                 == installed.value(QStringLiteral("delete_backend_id")).toString();
         assignmentCombo_->addItem(assignedHere ? tr("%1 · assigned here").arg(label) : label, id);
     }
+    const int capabilityIndex = assignmentCombo_->findData(previousCapability);
+    if (capabilityIndex >= 0) assignmentCombo_->setCurrentIndex(capabilityIndex);
     assignmentCombo_->blockSignals(false);
 
     const bool installing = installState == QStringLiteral("installing")
