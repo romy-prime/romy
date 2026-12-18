@@ -2,6 +2,12 @@
 
 #include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
+#include <QDir>
+#include <QFont>
+#include <QComboBox>
+#include <QFormLayout>
+#include <QLineEdit>
 #include <QGroupBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
@@ -103,9 +109,9 @@ ConnectionsPage::ConnectionsPage(CoreApiClient *api, QWidget *parent)
     poolLayout->addWidget(routerSummaryLabel_);
 
     interfacesTable_ = new QTableWidget(poolBox);
-    interfacesTable_->setColumnCount(5);
+    interfacesTable_->setColumnCount(6);
     interfacesTable_->setHorizontalHeaderLabels(
-        {tr("Interface"), tr("Role"), tr("State"), tr("Address"), tr("MTU")});
+        {tr("Interface"), tr("Role"), tr("State"), tr("Address"), tr("MTU"), tr("Actions")});
     interfacesTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     interfacesTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
     interfacesTable_->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -126,6 +132,61 @@ ConnectionsPage::ConnectionsPage(CoreApiClient *api, QWidget *parent)
     poolLayout->addLayout(poolActions);
     root->addWidget(poolBox);
 
+    auto *vaultBox = new QGroupBox(tr("Saved outbound routes & encrypted credential vault"), this);
+    auto *vaultLayout = new QVBoxLayout(vaultBox);
+    credentialsTable_ = new QTableWidget(vaultBox);
+    credentialsTable_->setColumnCount(6);
+    credentialsTable_->setHorizontalHeaderLabels(
+        {tr("Profile"), tr("Provider"), tr("Type"), tr("Endpoint / Interface"), tr("Secret"), tr("Actions")});
+    credentialsTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    credentialsTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    credentialsTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+    credentialsTable_->setAlternatingRowColors(true);
+    credentialsTable_->verticalHeader()->setVisible(false);
+    credentialsTable_->horizontalHeader()->setStretchLastSection(true);
+    credentialsTable_->setMinimumHeight(130);
+    vaultLayout->addWidget(credentialsTable_);
+
+    auto *credentialFormBox = new QGroupBox(tr("Add an outbound route or proxy profile"), vaultBox);
+    auto *credentialForm = new QFormLayout(credentialFormBox);
+    credentialName_ = new QLineEdit(credentialFormBox);
+    credentialName_->setPlaceholderText(tr("e.g. hide.me Netherlands"));
+    credentialProvider_ = new QComboBox(credentialFormBox);
+    credentialProvider_->addItem(tr("hide.me"), QStringLiteral("hide.me"));
+    credentialProvider_->addItem(tr("Custom provider"), QStringLiteral("custom"));
+    credentialKind_ = new QComboBox(credentialFormBox);
+    credentialKind_->addItem(tr("WireGuard interface"), QStringLiteral("wireguard_iface"));
+    credentialKind_->addItem(tr("SOCKS5 proxy"), QStringLiteral("socks5_proxy"));
+    credentialKind_->addItem(tr("HTTP proxy"), QStringLiteral("http_proxy"));
+    credentialEndpoint_ = new QLineEdit(credentialFormBox);
+    credentialEndpoint_->setPlaceholderText(tr("romy-wg0 or proxy.example.com:1080"));
+    credentialDNS_ = new QLineEdit(credentialFormBox);
+    credentialDNS_->setPlaceholderText(tr("Optional in-tunnel DNS, e.g. 10.130.0.1"));
+    credentialUsername_ = new QLineEdit(credentialFormBox);
+    credentialUsername_->setPlaceholderText(tr("Optional proxy username"));
+    credentialSecret_ = new QLineEdit(credentialFormBox);
+    credentialSecret_->setEchoMode(QLineEdit::Password);
+    credentialSecret_->setPlaceholderText(tr("Proxy password / token (encrypted at rest)"));
+    credentialForm->addRow(tr("Profile name"), credentialName_);
+    credentialForm->addRow(tr("Provider"), credentialProvider_);
+    credentialForm->addRow(tr("Connection type"), credentialKind_);
+    credentialForm->addRow(tr("Endpoint / interface"), credentialEndpoint_);
+    credentialForm->addRow(tr("In-tunnel DNS"), credentialDNS_);
+    credentialForm->addRow(tr("Username"), credentialUsername_);
+    credentialForm->addRow(tr("Password / token"), credentialSecret_);
+    auto *credentialActions = new QHBoxLayout;
+    auto *credentialHint = new QLabel(
+        tr("Secrets are written to Core's AES-256-GCM vault; they are never returned to Manager."),
+        credentialFormBox);
+    credentialHint->setWordWrap(true);
+    saveCredentialButton_ = new QPushButton(tr("Save profile"), credentialFormBox);
+    connect(saveCredentialButton_, &QPushButton::clicked, this, &ConnectionsPage::saveCredential);
+    credentialActions->addWidget(credentialHint, 1);
+    credentialActions->addWidget(saveCredentialButton_);
+    credentialForm->addRow(credentialActions);
+    vaultLayout->addWidget(credentialFormBox);
+    root->addWidget(vaultBox);
+
     auto *hubBox = new QGroupBox(tr("Hub routing · read-only diagnostics"), this);
     auto *hubLayout = new QVBoxLayout(hubBox);
     hubForwardingLabel_ = new QLabel(tr("IPv4 forwarding: checking…"), hubBox);
@@ -145,8 +206,24 @@ ConnectionsPage::ConnectionsPage(CoreApiClient *api, QWidget *parent)
                 showWireGuard(response);
             } else if (endpoint == QStringLiteral("network/hub")) {
                 showHub(response);
+            } else if (endpoint == QStringLiteral("credentials")) {
+                if (response.value(QStringLiteral("credentials")).isArray()) {
+                    showCredentials(response);
+                } else if (response.value(QStringLiteral("credential")).isObject()) {
+                    statusLabel_->setText(tr("Credential profile saved in Core's encrypted vault."));
+                    credentialSecret_->clear();
+                    api_->getJson(QStringLiteral("credentials"));
+                }
+            } else if (endpoint.startsWith(QStringLiteral("credentials/"))) {
+                if (endpoint.endsWith(QStringLiteral("/test"))) {
+                    statusLabel_->setText(response.value(QStringLiteral("message")).toString(tr("Credential test succeeded.")));
+                } else {
+                    statusLabel_->setText(tr("Credential profile removed."));
+                    api_->getJson(QStringLiteral("credentials"));
+                }
             } else if (endpoint == QStringLiteral("network/wireguard/split-tunnel-batch")
-                       || endpoint == QStringLiteral("network/wireguard/connect")) {
+                       || endpoint == QStringLiteral("network/wireguard/connect")
+                       || endpoint == QStringLiteral("network/wireguard/teardown")) {
                 const QString message = response.value(QStringLiteral("message")).toString();
                 statusLabel_->setText(message.isEmpty() ? tr("Network operation accepted.") : message);
                 QTimer::singleShot(1200, this, &ConnectionsPage::refresh);
@@ -166,6 +243,7 @@ void ConnectionsPage::refresh()
     refreshButton_->setEnabled(false);
     api_->getJson(QStringLiteral("network/wireguard"));
     api_->getJson(QStringLiteral("network/hub"));
+    api_->getJson(QStringLiteral("credentials"));
     QTimer::singleShot(1500, this, [this]() {
         if (refreshButton_) refreshButton_->setEnabled(true);
     });
@@ -193,6 +271,35 @@ void ConnectionsPage::showWireGuard(const QJsonObject &response)
         interfacesTable_->setItem(row, 3, readOnlyCell(stringList(addresses)));
         interfacesTable_->setItem(row, 4,
             readOnlyCell(QString::number(iface.value(QStringLiteral("mtu")).toInt())));
+        if (isOutboundPoolInterface(name)) {
+            auto *actions = new QWidget(interfacesTable_);
+            auto *layout = new QHBoxLayout(actions);
+            layout->setContentsMargins(2, 0, 2, 0);
+            auto *connectButton = new QPushButton(up ? tr("Reconnect") : tr("Connect"), actions);
+            connectButton->setProperty("interfaceName", name);
+            connect(connectButton, &QPushButton::clicked, this, [this, connectButton, name]() {
+                connectButton->setEnabled(false);
+                api_->postJson(QStringLiteral("network/wireguard/connect"),
+                               QJsonObject{{QStringLiteral("interface"), name}});
+                QTimer::singleShot(5000, this, [connectButton]() { connectButton->setEnabled(true); });
+            });
+            auto *removeButton = new QPushButton(tr("Teardown"), actions);
+            removeButton->setProperty("interfaceName", name);
+            connect(removeButton, &QPushButton::clicked, this, [this, name]() {
+                const auto answer = QMessageBox::question(
+                    this, tr("Teardown outbound route"),
+                    tr("Stage teardown of %1? Only this Romy-managed outbound route is affected.").arg(name),
+                    QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+                if (answer != QMessageBox::Yes) return;
+                api_->postJson(QStringLiteral("network/wireguard/teardown"),
+                               QJsonObject{{QStringLiteral("interface"), name}});
+            });
+            layout->addWidget(connectButton);
+            layout->addWidget(removeButton);
+            interfacesTable_->setCellWidget(row, 5, actions);
+        } else {
+            interfacesTable_->setItem(row, 5, readOnlyCell(tr("Managed elsewhere")));
+        }
     }
     const QJsonObject proxy = response.value(QStringLiteral("outbound_proxy")).toObject();
     const QString mode = proxy.value(QStringLiteral("mode")).toString(tr("inactive"));
@@ -203,8 +310,9 @@ void ConnectionsPage::showWireGuard(const QJsonObject &response)
         return result;
     }();
     routerSummaryLabel_->setText(
-        tr("Router: %1 · %2 active outbound route(s) · %3")
+        tr("Router: %1 · %2 · %3 active outbound route(s) · %4")
             .arg(proxy.value(QStringLiteral("active")).toBool() ? tr("ACTIVE") : tr("INACTIVE"))
+            .arg(proxy.value(QStringLiteral("mode")).toString(tr("inactive")))
             .arg(proxy.value(QStringLiteral("active_wg_count")).toInt())
             .arg(poolNames.isEmpty() ? tr("no active pool interfaces") : poolNames.join(QStringLiteral(", "))));
     statusLabel_->setText(tr("WireGuard interface inventory refreshed."));
@@ -278,6 +386,77 @@ void ConnectionsPage::showHub(const QJsonObject &response)
         lines.append(tr("Note: ") + value.toString());
     }
     routeDetails_->setPlainText(lines.join(QLatin1Char('\n')));
+}
+
+void ConnectionsPage::showCredentials(const QJsonObject &response)
+{
+    const QJsonArray credentials = response.value(QStringLiteral("credentials")).toArray();
+    credentialsTable_->setRowCount(credentials.size());
+    for (int row = 0; row < credentials.size(); ++row) {
+        const QJsonObject item = credentials.at(row).toObject();
+        const QString id = item.value(QStringLiteral("id")).toString();
+        const QString kind = item.value(QStringLiteral("kind")).toString();
+        credentialsTable_->setItem(row, 0, readOnlyCell(item.value(QStringLiteral("name")).toString()));
+        credentialsTable_->setItem(row, 1, readOnlyCell(item.value(QStringLiteral("provider")).toString()));
+        credentialsTable_->setItem(row, 2, readOnlyCell(kind));
+        credentialsTable_->setItem(row, 3, readOnlyCell(item.value(QStringLiteral("endpoint")).toString()));
+        credentialsTable_->setItem(row, 4, readOnlyCell(
+            item.value(QStringLiteral("has_secret")).toBool() ? tr("Encrypted") : tr("No secret")));
+        auto *actions = new QWidget(credentialsTable_);
+        auto *layout = new QHBoxLayout(actions);
+        layout->setContentsMargins(2, 0, 2, 0);
+        auto *testButton = new QPushButton(tr("Test"), actions);
+        connect(testButton, &QPushButton::clicked, this, [this, id, testButton]() {
+            testButton->setEnabled(false);
+            api_->postJson(QStringLiteral("credentials/%1/test").arg(id), QJsonObject{});
+            QTimer::singleShot(15000, this, [testButton]() { testButton->setEnabled(true); });
+        });
+        auto *removeButton = new QPushButton(tr("Remove"), actions);
+        connect(removeButton, &QPushButton::clicked, this, [this, id, item]() {
+            const auto answer = QMessageBox::question(
+                this, tr("Remove saved profile"),
+                tr("Remove the saved profile “%1” from Core's encrypted vault?")
+                    .arg(item.value(QStringLiteral("name")).toString()),
+                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+            if (answer == QMessageBox::Yes) {
+                api_->deleteJson(QStringLiteral("credentials/%1").arg(id));
+            }
+        });
+        layout->addWidget(testButton);
+        layout->addWidget(removeButton);
+        credentialsTable_->setCellWidget(row, 5, actions);
+    }
+}
+
+void ConnectionsPage::saveCredential()
+{
+    const QString name = credentialName_->text().trimmed();
+    const QString endpoint = credentialEndpoint_->text().trimmed();
+    if (name.isEmpty() || endpoint.isEmpty()) {
+        QMessageBox::warning(this, tr("Missing profile information"),
+                             tr("Enter both a profile name and endpoint/interface."));
+        return;
+    }
+    const QString kind = credentialKind_->currentData().toString();
+    if (kind == QStringLiteral("wireguard_iface") && !isOutboundPoolInterface(endpoint)) {
+        QMessageBox::warning(this, tr("Not a Romy outbound interface"),
+                             tr("Only romy-wgN interfaces may be saved as outbound pool routes. The inbound wg-admin interface is not an outbound route."));
+        return;
+    }
+    saveCredentialButton_->setEnabled(false);
+    const QJsonObject payload{
+        {QStringLiteral("name"), name},
+        {QStringLiteral("provider"), credentialProvider_->currentData().toString()},
+        {QStringLiteral("kind"), kind},
+        {QStringLiteral("endpoint"), endpoint},
+        {QStringLiteral("tunnel_dns"), credentialDNS_->text().trimmed()},
+        {QStringLiteral("username"), credentialUsername_->text().trimmed()},
+        {QStringLiteral("secret"), credentialSecret_->text()}
+    };
+    api_->postJson(QStringLiteral("credentials"), payload);
+    QTimer::singleShot(10000, this, [this]() {
+        if (saveCredentialButton_) saveCredentialButton_->setEnabled(true);
+    });
 }
 
 void ConnectionsPage::showFailure(const QString &endpoint, const QString &message)
