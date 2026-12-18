@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -126,6 +127,132 @@ func TestChatVideoPromptStartsVerifiedLocalRender(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("video job did not finish with a verified MP4; job=%s", jobID)
+}
+
+func TestChatVideoPromptBuildsFluxFirstFrameForI2VOnly(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 32; x++ {
+			img.Set(x, y, color.RGBA{R: 160, G: 130, B: 80, A: 255})
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	pngBytes := append([]byte(nil), pngBuf.Bytes()...)
+	mp4Bytes := []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0x00, 0x00, 0x02, 0x00, 'i', 's', 'o', 'm', 'm', 'p', '4', '2'}
+	var promptCount atomic.Int32
+
+	comfy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/system_stats":
+			_ = json.NewEncoder(w).Encode(map[string]any{"system": map[string]any{"comfyui_version": "test"}})
+		case r.URL.Path == "/object_info":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"UnetLoaderGGUF": map[string]any{"input": map[string]any{"required": map[string]any{
+					"unet_name": []any{[]any{"flux1-schnell-Q4_K_S.gguf", "wan2.1-i2v-14b-480p-Q4_K_S.gguf"}},
+				}}},
+			})
+		case r.URL.Path == "/prompt":
+			id := fmt.Sprintf("prompt-%d", promptCount.Add(1))
+			_ = json.NewEncoder(w).Encode(map[string]any{"prompt_id": id})
+		case strings.HasPrefix(r.URL.Path, "/history/"):
+			id := strings.TrimPrefix(r.URL.Path, "/history/")
+			outputs := map[string]any{}
+			if id == "prompt-1" {
+				outputs["9"] = map[string]any{"images": []any{map[string]any{"filename": "viking-frame.png", "type": "output"}}}
+			} else {
+				outputs["12"] = map[string]any{"gifs": []any{map[string]any{"filename": "viking.mp4", "type": "output"}}}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				id: map[string]any{
+					"status": map[string]any{"status_str": "success", "completed": true},
+					"outputs": outputs,
+				},
+			})
+		case r.URL.Path == "/upload/image":
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "uploaded-viking-frame.png"})
+		case r.URL.Path == "/view":
+			if strings.HasSuffix(r.URL.Query().Get("filename"), ".png") {
+				_, _ = w.Write(pngBytes)
+			} else {
+				_, _ = w.Write(mp4Bytes)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer comfy.Close()
+
+	dir := t.TempDir()
+	svc, err := app.NewService(filepath.Join(dir, "config.json"), filepath.Join(dir, "jobs.json"))
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close(context.Background())
+	if err := svc.Config.Update(func(c *config.Config) error {
+		c.Backends = append(c.Backends, config.Backend{
+			ID: "test-comfy", Name: "Test ComfyUI", Provider: "comfyui",
+			BaseURL: comfy.URL, Enabled: true, ExecutionTarget: "gpu",
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("configure mock ComfyUI: %v", err)
+	}
+
+	handler := New(svc, nil)
+	body := map[string]any{
+		"pipeline_id": "chat.general",
+		"prompt": "make me a short video of a golden-haired Viking placing a giant hammer beside an ancient ship's wheel and gripping it",
+	}
+	resp := requestJSON(t, handler, http.MethodPost, "/api/v1/pipelines/execute/stream", body)
+	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "Wan 2.1 I2V") {
+		t.Fatalf("I2V-only request did not create a Flux starting frame and route to Wan I2V: %d %s", resp.Code, resp.Body.String())
+	}
+	if promptCount.Load() < 2 {
+		t.Fatalf("expected Flux image workflow and Wan video workflow, got %d ComfyUI prompt(s)", promptCount.Load())
+	}
+
+	var jobID string
+	for _, line := range strings.Split(resp.Body.String(), "\n") {
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var event map[string]any
+		if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event) != nil {
+			continue
+		}
+		videoJob, _ := event["video_job"].(map[string]any)
+		if videoJob != nil {
+			jobID, _ = videoJob["id"].(string)
+		}
+	}
+	if jobID == "" {
+		t.Fatalf("missing video job reference: %s", resp.Body.String())
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		jobReq := httptest.NewRequest(http.MethodGet, "/api/v1/videogen/jobs/"+jobID, nil)
+		jobRec := httptest.NewRecorder()
+		handler.ServeHTTP(jobRec, jobReq)
+		var jobPayload struct {
+			Job struct {
+				Status        string `json:"status"`
+				HasFinalVideo bool   `json:"has_final_video"`
+			} `json:"job"`
+		}
+		if json.Unmarshal(jobRec.Body.Bytes(), &jobPayload) == nil &&
+			jobPayload.Job.Status == "completed" && jobPayload.Job.HasFinalVideo {
+				return
+		}
+		if jobPayload.Job.Status == "failed" {
+			t.Fatalf("Flux-to-I2V render failed: %s", jobRec.Body.String())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("Flux-to-I2V job did not produce a verified MP4: %s", jobID)
 }
 
 func TestChatVideoPromptReportsNotStartedWhenWanT2VMissing(t *testing.T) {
