@@ -132,9 +132,13 @@ func (s *Server) startVideoGenerationFromPrompt(ctx context.Context, request app
 
 	statusURL := "/api/v1/videogen/jobs/" + job.ID
 	finalURL := statusURL + "/final.mp4"
+	renderPath := "Wan 2.1 text-to-video"
+	if engine == "wan21_i2v_14b" {
+		renderPath = "Flux-generated starting frame + Wan 2.1 image-to-video"
+	}
 	message := fmt.Sprintf(
-		"Video render submitted to Romy's local ComfyUI/Wan 2.1 renderer. The render is **in progress**, not finished yet. Job: [%s](%s). Romy will only report completion after the final MP4 has been saved and verified. The finished video will be available at [the final MP4](%s).",
-		job.ID, statusURL, finalURL,
+		"Video render submitted to Romy's local ComfyUI renderer using %s. The render is **in progress**, not finished yet. Job: [%s](%s). Romy will only report completion after the final MP4 has been saved and verified. The finished video will be available at [the final MP4](%s).",
+		renderPath, job.ID, statusURL, finalURL,
 	)
 	chatMessage := connectors.ChatMessage{Role: "assistant", Content: message}
 	return app.PipelineExecuteResponse{
