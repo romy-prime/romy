@@ -62,6 +62,19 @@ func (m *Manager) comfyURL() string {
 	return "http://127.0.0.1:8188"
 }
 
+// InvalidateStatus discards cached discovery data after Romy starts or stops
+// the managed ComfyUI process. The next capability request performs a fresh
+// readiness and model inventory probe rather than reusing a stale down state.
+func (m *Manager) InvalidateStatus() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.lastStatus = nil
+	m.lastProbeAt = time.Time{}
+	m.mu.Unlock()
+}
+
 func randomHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
