@@ -226,7 +226,10 @@ async function loadCoreHealth() {
     pillEl.textContent = "online";
     pillEl.className = "pill pill-ok";
     verEl.textContent = `API v${res.api_version}`;
-    metaEl.textContent = `${res.service} · checked ${formatTime(res.time)}`;
+    const buildLabel = res.build?.commit
+      ? `build ${res.build.commit.slice(0, 12)}`
+      : (res.build?.version && res.build.version !== "unknown" ? `build ${res.build.version}` : "build identity unavailable");
+    metaEl.textContent = `${res.service} · ${buildLabel} · checked ${formatTime(res.time)}`;
   } catch (err) {
     pillEl.textContent = "offline";
     pillEl.className = "pill pill-err";

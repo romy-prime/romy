@@ -11,6 +11,7 @@
  * @property {string} service
  * @property {number} api_version
  * @property {string} time
+ * @property {{ version: string, commit?: string, built_at?: string, modified: boolean }} [build]
  */
 
 /**

@@ -22,6 +22,7 @@ import (
 )
 
 func TestChatVideoPromptStartsVerifiedLocalRender(t *testing.T) {
+	var mmaudioWorkflowSeen atomic.Bool
 	comfy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/system_stats":
@@ -31,8 +32,23 @@ func TestChatVideoPromptStartsVerifiedLocalRender(t *testing.T) {
 				"UNETLoader": map[string]any{"input": map[string]any{"required": map[string]any{
 					"unet_name": []any{[]any{"wan2.1_t2v_1.3B_fp16.safetensors"}},
 				}}},
+				"MMAudioModelLoader": map[string]any{"input": map[string]any{"required": map[string]any{
+					"mmaudio_model": []any{[]any{"mmaudio_large_44k_v2.safetensors"}},
+				}}},
+				"MMAudioFeatureUtilsLoader": map[string]any{"input": map[string]any{"required": map[string]any{
+					"vae_model": []any{[]any{"mmaudio_vae.safetensors", "synchformer.safetensors", "clip.safetensors"}},
+				}}},
 			})
 		case r.URL.Path == "/prompt":
+			var payload struct {
+				Prompt map[string]map[string]any `json:"prompt"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			for _, node := range payload.Prompt {
+				if node["class_type"] == "MMAudioSampler" {
+					mmaudioWorkflowSeen.Store(true)
+				}
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"prompt_id": "viking-prompt"})
 		case r.URL.Path == "/history/viking-prompt":
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -109,10 +125,14 @@ func TestChatVideoPromptStartsVerifiedLocalRender(t *testing.T) {
 			Job struct {
 				Status        string `json:"status"`
 				HasFinalVideo bool   `json:"has_final_video"`
+				GenerateAudio bool   `json:"generate_audio"`
 			} `json:"job"`
 		}
 		if err := json.Unmarshal(jobRec.Body.Bytes(), &response); err == nil &&
 			response.Job.Status == "completed" && response.Job.HasFinalVideo {
+				if !response.Job.GenerateAudio || !mmaudioWorkflowSeen.Load() {
+					t.Fatalf("chat video job did not enable the detected MMAudio path: job=%s workflow_audio=%v", jobRec.Body.String(), mmaudioWorkflowSeen.Load())
+				}
 				finalReq := httptest.NewRequest(http.MethodGet, "/api/v1/videogen/jobs/"+jobID+"/final.mp4", nil)
 				finalRec := httptest.NewRecorder()
 				handler.ServeHTTP(finalRec, finalReq)
