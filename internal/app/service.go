@@ -1031,17 +1031,29 @@ func (s *Service) runModelPull(ctx context.Context, jobID string, b config.Backe
 	assignedNote := ""
 	if autoAssignCap != "" {
 		if _, ok := capabilities.Get(autoAssignCap); ok {
-			canonicalModel := normalizeProviderModelID(adapter, model)
-			if err := s.Config.Update(func(c *config.Config) error {
-				c.Assignments[autoAssignCap] = config.Assignment{
-					BackendID: b.ID,
-					Model:     canonicalModel,
-					UpdatedAt: time.Now().UTC(),
-					Source:    "coach-wizard",
+			// Recheck at the point of mutation as well as before the pull starts.
+			// Hardware, pipes, model inventory or existing assignments may have
+			// changed while the download was running.
+			reviewCtx, reviewCancel := context.WithTimeout(ctx, 75*time.Second)
+			reviewErr := s.RequireFreshArenaScorecard(reviewCtx)
+			reviewCancel()
+			if reviewErr != nil {
+				assignedNote = fmt.Sprintf("; automatic assignment withheld because Arena review is missing or stale: %v", reviewErr)
+			} else {
+				canonicalModel := normalizeProviderModelID(adapter, model)
+				if err := s.Config.Update(func(c *config.Config) error {
+					c.Assignments[autoAssignCap] = config.Assignment{
+						BackendID: b.ID,
+						Model:     canonicalModel,
+						UpdatedAt: time.Now().UTC(),
+						Source:    "coach-wizard",
+					}
+					return nil
+				}); err == nil {
+					assignedNote = fmt.Sprintf(" and auto-assigned to %s using the current reviewed hive scorecard", autoAssignCap)
+				} else {
+					assignedNote = fmt.Sprintf("; model installed, but automatic assignment failed: %v", err)
 				}
-				return nil
-			}); err == nil {
-				assignedNote = fmt.Sprintf(" and auto-assigned to %s", autoAssignCap)
 			}
 		}
 	}
