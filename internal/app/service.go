@@ -141,10 +141,16 @@ func NewServiceWithAdapters(configPath, jobsPath string, providerAdapters []prov
 	}
 	s := &Service{Config: store, Jobs: jm, Ownership: ledger, Sessions: sessionStore, Credentials: credStore, Providers: providerRegistry, ConnectorExecution: connectorExecution, ConnectorObservations: connectors.NewObservationStore(), RuntimeManager: runtimes.NewManager(store), ObserveExecution: hardware.ObserveBackendExecution, StoreCoordinator: storage.NewCoordinator(lockDir), stateDir: stateDir, webCrawlLogs: make(map[string]webacquire.CrawlProgress), pullCancels: make(map[string]context.CancelFunc)}
 	s.wgRouter = webacquire.NewWGPoolRouter(s.lookupWireGuardDNS)
-	if proxy, proxyErr := webacquire.StartWGPoolProxy(s.wgRouter); proxyErr == nil {
-		s.wgProxy = proxy
-		s.RuntimeManager.SetOutboundProxyEnv(s.OutboundProxyEnv)
+	proxy, proxyErr := webacquire.StartWGPoolProxy(s.wgRouter)
+	if proxyErr != nil {
+		_ = sessionStore.Close()
+		return nil, fmt.Errorf("initialize outbound WireGuard pool proxy: %w", proxyErr)
 	}
+	s.wgProxy = proxy
+	// Start the loopback-only WGPool proxy with Core before any managed child
+	// runtimes can launch. The router discovers romy-wgN links dynamically, so
+	// it recovers automatically when the boot/restart reconcile brings them up.
+	s.RuntimeManager.SetOutboundProxyEnv(s.OutboundProxyEnv)
 	if err := s.ReloadMemoryEngine(); err != nil {
 		if s.wgProxy != nil {
 			_ = s.wgProxy.Close(context.Background())
