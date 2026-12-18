@@ -465,7 +465,9 @@ ModelsJobsPage::ModelsJobsPage(CoreApiClient *api, QWidget *parent)
     jobsBar->addWidget(cancelJobButton_);
     jobsLayout->addLayout(jobsBar);
 
-    tabs_->addTab(jobsPage, tr("Download Jobs"));
+    tabs_->addTab(jobsPage, tr("Jobs"));
+    tabs_->setTabVisible(0, false);
+    tabs_->setCurrentIndex(1);
 
     layout->addWidget(tabs_, 1);
 

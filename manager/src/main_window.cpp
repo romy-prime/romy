@@ -140,8 +140,6 @@ MainWindow::MainWindow(QWidget *parent)
         if (navList_) navList_->setCurrentRow(1);
         if (createPages_) createPages_->setCurrentIndex(1);
     });
-    connect(catalogPage_, &CatalogPage::openInstalledModelsRequested,
-            this, &MainWindow::openInstalledModels);
     connect(modelsJobsPage_, &ModelsJobsPage::openCatalogRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(1);
         if (createPages_) createPages_->setCurrentIndex(1);
@@ -386,7 +384,7 @@ QWidget *MainWindow::buildAdvancedPage()
     pages_->addTab(buildOverviewPage(), tr("Overview"));
     pages_->addTab(buildBackendsPage(), tr("Backends"));
     modelsJobsPage_ = new ModelsJobsPage(&apiClient_, pages_);
-    pages_->addTab(modelsJobsPage_, tr("Models & Jobs"));
+    pages_->addTab(modelsJobsPage_, tr("Jobs"));
     assignmentsPage_ = new AssignmentsPage(&apiClient_, pages_);
     pages_->addTab(assignmentsPage_, tr("Assignments"));
     runtimePage_ = new RuntimePage(&apiClient_, pages_);
@@ -394,26 +392,6 @@ QWidget *MainWindow::buildAdvancedPage()
     pages_->setCurrentIndex(0);
     layout->addWidget(pages_, 1);
     return page;
-}
-
-void MainWindow::openInstalledModels()
-{
-    if (expertModeCheck_ && !expertModeCheck_->isChecked()) {
-        expertModeCheck_->setChecked(true);
-    }
-    if (navList_) {
-        navList_->setCurrentRow(4);
-    }
-    if (pages_) {
-        pages_->setCurrentIndex(4);
-    }
-    if (modelsJobsPage_) {
-        modelsJobsPage_->showInstalledTab();
-        if (coreConnected_) {
-            modelsJobsPage_->refresh();
-            modelsJobsPage_->setPollingActive(true);
-        }
-    }
 }
 
 void MainWindow::openRomyFace()

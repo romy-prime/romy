@@ -1,4 +1,5 @@
 #include "catalog_page.h"
+#include "models_jobs_page.h"
 
 #include <QAbstractItemView>
 #include <QBrush>
@@ -6,6 +7,9 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QAction>
+#include <QMenu>
+#include <QSet>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -15,7 +19,6 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
-#include <QSplitter>
 #include <QTableWidget>
 #include <QTimer>
 #include <QUrl>
@@ -61,36 +64,35 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     , api_(api)
 {
     auto *layout = new QVBoxLayout(this);
-    layout->setSpacing(12);
+    layout->setSpacing(10);
 
     hardwareBanner_ = new QLabel(
-        tr("Green runs on all compute pipes · Orange runs on specific pipe(s) · Red won't run on your hardware."),
+        tr("One catalog for models and tools. Green = fits all detected pipes; orange = fits selected pipes; red = blocked by the automatic hardware filter."),
         this);
     hardwareBanner_->setObjectName(QStringLiteral("pageSubtitle"));
     hardwareBanner_->setWordWrap(true);
     layout->addWidget(hardwareBanner_);
 
-    // Filter & Target Bar
     auto *controls = new QHBoxLayout;
     categoryCombo_ = new QComboBox(this);
-    categoryCombo_->addItem(tr("All categories"), QString());
+    categoryCombo_->addItem(tr("Everything"), QString());
     categoryCombo_->addItem(tr("Starter Coach"), QStringLiteral("coach"));
     categoryCombo_->addItem(tr("General Chat"), QStringLiteral("chat"));
     categoryCombo_->addItem(tr("Coding"), QStringLiteral("code"));
     categoryCombo_->addItem(tr("Image Generation"), QStringLiteral("image"));
-    categoryCombo_->addItem(tr("Embeddings (Knowledge)"), QStringLiteral("embeddings"));
-    categoryCombo_->addItem(tr("Speech (STT / TTS)"), QStringLiteral("speech"));
-    categoryCombo_->addItem(tr("Runtimes & Engines"), QStringLiteral("runtime"));
+    categoryCombo_->addItem(tr("Vision"), QStringLiteral("vision"));
+    categoryCombo_->addItem(tr("Embeddings"), QStringLiteral("embeddings"));
+    categoryCombo_->addItem(tr("Speech"), QStringLiteral("speech"));
+    categoryCombo_->addItem(tr("Runtimes & Tools"), QStringLiteral("runtime"));
 
     filterEdit_ = new QLineEdit(this);
     filterEdit_->setClearButtonEnabled(true);
-    filterEdit_->setPlaceholderText(tr("Filter by name, provider, or pipeline…"));
+    filterEdit_->setPlaceholderText(tr("Find models or tools… press Enter to search the live library"));
 
-    targetPipeLabel_ = new QLabel(tr("Install via pipe:"), this);
+    targetPipeLabel_ = new QLabel(tr("Install via:"), this);
     targetPipeCombo_ = new QComboBox(this);
     auto *refreshBtn = new QPushButton(tr("Refresh"), this);
 
-    controls->addWidget(new QLabel(tr("Category:"), this));
     controls->addWidget(categoryCombo_);
     controls->addWidget(filterEdit_, 1);
     controls->addWidget(targetPipeLabel_);
@@ -98,101 +100,85 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     controls->addWidget(refreshBtn);
     layout->addLayout(controls);
 
-    // Resizable vertical splitter between Curated Catalog (top) and Ollama Library Search (bottom)
-    splitter_ = new QSplitter(Qt::Vertical, this);
-    splitter_->setChildrenCollapsible(true);
-    splitter_->setHandleWidth(6);
-
-    // Hardware-Gated Curated Sources Catalog
-    auto *catGroup = new QGroupBox(tr("Hardware-Gated Sources Catalog (Models, Apps && Tools)"), splitter_);
-    auto *catLayout = new QVBoxLayout(catGroup);
-
-    catalogTable_ = new QTableWidget(catGroup);
+    auto *catalogGroup = new QGroupBox(tr("Models & Tools — Installed and Available"), this);
+    auto *catalogLayout = new QVBoxLayout(catalogGroup);
+    catalogTable_ = new QTableWidget(catalogGroup);
     initCatalogTable(catalogTable_, {
         tr("Name"), tr("Kind"), tr("Category"), tr("Size"),
-        tr("Compatibility"), tr("Best Pipe"), tr("Safe Context"), tr("Status"), tr("Hardware Fit & Reason")
+        tr("Compatibility"), tr("Best Pipe"), tr("Safe Context"), tr("Status"), tr("Details")
     });
-    catalogTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    catalogTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    catalogTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    catalogTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    catalogTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-    catalogTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
-    catalogTable_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
-    catalogTable_->horizontalHeader()->setSectionResizeMode(7, QHeaderView::ResizeToContents);
+    catalogTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+    catalogTable_->setContextMenuPolicy(Qt::CustomContextMenu);
+    catalogTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    for (int col = 1; col < 8; ++col) {
+        catalogTable_->horizontalHeader()->setSectionResizeMode(col, QHeaderView::ResizeToContents);
+    }
     catalogTable_->horizontalHeader()->setSectionResizeMode(8, QHeaderView::Stretch);
+    catalogLayout->addWidget(catalogTable_, 1);
 
-    auto *catActions = new QHBoxLayout;
-    installCatalogButton_ = new QPushButton(tr("Install Selected Compatible Item…"), catGroup);
+    auto *actions = new QHBoxLayout;
+    installCatalogButton_ = new QPushButton(tr("Install Selected"), catalogGroup);
+    installCatalogButton_->setObjectName(QStringLiteral("primaryBtn"));
     installCatalogButton_->setEnabled(false);
-    cancelDownloadButton_ = new QPushButton(tr("Cancel Download"), catGroup);
+    uninstallCatalogButton_ = new QPushButton(tr("Uninstall Selected…"), catalogGroup);
+    uninstallCatalogButton_->setObjectName(QStringLiteral("dangerBtn"));
+    uninstallCatalogButton_->setEnabled(false);
+    cancelDownloadButton_ = new QPushButton(tr("Cancel Download"), catalogGroup);
     cancelDownloadButton_->setEnabled(false);
     cancelDownloadButton_->setVisible(false);
-    manageInstalledButton_ = new QPushButton(tr("Manage Installed…"), catGroup);
-    manageInstalledButton_->setToolTip(tr("Open deduplicated Installed Models inventory to filter and bulk-remove models."));
-    coachReviewButton_ = new QPushButton(tr("Review Installed Models with Coach…"), catGroup);
-    coachReviewButton_->setObjectName(QStringLiteral("primaryBtn"));
-    coachReviewButton_->setToolTip(tr("Have Coach inspect your installed models for overlaps, trim opportunities, and workflow breakdowns."));
-    catActions->addWidget(installCatalogButton_);
-    catActions->addWidget(cancelDownloadButton_);
-    catActions->addStretch(1);
-    catActions->addWidget(manageInstalledButton_);
-    catActions->addWidget(coachReviewButton_);
+    coachReviewButton_ = new QPushButton(tr("Review Installed Models with Coach…"), catalogGroup);
+    coachReviewButton_->setToolTip(tr("Ask Coach to identify duplicate models, unused storage, and pipeline fit."));
+    actions->addWidget(installCatalogButton_);
+    actions->addWidget(uninstallCatalogButton_);
+    actions->addWidget(cancelDownloadButton_);
+    actions->addStretch(1);
+    actions->addWidget(coachReviewButton_);
+    catalogLayout->addLayout(actions);
+    layout->addWidget(catalogGroup, 1);
 
-    catLayout->addWidget(catalogTable_, 1);
-    catLayout->addLayout(catActions);
-
-    // Live Ollama Library Search
-    auto *libGroup = new QGroupBox(tr("Browse Ollama Library (Popular Models · Hardware-Gated)"), splitter_);
-    auto *libLayout = new QVBoxLayout(libGroup);
-    auto *searchRow = new QHBoxLayout;
-    librarySearchEdit_ = new QLineEdit(libGroup);
-    librarySearchEdit_->setClearButtonEnabled(true);
-    librarySearchEdit_->setPlaceholderText(tr("Filter Ollama Library (e.g. qwen3, qwen3-coder, devstral)… Leave blank to browse popular models."));
-    auto *searchBtn = new QPushButton(tr("Search"), libGroup);
-    installLibraryButton_ = new QPushButton(tr("Download Selected Result…"), libGroup);
-    installLibraryButton_->setEnabled(false);
-    searchRow->addWidget(librarySearchEdit_, 1);
-    searchRow->addWidget(searchBtn);
-    searchRow->addWidget(installLibraryButton_);
-    libLayout->addLayout(searchRow);
-
-    libraryTable_ = new QTableWidget(libGroup);
-    initCatalogTable(libraryTable_, {tr("Model"), tr("Est. Size"), tr("Compatibility"), tr("Hardware Fit"), tr("Summary")});
-    libraryTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    libraryTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    libraryTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    libraryTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    libraryTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
-    libLayout->addWidget(libraryTable_, 1);
-
-    splitter_->addWidget(catGroup);
-    splitter_->addWidget(libGroup);
-    splitter_->setStretchFactor(0, 3);
-    splitter_->setStretchFactor(1, 2);
-    splitter_->setSizes({420, 260});
-    if (auto *handle = splitter_->handle(1)) {
-        handle->setToolTip(tr("Drag up or down to resize or roll up either list"));
-    }
-    layout->addWidget(splitter_, 1);
-
-    statusLabel_ = new QLabel(tr("Ready"), this);
+    statusLabel_ = new QLabel(tr("Loading models, tools, and installed inventory…"), this);
     statusLabel_->setWordWrap(true);
     layout->addWidget(statusLabel_);
 
     connect(refreshBtn, &QPushButton::clicked, this, &CatalogPage::refresh);
     connect(categoryCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
             this, [this](int) { populateCatalog(); });
-    connect(filterEdit_, &QLineEdit::textChanged, this, [this](const QString &) { populateCatalog(); });
+    connect(filterEdit_, &QLineEdit::textChanged,
+            this, [this](const QString &) { populateCatalog(); });
+    connect(filterEdit_, &QLineEdit::returnPressed, this, &CatalogPage::searchOllamaLibrary);
     connect(catalogTable_, &QTableWidget::itemSelectionChanged, this, &CatalogPage::updateActionButtons);
+    connect(catalogTable_, &QTableWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        const int row = catalogTable_->rowAt(pos.y());
+        if (row < 0) return;
+        catalogTable_->setCurrentCell(row, 0);
+        const QJsonObject entry = selectedCatalogEntry();
+        if (entry.isEmpty()) return;
+
+        const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
+        const QJsonObject installed = entry.value(QStringLiteral("installed_model")).toObject();
+        QMenu menu(this);
+        if (entry.value(QStringLiteral("already_installed")).toBool()
+            && installed.value(QStringLiteral("can_delete")).toBool()) {
+            QAction *remove = menu.addAction(tr("Uninstall %1…").arg(item.value(QStringLiteral("name")).toString()));
+            connect(remove, &QAction::triggered, this, &CatalogPage::uninstallSelectedModel);
+        } else if (!entry.value(QStringLiteral("already_installed")).toBool()
+                   && entry.value(QStringLiteral("selectable")).toBool()
+                   && (item.value(QStringLiteral("auto_installable")).toBool()
+                       || entry.value(QStringLiteral("source")).toString() == QStringLiteral("ollama_library"))) {
+            QAction *install = menu.addAction(tr("Install %1…").arg(item.value(QStringLiteral("name")).toString()));
+            connect(install, &QAction::triggered, this, &CatalogPage::installSelectedItem);
+        }
+        if (entry.value(QStringLiteral("install_state")).toString() == QStringLiteral("installing")) {
+            QAction *cancel = menu.addAction(tr("Cancel download"));
+            connect(cancel, &QAction::triggered, this, &CatalogPage::cancelSelectedDownload);
+        }
+        if (menu.isEmpty()) menu.addAction(tr("No action available"))->setEnabled(false);
+        menu.exec(catalogTable_->viewport()->mapToGlobal(pos));
+    });
     connect(installCatalogButton_, &QPushButton::clicked, this, &CatalogPage::installSelectedItem);
+    connect(uninstallCatalogButton_, &QPushButton::clicked, this, &CatalogPage::uninstallSelectedModel);
     connect(cancelDownloadButton_, &QPushButton::clicked, this, &CatalogPage::cancelSelectedDownload);
-    connect(manageInstalledButton_, &QPushButton::clicked, this, &CatalogPage::openInstalledModelsRequested);
     connect(coachReviewButton_, &QPushButton::clicked, this, &CatalogPage::requestCoachReview);
-    connect(searchBtn, &QPushButton::clicked, this, &CatalogPage::searchOllamaLibrary);
-    connect(librarySearchEdit_, &QLineEdit::returnPressed, this, &CatalogPage::searchOllamaLibrary);
-    connect(libraryTable_, &QTableWidget::itemSelectionChanged, this, &CatalogPage::updateLibraryButtons);
-    connect(installLibraryButton_, &QPushButton::clicked, this, &CatalogPage::installLibrarySelection);
 
     if (api_) {
         connect(api_, &CoreApiClient::requestSucceeded, this, &CatalogPage::handleResponse);
@@ -203,6 +189,7 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     connect(installPollTimer_, &QTimer::timeout, this, [this]() {
         if (api_ && isVisible()) {
             api_->getJson(QStringLiteral("advisor/catalog"));
+            refreshInstalledInventory();
         }
     });
     setExpertMode(false);
@@ -210,31 +197,54 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
 
 void CatalogPage::setExpertMode(bool enabled)
 {
-    if (targetPipeLabel_) {
-        targetPipeLabel_->setVisible(enabled);
-    }
-    if (targetPipeCombo_) {
-        targetPipeCombo_->setVisible(enabled);
-    }
-    if (catalogTable_) {
-        // In Everyday Mode keep only Name, Category, Size, Compatibility, Status, and Reason.
-        catalogTable_->setColumnHidden(1, !enabled); // Kind
-        catalogTable_->setColumnHidden(5, !enabled); // Best Pipe
-        catalogTable_->setColumnHidden(6, !enabled); // Safe Context
-    }
+    if (!catalogTable_) return;
+    catalogTable_->setColumnHidden(1, !enabled);
+    catalogTable_->setColumnHidden(5, !enabled);
+    catalogTable_->setColumnHidden(6, !enabled);
 }
 
 void CatalogPage::refresh()
 {
-    if (!api_) {
-        return;
-    }
-    statusLabel_->setText(tr("Evaluating Sources Catalog against your detected hardware…"));
+    if (!api_) return;
+    statusLabel_->setText(tr("Refreshing the model and tool catalog…"));
     api_->getJson(QStringLiteral("advisor/catalog"));
     api_->getJson(QStringLiteral("advisor/setup"));
-    // Load a useful default model list immediately. Search remains an optional
-    // filter rather than being required to make the lower catalogue visible.
+    api_->getJson(QStringLiteral("providers"));
+    api_->getJson(QStringLiteral("backends"));
+    api_->getJson(QStringLiteral("runtime"));
+    refreshInstalledInventory();
     searchOllamaLibrary();
+}
+
+void CatalogPage::refreshInstalledInventory()
+{
+    if (api_) api_->getJson(QStringLiteral("models"));
+}
+
+void CatalogPage::rebuildInstalledInventory()
+{
+    const AggregatedInstalledInventory inventory = aggregateInstalledModels(
+        modelInventoryBackends_, backends_, providers_, true);
+    installedRows_ = QJsonArray();
+    for (const InstalledModelRow &row : inventory.rows) {
+        installedRows_.append(QJsonObject{
+            {QStringLiteral("key"), row.key},
+            {QStringLiteral("model_id"), row.modelId},
+            {QStringLiteral("name"), row.displayName},
+            {QStringLiteral("provider"), row.provider},
+            {QStringLiteral("size_bytes"), row.sizeBytes},
+            {QStringLiteral("family"), row.family},
+            {QStringLiteral("parameter_size"), row.parameterSize},
+            {QStringLiteral("quantization"), row.quantization},
+            {QStringLiteral("format"), row.format},
+            {QStringLiteral("store_path"), row.storePath},
+            {QStringLiteral("store_label"), row.storeLabel},
+            {QStringLiteral("can_delete"), row.canDelete},
+            {QStringLiteral("delete_backend_id"), row.primaryDeleteBackendId},
+            {QStringLiteral("consumer_pipes"), row.consumerPipeLabels.join(QStringLiteral(", "))}
+        });
+    }
+    populateCatalog();
 }
 
 void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &response)
@@ -243,110 +253,71 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         const QJsonObject cat = response.value(QStringLiteral("catalog")).toObject();
         hardwareProfile_ = cat.value(QStringLiteral("hardware_profile")).toObject();
         catalogItems_ = cat.value(QStringLiteral("items")).toArray();
-        const int sel = cat.value(QStringLiteral("selectable_count")).toInt();
-        const int inc = cat.value(QStringLiteral("incompatible_count")).toInt();
+        const int selectable = cat.value(QStringLiteral("selectable_count")).toInt();
+        const int incompatible = cat.value(QStringLiteral("incompatible_count")).toInt();
         hardwareBanner_->setText(
-            tr("Software Center for %1: %2 ready to install (Green = all pipes, Orange = specific pipe(s)) · "
-               "%3 incompatible shown in Red at the bottom.")
-                .arg(hardwareProfile_.value(QStringLiteral("tier_label")).toString(tr("your hardware")))
-                .arg(sel)
-                .arg(inc));
+            tr("%1 ready to install · %2 blocked by the automatic hardware filter. Installed models remain visible for management.")
+                .arg(selectable).arg(incompatible));
         populateCatalog();
+
         bool anyInstalling = false;
-        for (const QJsonValue &v : catalogItems_) {
-            const QString st = v.toObject().value(QStringLiteral("install_state")).toString();
+        for (const QJsonValue &value : catalogItems_) {
+            const QString st = value.toObject().value(QStringLiteral("install_state")).toString();
             if (st == QStringLiteral("installing") || st == QStringLiteral("cancelling")) {
                 anyInstalling = true;
                 break;
             }
         }
-        if (cancelDownloadButton_) {
-            cancelDownloadButton_->setVisible(anyInstalling);
-        }
+        cancelDownloadButton_->setVisible(anyInstalling);
         if (installPollTimer_) {
-            if (anyInstalling && !installPollTimer_->isActive()) {
-                installPollTimer_->start();
-            } else if (!anyInstalling && installPollTimer_->isActive()) {
-                installPollTimer_->stop();
-            }
+            if (anyInstalling && !installPollTimer_->isActive()) installPollTimer_->start();
+            else if (!anyInstalling && installPollTimer_->isActive()) installPollTimer_->stop();
         }
-        statusLabel_->setText(anyInstalling
-            ? tr("Installation in progress — updating live automatically…")
-            : tr("Software Center ready."));
         return;
     }
-
     if (endpoint == QStringLiteral("advisor/setup")) {
-        const QJsonObject setup = response.value(QStringLiteral("setup")).toObject();
-        livePipes_ = setup.value(QStringLiteral("live_pipes")).toArray();
+        livePipes_ = response.value(QStringLiteral("setup")).toObject()
+                         .value(QStringLiteral("live_pipes")).toArray();
         populateTargetPipes();
         return;
     }
-
-    if (endpoint == QStringLiteral("catalog/ollama/search")) {
-        libraryResults_ = response.value(QStringLiteral("results")).toArray();
-        libraryTable_->setRowCount(libraryResults_.size());
-        int supportedCount = 0;
-        for (int row = 0; row < libraryResults_.size(); ++row) {
-            const QJsonObject r = libraryResults_.at(row).toObject();
-            const bool supported = r.value(QStringLiteral("supported")).toBool(true);
-            const QString tierColor = r.value(QStringLiteral("tier_color")).toString();
-            const double estBytes = r.value(QStringLiteral("estimated_bytes")).toDouble();
-            const QString paramLbl = r.value(QStringLiteral("param_label")).toString();
-            QString sizeText = fmtSize(estBytes);
-            if (!paramLbl.isEmpty()) {
-                sizeText = QStringLiteral("%1 (%2)").arg(sizeText, paramLbl);
-            }
-            QString compatText = QStringLiteral("● ") + r.value(QStringLiteral("compatibility")).toString(
-                supported ? tr("Compatible") : tr("Won't run here"));
-            if (r.value(QStringLiteral("already_installed")).toBool()) {
-                compatText += tr(" (Installed)");
-            }
-            if (supported) {
-                ++supportedCount;
-            }
-
-            QList<QTableWidgetItem *> cols = {
-                roItem(r.value(QStringLiteral("name")).toString()),
-                roItem(sizeText),
-                roItem(compatText),
-                roItem(r.value(QStringLiteral("reason")).toString()),
-                roItem(r.value(QStringLiteral("summary")).toString()),
-            };
-            for (int c = 0; c < cols.size(); ++c) {
-                if (!supported || tierColor == QStringLiteral("red")) {
-                    cols[c]->setForeground(QBrush(QColor(c == 2 ? QStringLiteral("#f87171") : QStringLiteral("#64748b"))));
-                } else if (tierColor == QStringLiteral("green")) {
-                    if (c == 2) cols[c]->setForeground(QBrush(QColor(QStringLiteral("#34d399"))));
-                } else if (tierColor == QStringLiteral("orange")) {
-                    if (c == 2) cols[c]->setForeground(QBrush(QColor(QStringLiteral("#fb923c"))));
-                }
-                libraryTable_->setItem(row, c, cols[c]);
-            }
-        }
-        updateLibraryButtons();
-        const QString query = librarySearchEdit_->text().trimmed();
-        statusLabel_->setText(query.isEmpty()
-            ? tr("Loaded %1 popular Ollama models: %2 compatible with your hardware, %3 incompatible (blocked before download).")
-                .arg(libraryResults_.size())
-                .arg(supportedCount)
-                .arg(libraryResults_.size() - supportedCount)
-            : tr("Found %1 Ollama Library result(s): %2 compatible with your hardware, %3 incompatible (blocked before download).")
-                .arg(libraryResults_.size())
-                .arg(supportedCount)
-                .arg(libraryResults_.size() - supportedCount));
+    if (endpoint == QStringLiteral("providers")) {
+        providers_ = response.value(QStringLiteral("providers")).toArray();
+        if (!modelInventoryBackends_.isEmpty()) rebuildInstalledInventory();
         return;
     }
-
+    if (endpoint == QStringLiteral("backends")) {
+        backends_ = response.value(QStringLiteral("backends")).toArray();
+        populateTargetPipes();
+        if (!modelInventoryBackends_.isEmpty()) rebuildInstalledInventory();
+        return;
+    }
+    if (endpoint == QStringLiteral("runtime")) {
+        runtimeProviders_ = response.value(QStringLiteral("runtime")).toObject()
+                                .value(QStringLiteral("providers")).toArray();
+        return;
+    }
+    if (endpoint == QStringLiteral("models")) {
+        modelInventoryBackends_ = response.value(QStringLiteral("backends")).toArray();
+        rebuildInstalledInventory();
+        statusLabel_->setText(
+            tr("%1 installed model(s) · %2 curated models/tools · %3 Library results.")
+                .arg(installedRows_.size()).arg(catalogItems_.size()).arg(libraryResults_.size()));
+        return;
+    }
+    if (endpoint == QStringLiteral("catalog/ollama/search")) {
+        libraryResults_ = response.value(QStringLiteral("results")).toArray();
+        populateCatalog();
+        statusLabel_->setText(
+            tr("%1 Ollama Library results · installed models and compatible downloads are shown together.")
+                .arg(libraryResults_.size()));
+        return;
+    }
     if (endpoint.startsWith(QStringLiteral("jobs/")) && endpoint.endsWith(QStringLiteral("/cancel"))) {
-        statusLabel_->setText(tr("Cancellation requested — stopping active download…"));
-        if (installPollTimer_ && !installPollTimer_->isActive()) {
-            installPollTimer_->start();
-        }
+        statusLabel_->setText(tr("Download cancellation requested."));
         refresh();
         return;
     }
-
     if (endpoint == QStringLiteral("advisor/review")) {
         coachReviewButton_->setEnabled(true);
         coachReviewButton_->setText(tr("Review Installed Models with Coach…"));
@@ -354,7 +325,6 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         showCoachReviewDialog(response.value(QStringLiteral("review")).toObject());
         return;
     }
-
     if (endpoint == QStringLiteral("advisor/catalog/uninstall")) {
         if (reviewUninstallTotal_ > 0) {
             ++reviewUninstallDone_;
@@ -369,25 +339,29 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         }
         return;
     }
-
+    if (endpoint.endsWith(QStringLiteral("/models/delete"))) {
+        statusLabel_->setText(tr("Uninstalled %1. Refreshing catalog…").arg(pendingDeleteModelId_));
+        pendingDeleteBackendId_.clear();
+        pendingDeleteModelId_.clear();
+        refreshInstalledInventory();
+        api_->getJson(QStringLiteral("advisor/catalog"));
+        return;
+    }
     if (endpoint == QStringLiteral("advisor/catalog/install") || endpoint.endsWith(QStringLiteral("/models/install"))) {
         const QJsonObject job = response.value(QStringLiteral("job")).toObject();
         const QString msg = job.value(QStringLiteral("message")).toString();
         const QString st = job.value(QStringLiteral("status")).toString();
         const QString jobModel = job.value(QStringLiteral("model")).toString().trimmed().toLower();
         if (pendingHighlightId_.isEmpty() && !jobModel.isEmpty()) {
-            pendingHighlightId_ = jobModel.contains(QLatin1Char(':')) && (jobModel.startsWith(QStringLiteral("model:")) || jobModel.startsWith(QStringLiteral("runtime:")))
-                ? jobModel
-                : (QStringLiteral("model:") + jobModel);
+            pendingHighlightId_ = jobModel.startsWith(QStringLiteral("model:")) || jobModel.startsWith(QStringLiteral("runtime:"))
+                ? jobModel : QStringLiteral("model:") + jobModel;
         }
-        statusLabel_->setText(
-            tr("Install started (%1 — %2): %3")
-                .arg(job.value(QStringLiteral("name")).toString(job.value(QStringLiteral("id")).toString()),
-                     st, msg));
-        if (installPollTimer_ && !installPollTimer_->isActive()) {
-            installPollTimer_->start();
-        }
+        statusLabel_->setText(tr("Install started (%1 — %2): %3")
+                                  .arg(job.value(QStringLiteral("name")).toString(job.value(QStringLiteral("id")).toString()),
+                                       st, msg));
+        if (installPollTimer_ && !installPollTimer_->isActive()) installPollTimer_->start();
         refresh();
+        return;
     }
 }
 
@@ -403,6 +377,18 @@ void CatalogPage::handleFailure(const QString &endpoint, const QString &message)
         dispatchNextReviewUninstall();
         return;
     }
+    if (endpoint.endsWith(QStringLiteral("/models/delete"))) {
+        statusLabel_->setText(tr("Uninstall refused: %1").arg(message));
+        pendingDeleteBackendId_.clear();
+        pendingDeleteModelId_.clear();
+        QMessageBox::warning(this, tr("Model Was Not Uninstalled"), message);
+        refreshInstalledInventory();
+        return;
+    }
+    if (endpoint == QStringLiteral("models")) {
+        statusLabel_->setText(tr("Installed inventory unavailable: %1").arg(message));
+        return;
+    }
     if (endpoint == QStringLiteral("advisor/catalog")
         || endpoint == QStringLiteral("advisor/catalog/install")
         || endpoint == QStringLiteral("advisor/catalog/uninstall")
@@ -412,7 +398,7 @@ void CatalogPage::handleFailure(const QString &endpoint, const QString &message)
         || endpoint.endsWith(QStringLiteral("/models/install"))) {
         statusLabel_->setText(tr("Error (%1): %2").arg(endpoint, message));
         if (endpoint == QStringLiteral("advisor/catalog/install") || endpoint == QStringLiteral("advisor/catalog/uninstall")) {
-            QMessageBox::warning(this, tr("Software Center"), message);
+            QMessageBox::warning(this, tr("Model & Tool Catalog"), message);
         }
     }
 }
@@ -442,144 +428,247 @@ void CatalogPage::populateTargetPipes()
 
 void CatalogPage::populateCatalog()
 {
-    const QString prevSelectedId = selectedCatalogEntry()
+    const QString previousId = selectedCatalogEntry()
         .value(QStringLiteral("item")).toObject()
         .value(QStringLiteral("id")).toString();
-    const QString catFilter = categoryCombo_->currentData().toString();
-    const QString needle = filterEdit_->text().trimmed().toLower();
+    const QString category = categoryCombo_ ? categoryCombo_->currentData().toString() : QString();
+    const QString needle = filterEdit_ ? filterEdit_->text().trimmed().toLower() : QString();
+
+    auto normalize = [](QString value) {
+        value = value.trimmed().toLower();
+        if (value.startsWith(QStringLiteral("model:"))) value.remove(0, 6);
+        if (value.startsWith(QStringLiteral("installed:"))) value.remove(0, 10);
+        return value;
+    };
+    auto findInstalled = [&](const QStringList &ids) -> QJsonObject {
+        for (const QJsonValue &value : installedRows_) {
+            const QJsonObject installed = value.toObject();
+            const QString modelId = normalize(installed.value(QStringLiteral("model_id")).toString());
+            for (const QString &id : ids) {
+                const QString candidate = normalize(id);
+                if (!candidate.isEmpty() && (candidate == modelId
+                    || candidate == normalize(modelId + QStringLiteral(":latest"))
+                    || normalize(candidate + QStringLiteral(":latest")) == modelId)) {
+                    return installed;
+                }
+            }
+        }
+        return {};
+    };
+    auto inferredCategory = [](const QString &name, const QString &family) {
+        const QString value = (name + QLatin1Char(' ') + family).toLower();
+        if (value.contains(QStringLiteral("embed"))) return QStringLiteral("embeddings");
+        if (value.contains(QStringLiteral("vision")) || value.contains(QStringLiteral("vl"))
+            || value.contains(QStringLiteral("image"))) return QStringLiteral("vision");
+        if (value.contains(QStringLiteral("coder")) || value.contains(QStringLiteral("code"))
+            || value.contains(QStringLiteral("devstral"))) return QStringLiteral("code");
+        if (value.contains(QStringLiteral("speech")) || value.contains(QStringLiteral("audio"))) return QStringLiteral("speech");
+        return QStringLiteral("chat");
+    };
+
+    QJsonArray merged;
+    QSet<QString> representedInstalled;
+    QSet<QString> seenIds;
+
+    for (const QJsonValue &value : catalogItems_) {
+        QJsonObject entry = value.toObject();
+        const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
+        const QStringList ids{
+            item.value(QStringLiteral("id")).toString(),
+            item.value(QStringLiteral("install_ref")).toString(),
+            item.value(QStringLiteral("name")).toString()
+        };
+        const QJsonObject installed = findInstalled(ids);
+        if (!installed.isEmpty()) {
+            entry.insert(QStringLiteral("already_installed"), true);
+            entry.insert(QStringLiteral("installed_model"), installed);
+            representedInstalled.insert(installed.value(QStringLiteral("key")).toString());
+        }
+        entry.insert(QStringLiteral("source"), QStringLiteral("curated"));
+        const QString normalizedId = normalize(item.value(QStringLiteral("id")).toString());
+        if (!normalizedId.isEmpty()) seenIds.insert(normalizedId);
+        merged.append(entry);
+    }
+
+    for (const QJsonValue &value : libraryResults_) {
+        const QJsonObject result = value.toObject();
+        const QString name = result.value(QStringLiteral("name")).toString();
+        const QString normalizedId = normalize(name);
+        const QJsonObject installed = findInstalled({name});
+        if (installed.isEmpty() && seenIds.contains(normalizedId)) continue;
+
+        const QJsonObject item{
+            {QStringLiteral("id"), QStringLiteral("model:") + name},
+            {QStringLiteral("install_ref"), QStringLiteral("model:") + name},
+            {QStringLiteral("name"), name},
+            {QStringLiteral("kind"), QStringLiteral("model")},
+            {QStringLiteral("category"), inferredCategory(name, QString())},
+            {QStringLiteral("provider"), QStringLiteral("ollama")},
+            {QStringLiteral("description"), result.value(QStringLiteral("summary")).toString()},
+            {QStringLiteral("weight_bytes"), static_cast<double>(result.value(QStringLiteral("estimated_bytes")).toDouble())},
+            {QStringLiteral("auto_installable"), true}
+        };
+        QJsonObject entry{
+            {QStringLiteral("item"), item},
+            {QStringLiteral("source"), QStringLiteral("ollama_library")},
+            {QStringLiteral("selectable"), result.value(QStringLiteral("supported")).toBool(true)},
+            {QStringLiteral("already_installed"), !installed.isEmpty() || result.value(QStringLiteral("already_installed")).toBool()},
+            {QStringLiteral("compatibility"), result.value(QStringLiteral("compatibility")).toString()},
+            {QStringLiteral("tier_color"), result.value(QStringLiteral("tier_color")).toString()},
+            {QStringLiteral("reason"), result.value(QStringLiteral("reason")).toString()},
+            {QStringLiteral("library_result"), result}
+        };
+        if (!installed.isEmpty()) {
+            entry.insert(QStringLiteral("installed_model"), installed);
+            representedInstalled.insert(installed.value(QStringLiteral("key")).toString());
+        }
+        merged.append(entry);
+        seenIds.insert(normalizedId);
+    }
+
+    for (const QJsonValue &value : installedRows_) {
+        const QJsonObject installed = value.toObject();
+        const QString key = installed.value(QStringLiteral("key")).toString();
+        if (representedInstalled.contains(key)) continue;
+
+        const QString name = installed.value(QStringLiteral("name")).toString(
+            installed.value(QStringLiteral("model_id")).toString());
+        const QString family = installed.value(QStringLiteral("family")).toString();
+        const QJsonObject item{
+            {QStringLiteral("id"), QStringLiteral("installed:") + installed.value(QStringLiteral("model_id")).toString()},
+            {QStringLiteral("name"), name},
+            {QStringLiteral("kind"), QStringLiteral("model")},
+            {QStringLiteral("category"), inferredCategory(name, family)},
+            {QStringLiteral("provider"), installed.value(QStringLiteral("provider")).toString()},
+            {QStringLiteral("weight_bytes"), installed.value(QStringLiteral("size_bytes")).toDouble()},
+            {QStringLiteral("description"), tr("Installed model · %1").arg(family)}
+        };
+        merged.append(QJsonObject{
+            {QStringLiteral("item"), item},
+            {QStringLiteral("source"), QStringLiteral("installed")},
+            {QStringLiteral("selectable"), false},
+            {QStringLiteral("already_installed"), true},
+            {QStringLiteral("installed_model"), installed},
+            {QStringLiteral("reason"), installed.value(QStringLiteral("store_path")).toString()}
+        });
+    }
+
     visibleItems_ = QJsonArray();
     catalogTable_->setRowCount(0);
     int restoreRow = -1;
     int highlightRow = -1;
-    const QString highlightNorm = pendingHighlightId_.trimmed().toLower();
+    const QString highlight = pendingHighlightId_.trimmed().toLower();
 
-    for (const QJsonValue &v : catalogItems_) {
-        const QJsonObject entry = v.toObject();
+    for (const QJsonValue &value : merged) {
+        const QJsonObject entry = value.toObject();
         const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
-        if (!catFilter.isEmpty() && item.value(QStringLiteral("category")).toString() != catFilter) {
-            continue;
-        }
+        const QString itemName = item.value(QStringLiteral("name")).toString();
+        const QString provider = item.value(QStringLiteral("provider")).toString();
+        const QString itemCategory = item.value(QStringLiteral("category")).toString();
+        const QJsonObject installed = entry.value(QStringLiteral("installed_model")).toObject();
+        if (!category.isEmpty() && itemCategory != category) continue;
+
+        const QString detail = entry.value(QStringLiteral("reason")).toString();
+        const QString installedDetail = installed.isEmpty() ? QString() :
+            installed.value(QStringLiteral("provider")).toString() + QStringLiteral(" · ")
+            + installed.value(QStringLiteral("consumer_pipes")).toString() + QStringLiteral(" · ")
+            + installed.value(QStringLiteral("store_path")).toString();
+        const QString haystack = (itemName + QLatin1Char(' ') + provider + QLatin1Char(' ')
+            + item.value(QStringLiteral("description")).toString() + QLatin1Char(' ')
+            + itemCategory + QLatin1Char(' ') + detail + QLatin1Char(' ') + installedDetail
+            + QLatin1Char(' ') + installed.value(QStringLiteral("family")).toString()).toLower();
         if (!needle.isEmpty()) {
-            const QString hay = (item.value(QStringLiteral("name")).toString() + QLatin1Char(' ')
-                                 + item.value(QStringLiteral("provider")).toString() + QLatin1Char(' ')
-                                 + item.value(QStringLiteral("description")).toString() + QLatin1Char(' ')
-                                 + entry.value(QStringLiteral("reason")).toString()).toLower();
-            if (!hay.contains(needle)) {
-                continue;
+            bool matches = true;
+            const QStringList tokens = needle.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            for (const QString &token : tokens) {
+                if (!haystack.contains(token)) { matches = false; break; }
             }
+            if (!matches) continue;
         }
 
         visibleItems_.append(entry);
         const int row = catalogTable_->rowCount();
         catalogTable_->insertRow(row);
 
-        const bool selectable = entry.value(QStringLiteral("selectable")).toBool();
-        const bool installed = entry.value(QStringLiteral("already_installed")).toBool();
+        const bool isInstalled = entry.value(QStringLiteral("already_installed")).toBool();
         const QString installState = entry.value(QStringLiteral("install_state")).toString();
-        const double installPct = entry.value(QStringLiteral("install_progress")).toDouble();
-        const QString installMsg = entry.value(QStringLiteral("install_message")).toString();
-        const QString compat = entry.value(QStringLiteral("compatibility")).toString();
-        const QString tierColor = entry.value(QStringLiteral("tier_color")).toString(
-            !selectable ? QStringLiteral("red")
-                        : (compat == QStringLiteral("constrained") ? QStringLiteral("orange") : QStringLiteral("green")));
-        const int compatPipes = entry.value(QStringLiteral("compatible_pipes_count")).toInt();
-        const int totalPipes = entry.value(QStringLiteral("total_pipes_count")).toInt();
-        const int ctx = entry.value(QStringLiteral("recommended_context")).toInt();
-
-        const QString itemIdLow = item.value(QStringLiteral("id")).toString().toLower();
-        const QString itemRefLow = item.value(QStringLiteral("install_ref")).toString().toLower();
-        if (!prevSelectedId.isEmpty() && item.value(QStringLiteral("id")).toString() == prevSelectedId) {
-            restoreRow = row;
+        const bool selectable = entry.value(QStringLiteral("selectable")).toBool();
+        const QString tierColor = entry.value(QStringLiteral("tier_color")).toString();
+        const double bytes = item.value(QStringLiteral("weight_bytes")).toDouble(
+            installed.value(QStringLiteral("size_bytes")).toDouble());
+        const QString compatibility = isInstalled ? tr("Installed") :
+            entry.value(QStringLiteral("compatibility")).toString(selectable ? tr("Compatible") : tr("Won't run here"));
+        QString bestPipe = entry.value(QStringLiteral("best_pipe_label")).toString();
+        if (isInstalled && !installed.value(QStringLiteral("consumer_pipes")).toString().isEmpty()) {
+            bestPipe = installed.value(QStringLiteral("consumer_pipes")).toString();
         }
-        if (!highlightNorm.isEmpty()
-            && (itemIdLow == highlightNorm
-                || itemIdLow == highlightNorm + QStringLiteral(":latest")
-                || (QStringLiteral("model:") + itemRefLow) == highlightNorm
-                || itemRefLow == highlightNorm)) {
+        QString status;
+        if (isInstalled) {
+            status = installed.value(QStringLiteral("can_delete")).toBool()
+                ? tr("Installed · managed") : tr("Installed · protected");
+        } else if (installState == QStringLiteral("installing")) {
+            const int percent = qRound(entry.value(QStringLiteral("install_progress")).toDouble());
+            status = percent > 0 ? tr("Installing · %1%").arg(percent) : tr("Installing");
+        } else if (installState == QStringLiteral("cancelling")) {
+            status = tr("Cancelling");
+        } else if (installState == QStringLiteral("failed")) {
+            status = tr("Failed · retry available");
+        } else {
+            status = selectable ? tr("Available") : tr("Filtered out");
+        }
+        QString reason = detail;
+        if (isInstalled) {
+            reason = installed.value(QStringLiteral("family")).toString();
+            if (!installed.value(QStringLiteral("store_path")).toString().isEmpty()) {
+                reason += QStringLiteral(" · ") + installed.value(QStringLiteral("store_path")).toString();
+            }
+        }
+        const QString safeContext = item.value(QStringLiteral("recommended_context")).toString();
+
+        QList<QTableWidgetItem *> cells{
+            roItem(itemName),
+            roItem(item.value(QStringLiteral("kind")).toString(tr("Model"))),
+            roItem(itemCategory),
+            roItem(fmtSize(bytes)),
+            roItem(compatibility),
+            roItem(bestPipe.isEmpty() ? tr("—") : bestPipe),
+            roItem(safeContext.isEmpty() ? tr("—") : safeContext),
+            roItem(status),
+            roItem(reason)
+        };
+        for (int col = 0; col < cells.size(); ++col) {
+            if (!isInstalled && (!selectable || tierColor == QStringLiteral("red"))) {
+                cells[col]->setForeground(QBrush(QColor(col == 4 ? QStringLiteral("#f87171") : QStringLiteral("#64748b"))));
+            } else if (!isInstalled && tierColor == QStringLiteral("green") && col == 4) {
+                cells[col]->setForeground(QBrush(QColor(QStringLiteral("#34d399"))));
+            } else if (!isInstalled && tierColor == QStringLiteral("orange") && col == 4) {
+                cells[col]->setForeground(QBrush(QColor(QStringLiteral("#fb923c"))));
+            }
+            if (col == 7) {
+                if (isInstalled) cells[col]->setForeground(QBrush(QColor(QStringLiteral("#38bdf8"))));
+                else if (installState == QStringLiteral("installing") || installState == QStringLiteral("cancelling"))
+                    cells[col]->setForeground(QBrush(QColor(QStringLiteral("#fbbf24"))));
+                else if (installState == QStringLiteral("failed"))
+                    cells[col]->setForeground(QBrush(QColor(QStringLiteral("#f87171"))));
+            }
+            cells[col]->setToolTip(reason);
+            catalogTable_->setItem(row, col, cells[col]);
+        }
+
+        if (item.value(QStringLiteral("id")).toString() == previousId) restoreRow = row;
+        const QString id = item.value(QStringLiteral("id")).toString().toLower();
+        const QString installRef = item.value(QStringLiteral("install_ref")).toString().toLower();
+        if (!highlight.isEmpty() && (id == highlight || installRef == highlight
+            || id == highlight + QStringLiteral(":latest")
+            || QStringLiteral("model:") + installRef == highlight)) {
             highlightRow = row;
         }
-
-        QString compatBadge;
-        if (tierColor == QStringLiteral("green")) {
-            compatBadge = (totalPipes > 1)
-                ? tr("● All %1 pipes").arg(totalPipes)
-                : tr("● Ready");
-        } else if (tierColor == QStringLiteral("orange")) {
-            compatBadge = (totalPipes > 1)
-                ? tr("● %1 of %2 pipes").arg(compatPipes).arg(totalPipes)
-                : tr("● Tight fit");
-        } else {
-            compatBadge = tr("● Won't run here");
-        }
-
-        QString statusText;
-        QString reasonText = entry.value(QStringLiteral("reason")).toString();
-        if (installed || installState == QStringLiteral("installed")) {
-            statusText = tr("Installed");
-        } else if (installState == QStringLiteral("installing")) {
-            statusText = installPct > 0.5
-                ? tr("Installing… %1%").arg(qRound(installPct))
-                : tr("Installing…");
-            if (!installMsg.isEmpty()) {
-                reasonText = installMsg;
-            }
-        } else if (installState == QStringLiteral("cancelling")) {
-            statusText = tr("Cancelling…");
-            reasonText = tr("Stopping download and cleaning up…");
-        } else if (installState == QStringLiteral("failed")) {
-            statusText = tr("Failed (Retry)");
-            if (!installMsg.isEmpty()) {
-                reasonText = tr("Last install failed: %1").arg(installMsg);
-            }
-        } else {
-            statusText = selectable ? tr("Available") : tr("Unavailable");
-        }
-
-        QList<QTableWidgetItem *> cols = {
-            roItem(item.value(QStringLiteral("name")).toString()),
-            roItem(item.value(QStringLiteral("kind")).toString()),
-            roItem(item.value(QStringLiteral("category")).toString()),
-            roItem(fmtSize(item.value(QStringLiteral("weight_bytes")).toDouble())),
-            roItem(compatBadge),
-            roItem(entry.value(QStringLiteral("best_pipe_label")).toString(tr("—"))),
-            roItem(ctx > 0 ? tr("%1k").arg(ctx / 1024) : tr("—")),
-            roItem(statusText),
-            roItem(reasonText),
-        };
-
-        for (int c = 0; c < cols.size(); ++c) {
-            const bool activeDownload = (installState == QStringLiteral("installing") || installState == QStringLiteral("cancelling"));
-            if (tierColor == QStringLiteral("red") || !selectable) {
-                // Keep actively downloading rows selectable so the user can always click Cancel Download!
-                if (!activeDownload) {
-                    cols[c]->setFlags(cols[c]->flags() & ~Qt::ItemIsSelectable);
-                }
-                cols[c]->setForeground(QBrush(QColor(c == 4 ? QStringLiteral("#f87171") : QStringLiteral("#64748b"))));
-            } else if (tierColor == QStringLiteral("green")) {
-                if (c == 4) cols[c]->setForeground(QBrush(QColor(QStringLiteral("#34d399"))));
-            } else if (tierColor == QStringLiteral("orange")) {
-                if (c == 4) cols[c]->setForeground(QBrush(QColor(QStringLiteral("#fb923c"))));
-            }
-            if (c == 7) {
-                if (installed || installState == QStringLiteral("installed")) {
-                    cols[c]->setForeground(QBrush(QColor(QStringLiteral("#38bdf8"))));
-                } else if (installState == QStringLiteral("installing") || installState == QStringLiteral("cancelling")) {
-                    cols[c]->setForeground(QBrush(QColor(QStringLiteral("#fbbf24"))));
-                } else if (installState == QStringLiteral("failed")) {
-                    cols[c]->setForeground(QBrush(QColor(QStringLiteral("#f87171"))));
-                }
-            }
-            if (c == 8 && installState == QStringLiteral("failed")) {
-                cols[c]->setToolTip(reasonText);
-            }
-            catalogTable_->setItem(row, c, cols[c]);
-        }
     }
+
     if (highlightRow >= 0 && highlightRow < catalogTable_->rowCount()) {
         catalogTable_->selectRow(highlightRow);
-        if (auto *it = catalogTable_->item(highlightRow, 0)) {
-            catalogTable_->scrollToItem(it, QAbstractItemView::PositionAtCenter);
-        }
+        if (auto *item = catalogTable_->item(highlightRow, 0))
+            catalogTable_->scrollToItem(item, QAbstractItemView::PositionAtCenter);
         pendingHighlightId_.clear();
     } else if (restoreRow >= 0 && restoreRow < catalogTable_->rowCount()) {
         catalogTable_->selectRow(restoreRow);
@@ -589,98 +678,48 @@ void CatalogPage::populateCatalog()
 
 QJsonObject CatalogPage::selectedCatalogEntry() const
 {
-    if (!catalogTable_ || catalogTable_->currentRow() < 0) {
-        return {};
-    }
-    const int idx = catalogTable_->currentRow();
-    return (idx >= 0 && idx < visibleItems_.size()) ? visibleItems_.at(idx).toObject() : QJsonObject{};
-}
-
-QJsonObject CatalogPage::selectedLibraryEntry() const
-{
-    if (!libraryTable_ || libraryTable_->currentRow() < 0) {
-        return {};
-    }
-    const int idx = libraryTable_->currentRow();
-    return (idx >= 0 && idx < libraryResults_.size()) ? libraryResults_.at(idx).toObject() : QJsonObject{};
+    if (!catalogTable_ || catalogTable_->currentRow() < 0) return {};
+    const int row = catalogTable_->currentRow();
+    return row >= 0 && row < visibleItems_.size() ? visibleItems_.at(row).toObject() : QJsonObject{};
 }
 
 void CatalogPage::updateActionButtons()
 {
     const QJsonObject entry = selectedCatalogEntry();
     const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
+    const QJsonObject installed = entry.value(QStringLiteral("installed_model")).toObject();
+    const bool isInstalled = entry.value(QStringLiteral("already_installed")).toBool();
+    const QString state = entry.value(QStringLiteral("install_state")).toString();
+    const QString jobId = entry.value(QStringLiteral("install_job_id")).toString();
     const bool selectable = !entry.isEmpty() && entry.value(QStringLiteral("selectable")).toBool();
-    const bool installed = entry.value(QStringLiteral("already_installed")).toBool();
-    const QString installState = entry.value(QStringLiteral("install_state")).toString();
-    const QString installJobId = entry.value(QStringLiteral("install_job_id")).toString();
-    const double installPct = entry.value(QStringLiteral("install_progress")).toDouble();
-    const bool autoInstallable = item.value(QStringLiteral("auto_installable")).toBool();
+    const bool autoInstallable = item.value(QStringLiteral("auto_installable")).toBool()
+        || entry.value(QStringLiteral("source")).toString() == QStringLiteral("ollama_library");
+    const QString name = item.value(QStringLiteral("name")).toString();
 
-    if (cancelDownloadButton_) {
-        const bool canCancel = (installState == QStringLiteral("installing")) && !installJobId.isEmpty();
-        cancelDownloadButton_->setEnabled(canCancel);
-        cancelDownloadButton_->setText(
-            canCancel
-                ? tr("Cancel %1 Download").arg(item.value(QStringLiteral("name")).toString())
-                : tr("Cancel Download"));
-    }
+    const bool installing = state == QStringLiteral("installing");
+    const bool cancelling = state == QStringLiteral("cancelling");
+    cancelDownloadButton_->setVisible(installing || cancelling);
+    cancelDownloadButton_->setEnabled(installing && !jobId.isEmpty());
+    cancelDownloadButton_->setText(installing ? tr("Cancel %1 Download").arg(name) : tr("Cancelling…"));
 
-    if (installState == QStringLiteral("installing")) {
-        installCatalogButton_->setEnabled(false);
-        installCatalogButton_->setText(installPct > 0.5
-            ? tr("Installing… %1%").arg(qRound(installPct))
-            : tr("Installing…"));
-        return;
-    }
-    if (installState == QStringLiteral("cancelling")) {
-        installCatalogButton_->setEnabled(false);
-        installCatalogButton_->setText(tr("Cancelling…"));
-        return;
-    }
-    if (!selectable) {
-        installCatalogButton_->setEnabled(false);
-        installCatalogButton_->setText(tr("Install Selected Item…"));
-        return;
-    }
-    if (installed || installState == QStringLiteral("installed")) {
-        installCatalogButton_->setEnabled(false);
-        installCatalogButton_->setText(tr("Already Installed"));
-        return;
-    }
-    if (!autoInstallable) {
-        installCatalogButton_->setEnabled(false);
-        installCatalogButton_->setText(tr("Coming Soon — Auto-Installer Not Built Yet"));
-        return;
-    }
-    installCatalogButton_->setEnabled(true);
-    if (installState == QStringLiteral("failed")) {
-        installCatalogButton_->setText(tr("Retry Install %1…").arg(item.value(QStringLiteral("name")).toString()));
-    } else {
-        installCatalogButton_->setText(tr("Install %1…").arg(item.value(QStringLiteral("name")).toString()));
-    }
-}
+    installCatalogButton_->setVisible(!isInstalled);
+    installCatalogButton_->setEnabled(!isInstalled && selectable && autoInstallable && !installing && !cancelling);
+    if (installing) installCatalogButton_->setText(tr("Installing…"));
+    else if (cancelling) installCatalogButton_->setText(tr("Cancelling…"));
+    else if (!selectable) installCatalogButton_->setText(tr("Blocked by hardware filter"));
+    else if (!autoInstallable) installCatalogButton_->setText(tr("Not automatically installable yet"));
+    else if (state == QStringLiteral("failed")) installCatalogButton_->setText(tr("Retry Install %1…").arg(name));
+    else installCatalogButton_->setText(tr("Install %1…").arg(name));
 
-void CatalogPage::updateLibraryButtons()
-{
-    const QJsonObject r = selectedLibraryEntry();
-    if (r.isEmpty()) {
-        installLibraryButton_->setEnabled(false);
-        installLibraryButton_->setText(tr("Download Selected Result…"));
-        return;
-    }
-    const bool supported = r.value(QStringLiteral("supported")).toBool(true);
-    const bool installed = r.value(QStringLiteral("already_installed")).toBool();
-    const QString name = r.value(QStringLiteral("name")).toString();
-    if (installed) {
-        installLibraryButton_->setEnabled(false);
-        installLibraryButton_->setText(tr("Already Installed"));
-    } else if (!supported) {
-        installLibraryButton_->setEnabled(false);
-        installLibraryButton_->setText(tr("Won't Run on This Hardware"));
-        statusLabel_->setText(tr("Blocked before download: %1 — %2").arg(name, r.value(QStringLiteral("reason")).toString()));
-    } else {
-        installLibraryButton_->setEnabled(true);
-        installLibraryButton_->setText(tr("Download %1…").arg(name));
+    const bool canUninstall = isInstalled && installed.value(QStringLiteral("can_delete")).toBool();
+    uninstallCatalogButton_->setVisible(isInstalled);
+    uninstallCatalogButton_->setEnabled(canUninstall);
+    uninstallCatalogButton_->setText(tr("Uninstall %1…").arg(name));
+
+    if (isInstalled && !canUninstall) {
+        statusLabel_->setText(tr("%1 is installed but its current provider does not offer managed removal.").arg(name));
+    } else if (entry.isEmpty()) {
+        statusLabel_->setText(tr("Select a model or tool to see the available action."));
     }
 }
 
@@ -1039,116 +1078,90 @@ void CatalogPage::dispatchNextReviewUninstall()
 
 void CatalogPage::installSelectedItem()
 {
-    if (!api_) {
-        return;
-    }
+    if (!api_) return;
     const QJsonObject entry = selectedCatalogEntry();
-    if (entry.isEmpty() || !entry.value(QStringLiteral("selectable")).toBool()) {
-        return;
-    }
-    const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
-    if (!item.value(QStringLiteral("auto_installable")).toBool()) {
-        return;
-    }
-    const QString itemId = item.value(QStringLiteral("id")).toString();
-    const QString name = item.value(QStringLiteral("name")).toString();
-    const QString backendId = targetPipeCombo_->currentData().toString();
+    if (entry.isEmpty() || entry.value(QStringLiteral("already_installed")).toBool()
+        || !entry.value(QStringLiteral("selectable")).toBool()) return;
 
-    const auto ans = QMessageBox::question(
+    const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
+    const QString source = entry.value(QStringLiteral("source")).toString();
+    const QString name = item.value(QStringLiteral("name")).toString().trimmed();
+    const QString backendId = targetPipeCombo_->currentData().toString();
+    if (name.isEmpty()) return;
+
+    const auto answer = QMessageBox::question(
         this,
         tr("Install %1").arg(name),
-        tr("Install %1 into Romy's managed storage?\n\n%2\n\nRomy will handle downloading, wiring, and verification automatically.")
+        tr("Add %1 to Romy's managed model/tool inventory?\n\n%2\n\nRomy will download, verify, and register it. Existing assignments will not be changed.")
             .arg(name, entry.value(QStringLiteral("reason")).toString()),
         QMessageBox::Yes | QMessageBox::Cancel,
         QMessageBox::Cancel);
-    if (ans != QMessageBox::Yes) {
-        return;
-    }
+    if (answer != QMessageBox::Yes) return;
 
-    QJsonObject payload{
-        {QStringLiteral("item_id"), itemId},
-        {QStringLiteral("approved"), true},
-    };
+    QJsonObject payload{{QStringLiteral("approved"), true}};
+    if (source == QStringLiteral("ollama_library")) {
+        const QJsonObject result = entry.value(QStringLiteral("library_result")).toObject();
+        payload.insert(QStringLiteral("item_id"), QStringLiteral("model:") + name);
+        payload.insert(QStringLiteral("summary_hint"), result.value(QStringLiteral("summary")).toString());
+        payload.insert(QStringLiteral("estimated_bytes"), result.value(QStringLiteral("estimated_bytes")).toDouble());
+    } else {
+        payload.insert(QStringLiteral("item_id"), item.value(QStringLiteral("id")).toString());
+    }
     if (!backendId.isEmpty() && item.value(QStringLiteral("provider")).toString() == QStringLiteral("ollama")) {
         payload.insert(QStringLiteral("backend_id"), backendId);
     }
-    pendingHighlightId_ = itemId.toLower();
-    statusLabel_->setText(tr("Starting managed installation of %1…").arg(name));
+
+    pendingHighlightId_ = source == QStringLiteral("ollama_library")
+        ? QStringLiteral("model:") + name.toLower()
+        : item.value(QStringLiteral("id")).toString().toLower();
+    statusLabel_->setText(tr("Starting install for %1…").arg(name));
     api_->postJson(QStringLiteral("advisor/catalog/install"), payload);
+}
+
+void CatalogPage::uninstallSelectedModel()
+{
+    if (!api_) return;
+    const QJsonObject entry = selectedCatalogEntry();
+    const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
+    const QJsonObject installed = entry.value(QStringLiteral("installed_model")).toObject();
+    if (!entry.value(QStringLiteral("already_installed")).toBool()
+        || !installed.value(QStringLiteral("can_delete")).toBool()) return;
+
+    const QString model = installed.value(QStringLiteral("model_id")).toString();
+    const QString backendId = installed.value(QStringLiteral("delete_backend_id")).toString();
+    if (model.isEmpty() || backendId.isEmpty()) return;
+
+    const auto answer = QMessageBox::warning(
+        this,
+        tr("Uninstall %1").arg(item.value(QStringLiteral("name")).toString(model)),
+        tr("Remove %1 from Romy's managed model store?\n\nProvider: %2\nUsed by: %3\nStore: %4\n\nRomy Core will refuse removal while the model is loaded or assigned to a capability.")
+            .arg(model,
+                 installed.value(QStringLiteral("provider")).toString(),
+                 installed.value(QStringLiteral("consumer_pipes")).toString(),
+                 installed.value(QStringLiteral("store_path")).toString()),
+        QMessageBox::Yes | QMessageBox::Cancel,
+        QMessageBox::Cancel);
+    if (answer != QMessageBox::Yes) return;
+
+    pendingDeleteBackendId_ = backendId;
+    pendingDeleteModelId_ = model;
+    uninstallCatalogButton_->setEnabled(false);
+    statusLabel_->setText(tr("Uninstalling %1…").arg(model));
+    api_->postJson(QStringLiteral("backends/") + backendId + QStringLiteral("/models/delete"),
+                   QJsonObject{{QStringLiteral("model"), model}, {QStringLiteral("approved"), true}});
 }
 
 void CatalogPage::searchOllamaLibrary()
 {
-    if (!api_) {
-        return;
-    }
-    const QString query = librarySearchEdit_->text().trimmed();
-    if (splitter_) {
-        const QList<int> sizes = splitter_->sizes();
-        if (sizes.size() == 2 && sizes[1] < 200) {
-            const int total = sizes[0] + sizes[1];
-            splitter_->setSizes({total * 2 / 5, total * 3 / 5});
-        }
-    }
+    if (!api_) return;
+    const QString query = filterEdit_->text().trimmed();
     if (query.isEmpty()) {
-        statusLabel_->setText(tr("Loading popular models from the Ollama Library…"));
+        statusLabel_->setText(tr("Browsing the Ollama Library and installed inventory…"));
         api_->getJson(QStringLiteral("catalog/ollama/search"));
         return;
     }
-    QUrlQuery q;
-    q.addQueryItem(QStringLiteral("q"), query);
-    statusLabel_->setText(tr("Searching Ollama Library for '%1'…").arg(query));
-    api_->getJson(QStringLiteral("catalog/ollama/search"), q);
-}
-
-void CatalogPage::installLibrarySelection()
-{
-    if (!api_) {
-        return;
-    }
-    const QJsonObject r = selectedLibraryEntry();
-    if (r.isEmpty()) {
-        return;
-    }
-    if (!r.value(QStringLiteral("supported")).toBool(true)) {
-        QMessageBox::warning(
-            this,
-            tr("Incompatible Model Blocked"),
-            tr("'%1' cannot run on this machine's hardware:\n\n%2")
-                .arg(r.value(QStringLiteral("name")).toString(),
-                     r.value(QStringLiteral("reason")).toString()));
-        return;
-    }
-    const QString model = r.value(QStringLiteral("name")).toString().trimmed();
-    const QString backendId = targetPipeCombo_->currentData().toString();
-    if (model.isEmpty()) {
-        return;
-    }
-    const QString pipeDesc = targetPipeCombo_->currentText().isEmpty()
-        ? tr("Romy's best available compute pipe")
-        : targetPipeCombo_->currentText();
-    const auto ans = QMessageBox::question(
-        this,
-        tr("Confirm Library Download"),
-        tr("Download '%1' (~%2) into your Romy-managed model store via %3?\n\nHardware fit: %4")
-            .arg(model,
-                 fmtSize(r.value(QStringLiteral("estimated_bytes")).toDouble()),
-                 pipeDesc,
-                 r.value(QStringLiteral("reason")).toString()),
-        QMessageBox::Yes | QMessageBox::Cancel,
-        QMessageBox::Cancel);
-    if (ans == QMessageBox::Yes) {
-        pendingHighlightId_ = QStringLiteral("model:") + model.toLower();
-        QJsonObject payload{
-            {QStringLiteral("item_id"), QStringLiteral("model:") + model},
-            {QStringLiteral("summary_hint"), r.value(QStringLiteral("summary")).toString()},
-            {QStringLiteral("estimated_bytes"), r.value(QStringLiteral("estimated_bytes")).toDouble()},
-            {QStringLiteral("approved"), true},
-        };
-        if (!backendId.isEmpty()) {
-            payload.insert(QStringLiteral("backend_id"), backendId);
-        }
-        statusLabel_->setText(tr("Starting download of '%1' from Ollama Library…").arg(model));
-        api_->postJson(QStringLiteral("advisor/catalog/install"), payload);
-    }
+    QUrlQuery params;
+    params.addQueryItem(QStringLiteral("q"), query);
+    statusLabel_->setText(tr("Searching the Ollama Library for '%1'…").arg(query));
+    api_->getJson(QStringLiteral("catalog/ollama/search"), params);
 }
