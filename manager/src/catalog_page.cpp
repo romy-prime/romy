@@ -801,6 +801,60 @@ void CatalogPage::cancelSelectedDownload()
     api_->postJson(QStringLiteral("jobs/") + jobId + QStringLiteral("/cancel"), {});
 }
 
+void CatalogPage::assignModelToCapability(const QString &capabilityId)
+{
+    if (!api_ || capabilityId.trimmed().isEmpty()) return;
+    const QJsonObject entry = selectedCatalogEntry();
+    if (!entry.value(QStringLiteral("already_installed")).toBool()) return;
+    const QJsonObject installed = entry.value(QStringLiteral("installed_model")).toObject();
+    const QString backendId = installed.value(QStringLiteral("delete_backend_id")).toString();
+    const QString modelId = installed.value(QStringLiteral("model_id")).toString();
+    if (backendId.isEmpty() || modelId.isEmpty()) {
+        QMessageBox::warning(this, tr("Cannot assign model"),
+            tr("Core did not report a managed compute pipe and model identifier for this installation."));
+        return;
+    }
+
+    api_->putJson(QStringLiteral("models/assignments/")
+                      + QString::fromUtf8(QUrl::toPercentEncoding(capabilityId)),
+                  QJsonObject{
+                      {QStringLiteral("backend_id"), backendId},
+                      {QStringLiteral("model"), modelId}
+                  });
+    statusLabel_->setText(tr("Assigning %1 to %2…")
+        .arg(entry.value(QStringLiteral("item")).toObject().value(QStringLiteral("name")).toString(),
+             capabilityId));
+}
+
+void CatalogPage::clearModelAssignment(const QString &capabilityId)
+{
+    if (!api_ || capabilityId.trimmed().isEmpty()) return;
+    const QJsonObject entry = selectedCatalogEntry();
+    const QJsonObject installed = entry.value(QStringLiteral("installed_model")).toObject();
+    const QJsonObject assignment = assignments_.value(capabilityId).toObject();
+    if (assignment.isEmpty()) return;
+    if (assignment.value(QStringLiteral("model")).toString().compare(
+            installed.value(QStringLiteral("model_id")).toString(), Qt::CaseInsensitive) != 0) return;
+
+    const QString capabilityName = [&]() {
+        for (const QJsonValue &value : functionCapabilities_) {
+            const QJsonObject capability = value.toObject();
+            if (capability.value(QStringLiteral("id")).toString() == capabilityId)
+                return capability.value(QStringLiteral("name")).toString(capabilityId);
+        }
+        return capabilityId;
+    }();
+    if (QMessageBox::question(this, tr("Remove function assignment"),
+            tr("Remove %1 from %2?").arg(
+                entry.value(QStringLiteral("item")).toObject().value(QStringLiteral("name")).toString(),
+                capabilityName),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
+
+    api_->deleteJson(QStringLiteral("models/assignments/")
+                         + QString::fromUtf8(QUrl::toPercentEncoding(capabilityId)));
+    statusLabel_->setText(tr("Removing the %1 assignment…").arg(capabilityName));
+}
+
 void CatalogPage::installSelectedItem()
 {
     if (!api_) return;
