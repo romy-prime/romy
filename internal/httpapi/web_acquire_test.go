@@ -150,8 +150,9 @@ func TestCredentialsAndWebAcquireHTTPAPI(t *testing.T) {
 		t.Fatalf("unexpected crawl start body: %s", crawlRes.Body.String())
 	}
 
-	// Poll until job completes (max 8 seconds for 2 pages at ~1.05s jitter).
-	deadline := time.Now().Add(8 * time.Second)
+	// Poll with enough headroom for slower shared CI runners; each fetch may
+	// spend its configured politeness delay before the job can finish.
+	deadline := time.Now().Add(25 * time.Second)
 	var finalStatus string
 	for time.Now().Before(deadline) {
 		jobRes := doJSON(http.MethodGet, "/api/v1/knowledge/web/jobs/"+started.Job.ID, nil)
