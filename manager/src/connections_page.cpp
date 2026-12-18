@@ -151,8 +151,9 @@ ConnectionsPage::ConnectionsPage(CoreApiClient *api, QWidget *parent)
     auto *credentialFormBox = new QGroupBox(tr("Add an outbound route or proxy profile"), vaultBox);
     auto *credentialForm = new QFormLayout(credentialFormBox);
     credentialName_ = new QLineEdit(credentialFormBox);
-    credentialName_->setPlaceholderText(tr("e.g. outbound route profile"));
+    credentialName_->setPlaceholderText(tr("e.g. hide.me Netherlands"));
     credentialProvider_ = new QComboBox(credentialFormBox);
+    credentialProvider_->addItem(tr("hide.me (paid VPN)"), QStringLiteral("hide.me"));
     credentialProvider_->addItem(tr("Custom provider"), QStringLiteral("custom"));
     credentialKind_ = new QComboBox(credentialFormBox);
     credentialKind_->addItem(tr("WireGuard interface"), QStringLiteral("wireguard_iface"));
