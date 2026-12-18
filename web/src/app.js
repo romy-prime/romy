@@ -133,6 +133,8 @@ const state = {
   kbSearchHits: [],
   /** @type {any[]} */
   webCrawlJobs: [],
+  /** @type {Set<string>} Keep expanded absorption inspectors open across live progress refreshes. */
+  kbExpandedWebJobs: new Set(),
   /** @type {any} */
   webPreview: null,
   /** @type {any} */
@@ -3131,6 +3133,7 @@ function renderKBWebJobs() {
   const cards = state.webCrawlJobs.slice(0, 12).map((view) => {
     const job = view.job || {};
     const progress = view.progress || {};
+    const id = String(job.id || "");
     const active = job.status === "queued" || job.status === "running" || job.status === "cancelling";
     const pct = Math.max(0, Math.min(100, Number(job.progress) || 0));
     const fetched = Number(progress.fetched) || 0;
@@ -3138,7 +3141,8 @@ function renderKBWebJobs() {
     const detail = progress.max_pages
       ? `${fetched}/${maximum} fetched · ${progress.ingested || 0} ingested · ${progress.unchanged || 0} unchanged · ${progress.skipped || 0} skipped`
       : (job.message || job.status || "Waiting for progress");
-    const children = [
+
+    const summaryNode = el("summary", { className: "kb-absorb-summary" },
       el("div", { className: "ujob-head" },
         el("div", null,
           el("div", { className: "ujob-title-row" },
@@ -3153,22 +3157,44 @@ function renderKBWebJobs() {
         active ? el("button", {
           type: "button",
           className: "btn btn-danger btn-sm",
-          "data-web-job-cancel": job.id || "",
+          "data-web-job-cancel": id,
         }, "Stop") : null
       ),
-      el("div", { className: "muted small", style: "margin-top:5px;" }, detail)
-    ];
-    if (active) {
-      children.push(
-        el("div", { className: "restore-progress-track", style: "margin-top:7px;" },
-          el("div", { className: "restore-progress-fill", style: `width:${pct.toFixed(1)}%;` })
-        )
-      );
-    }
+      el("div", { className: "muted small", style: "margin-top:5px;" }, detail),
+      active ? el("div", { className: "restore-progress-track", style: "margin-top:7px;" },
+        el("div", { className: "restore-progress-fill", style: `width:${pct.toFixed(1)}%;` })
+      ) : null
+    );
+    const detailNodes = [];
     if (progress.last_url) {
-      children.push(el("div", { className: "muted small", style: "margin-top:5px;overflow-wrap:anywhere;" }, `Latest: ${progress.last_url}`));
+      detailNodes.push(el("div", { className: "muted small", style: "margin-top:8px;overflow-wrap:anywhere;" },
+        el("strong", null, "Latest page: "), progress.last_url));
     }
-    return el("div", { className: `ujob-card ${active ? "ujob-running" : ""}` }, ...children);
+    const log = Array.isArray(progress.log) ? progress.log : [];
+    if (log.length) {
+      detailNodes.push(el("div", { className: "kb-absorb-log" },
+        ...log.slice(-80).map((entry) => el("div", { className: "kb-absorb-log-line" },
+          typeof entry === "string" ? entry : (entry.message || entry.url || JSON.stringify(entry))
+        ))
+      ));
+    } else if (progress.last_url) {
+      detailNodes.push(el("div", { className: "muted small", style: "margin-top:6px;" },
+        "Live crawl details remain here while the job runs."));
+    }
+    const details = el("details", {
+      className: `ujob-card kb-absorb-card ${active ? "ujob-running" : ""}`,
+      open: state.kbExpandedWebJobs.has(id),
+    }, summaryNode, el("div", { className: "kb-absorb-detail" },
+      ...detailNodes.length ? detailNodes : [el("div", { className: "muted small" }, "No additional crawl trace was returned for this job.")]
+    ));
+    details.addEventListener("toggle", () => {
+      if (!id) return;
+      if (details.open) state.kbExpandedWebJobs.add(id);
+      else state.kbExpandedWebJobs.delete(id);
+    });
+    const stop = details.querySelector("[data-web-job-cancel]");
+    stop?.addEventListener("click", (event) => event.stopPropagation());
+    return details;
   });
 
   replaceChildren(wrap, summary, ...cards);
