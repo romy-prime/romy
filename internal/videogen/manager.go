@@ -272,7 +272,7 @@ func (m *Manager) ProbeStatus(ctx context.Context) Status {
 	}
 
 	if !st.ComfyReachable {
-		st.Note = fmt.Sprintf("ComfyUI is not reachable at %s. Start ComfyUI in Connections/Settings to enable video generation.", comfy)
+		st.Note = fmt.Sprintf("ComfyUI is not reachable at %s. When a Romy-managed ComfyUI runtime is configured, Romy starts it automatically when a video capability is requested.", comfy)
 		m.mu.Lock()
 		m.lastStatus = &st
 		m.lastProbeAt = time.Now()
