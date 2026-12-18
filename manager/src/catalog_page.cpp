@@ -100,40 +100,25 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     controls->addWidget(refreshBtn);
     layout->addLayout(controls);
 
-    auto *catalogGroup = new QGroupBox(tr("Models & Tools — Installed and Available"), this);
+    auto *catalogGroup = new QGroupBox(tr("Models, Tools & Pipelines — one operating list"), this);
     auto *catalogLayout = new QVBoxLayout(catalogGroup);
     catalogTable_ = new QTableWidget(catalogGroup);
     initCatalogTable(catalogTable_, {
-        tr("Name"), tr("Kind"), tr("Category"), tr("Size"),
-        tr("Compatibility"), tr("Best Pipe"), tr("Safe Context"), tr("Status"), tr("Details")
+        tr("Model / Tool"), tr("Pipeline Fit"), tr("Assigned Functions"), tr("Provider"),
+        tr("Size"), tr("Hardware Fit"), tr("Compute Pipe"), tr("State"), tr("Details")
     });
     catalogTable_->setSelectionMode(QAbstractItemView::SingleSelection);
     catalogTable_->setContextMenuPolicy(Qt::CustomContextMenu);
     catalogTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    for (int col = 1; col < 8; ++col) {
-        catalogTable_->horizontalHeader()->setSectionResizeMode(col, QHeaderView::ResizeToContents);
-    }
+    catalogTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    catalogTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    catalogTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    catalogTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+    catalogTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
+    catalogTable_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
+    catalogTable_->horizontalHeader()->setSectionResizeMode(7, QHeaderView::ResizeToContents);
     catalogTable_->horizontalHeader()->setSectionResizeMode(8, QHeaderView::Stretch);
     catalogLayout->addWidget(catalogTable_, 1);
-
-    auto *actions = new QHBoxLayout;
-    installCatalogButton_ = new QPushButton(tr("Install Selected"), catalogGroup);
-    installCatalogButton_->setObjectName(QStringLiteral("primaryBtn"));
-    installCatalogButton_->setEnabled(false);
-    uninstallCatalogButton_ = new QPushButton(tr("Uninstall Selected…"), catalogGroup);
-    uninstallCatalogButton_->setObjectName(QStringLiteral("dangerBtn"));
-    uninstallCatalogButton_->setEnabled(false);
-    cancelDownloadButton_ = new QPushButton(tr("Cancel Download"), catalogGroup);
-    cancelDownloadButton_->setEnabled(false);
-    cancelDownloadButton_->setVisible(false);
-    coachReviewButton_ = new QPushButton(tr("Review Installed Models with Coach…"), catalogGroup);
-    coachReviewButton_->setToolTip(tr("Ask Coach to identify duplicate models, unused storage, and pipeline fit."));
-    actions->addWidget(installCatalogButton_);
-    actions->addWidget(uninstallCatalogButton_);
-    actions->addWidget(cancelDownloadButton_);
-    actions->addStretch(1);
-    actions->addWidget(coachReviewButton_);
-    catalogLayout->addLayout(actions);
     layout->addWidget(catalogGroup, 1);
 
     statusLabel_ = new QLabel(tr("Loading models, tools, and installed inventory…"), this);
@@ -156,29 +141,70 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
 
         const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
         const QJsonObject installed = entry.value(QStringLiteral("installed_model")).toObject();
+        const bool isInstalled = entry.value(QStringLiteral("already_installed")).toBool();
+        const QString installState = entry.value(QStringLiteral("install_state")).toString();
+        const QString name = item.value(QStringLiteral("name")).toString();
+
         QMenu menu(this);
-        if (entry.value(QStringLiteral("already_installed")).toBool()
-            && installed.value(QStringLiteral("can_delete")).toBool()) {
-            QAction *remove = menu.addAction(tr("Uninstall %1…").arg(item.value(QStringLiteral("name")).toString()));
+        if (installState == QStringLiteral("installing") || installState == QStringLiteral("cancelling")) {
+            QAction *cancel = menu.addAction(tr("Cancel download"));
+            cancel->setEnabled(installState == QStringLiteral("installing")
+                               && !entry.value(QStringLiteral("install_job_id")).toString().isEmpty());
+            connect(cancel, &QAction::triggered, this, &CatalogPage::cancelSelectedDownload);
+        } else if (isInstalled) {
+            QAction *remove = menu.addAction(tr("Uninstall %1…").arg(name));
+            remove->setEnabled(installed.value(QStringLiteral("can_delete")).toBool());
             connect(remove, &QAction::triggered, this, &CatalogPage::uninstallSelectedModel);
-        } else if (!entry.value(QStringLiteral("already_installed")).toBool()
-                   && entry.value(QStringLiteral("selectable")).toBool()
-                   && (item.value(QStringLiteral("auto_installable")).toBool()
-                       || entry.value(QStringLiteral("source")).toString() == QStringLiteral("ollama_library"))) {
-            QAction *install = menu.addAction(tr("Install %1…").arg(item.value(QStringLiteral("name")).toString()));
+        } else {
+            QAction *install = menu.addAction(tr("Install %1…").arg(name));
+            const bool autoInstallable = item.value(QStringLiteral("auto_installable")).toBool()
+                || entry.value(QStringLiteral("source")).toString() == QStringLiteral("ollama_library");
+            install->setEnabled(entry.value(QStringLiteral("selectable")).toBool() && autoInstallable);
             connect(install, &QAction::triggered, this, &CatalogPage::installSelectedItem);
         }
-        if (entry.value(QStringLiteral("install_state")).toString() == QStringLiteral("installing")) {
-            QAction *cancel = menu.addAction(tr("Cancel download"));
-            connect(cancel, &QAction::triggered, this, &CatalogPage::cancelSelectedDownload);
+
+        menu.addSeparator();
+        QMenu *assignMenu = menu.addMenu(tr("Assign this model to…"));
+        QMenu *clearMenu = menu.addMenu(tr("Remove assignment from…"));
+        const QString installedModel = installed.value(QStringLiteral("model_id")).toString();
+        const QString installedBackend = installed.value(QStringLiteral("delete_backend_id")).toString();
+        const bool canAssign = isInstalled && !installedModel.isEmpty() && !installedBackend.isEmpty();
+        assignMenu->setEnabled(canAssign && !functionCapabilities_.isEmpty());
+        clearMenu->setEnabled(canAssign);
+
+        for (const QJsonValue &capValue : functionCapabilities_) {
+            const QJsonObject cap = capValue.toObject();
+            const QString capabilityId = cap.value(QStringLiteral("id")).toString();
+            if (capabilityId.isEmpty()) continue;
+            const QString capabilityName = cap.value(QStringLiteral("name")).toString(capabilityId);
+            const QJsonObject assignment = assignments_.value(capabilityId).toObject();
+            const bool assignedHere =
+                assignment.value(QStringLiteral("model")).toString().compare(installedModel, Qt::CaseInsensitive) == 0
+                && assignment.value(QStringLiteral("backend_id")).toString() == installedBackend;
+
+            QAction *assign = assignMenu->addAction(capabilityName);
+            assign->setEnabled(canAssign && !assignedHere);
+            connect(assign, &QAction::triggered, this, [this, capabilityId]() {
+                assignModelToCapability(capabilityId);
+            });
+
+            if (assignedHere) {
+                QAction *clear = clearMenu->addAction(capabilityName);
+                connect(clear, &QAction::triggered, this, [this, capabilityId]() {
+                    clearModelAssignment(capabilityId);
+                });
+            }
         }
-        if (menu.isEmpty()) menu.addAction(tr("No action available"))->setEnabled(false);
+        if (assignMenu->isEmpty()) {
+            QAction *none = assignMenu->addAction(tr("Install a compatible model first"));
+            none->setEnabled(false);
+        }
+        if (clearMenu->isEmpty()) {
+            QAction *none = clearMenu->addAction(tr("This model is not assigned"));
+            none->setEnabled(false);
+        }
         menu.exec(catalogTable_->viewport()->mapToGlobal(pos));
     });
-    connect(installCatalogButton_, &QPushButton::clicked, this, &CatalogPage::installSelectedItem);
-    connect(uninstallCatalogButton_, &QPushButton::clicked, this, &CatalogPage::uninstallSelectedModel);
-    connect(cancelDownloadButton_, &QPushButton::clicked, this, &CatalogPage::cancelSelectedDownload);
-    connect(coachReviewButton_, &QPushButton::clicked, this, &CatalogPage::requestCoachReview);
 
     if (api_) {
         connect(api_, &CoreApiClient::requestSucceeded, this, &CatalogPage::handleResponse);
@@ -189,6 +215,8 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     connect(installPollTimer_, &QTimer::timeout, this, [this]() {
         if (api_ && isVisible()) {
             api_->getJson(QStringLiteral("advisor/catalog"));
+            api_->getJson(QStringLiteral("advisor/matrix"));
+            api_->getJson(QStringLiteral("models/assignments"));
             refreshInstalledInventory();
         }
     });
@@ -198,9 +226,8 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
 void CatalogPage::setExpertMode(bool enabled)
 {
     if (!catalogTable_) return;
-    catalogTable_->setColumnHidden(1, !enabled);
-    catalogTable_->setColumnHidden(5, !enabled);
-    catalogTable_->setColumnHidden(6, !enabled);
+    catalogTable_->setColumnHidden(3, !enabled);
+    catalogTable_->setColumnHidden(8, !enabled);
 }
 
 void CatalogPage::refresh()
@@ -209,6 +236,8 @@ void CatalogPage::refresh()
     statusLabel_->setText(tr("Refreshing the model and tool catalog…"));
     api_->getJson(QStringLiteral("advisor/catalog"));
     api_->getJson(QStringLiteral("advisor/setup"));
+    api_->getJson(QStringLiteral("advisor/matrix"));
+    api_->getJson(QStringLiteral("models/assignments"));
     api_->getJson(QStringLiteral("providers"));
     api_->getJson(QStringLiteral("backends"));
     refreshInstalledInventory();
@@ -267,11 +296,31 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
                 break;
             }
         }
-        cancelDownloadButton_->setVisible(anyInstalling);
-        if (installPollTimer_) {
+         if (installPollTimer_) {
             if (anyInstalling && !installPollTimer_->isActive()) installPollTimer_->start();
             else if (!anyInstalling && installPollTimer_->isActive()) installPollTimer_->stop();
         }
+        return;
+    }
+    if (endpoint == QStringLiteral("advisor/matrix")) {
+        const QJsonObject matrix = response.value(QStringLiteral("matrix")).toObject();
+        pipelineEvaluations_ = matrix.value(QStringLiteral("pipelines")).toArray();
+        pipelinePairings_ = matrix.value(QStringLiteral("pairings")).toArray();
+        const QJsonArray pipes = matrix.value(QStringLiteral("live_pipes")).toArray();
+        if (!pipes.isEmpty()) livePipes_ = pipes;
+        populateTargetPipes();
+        populateCatalog();
+        return;
+    }
+    if (endpoint == QStringLiteral("models/assignments")) {
+        functionCapabilities_ = response.value(QStringLiteral("capabilities")).toArray();
+        assignments_ = response.value(QStringLiteral("assignments")).toObject();
+        populateCatalog();
+        return;
+    }
+    if (endpoint.startsWith(QStringLiteral("models/assignments/"))) {
+        statusLabel_->setText(tr("Core saved the function assignment."));
+        api_->getJson(QStringLiteral("models/assignments"));
         return;
     }
     if (endpoint == QStringLiteral("advisor/setup")) {
@@ -313,9 +362,7 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         return;
     }
     if (endpoint == QStringLiteral("advisor/review")) {
-        coachReviewButton_->setEnabled(true);
-        coachReviewButton_->setText(tr("Review Installed Models with Coach…"));
-        statusLabel_->setText(tr("Coach review ready."));
+         statusLabel_->setText(tr("Coach review ready."));
         showCoachReviewDialog(response.value(QStringLiteral("review")).toObject());
         return;
     }
@@ -381,6 +428,15 @@ void CatalogPage::handleFailure(const QString &endpoint, const QString &message)
     }
     if (endpoint == QStringLiteral("models")) {
         statusLabel_->setText(tr("Installed inventory unavailable: %1").arg(message));
+        return;
+    }
+    if (endpoint == QStringLiteral("models/assignments")) {
+        statusLabel_->setText(tr("Function assignments unavailable: %1").arg(message));
+        return;
+    }
+    if (endpoint.startsWith(QStringLiteral("models/assignments/"))) {
+        statusLabel_->setText(tr("Core rejected the assignment: %1").arg(message));
+        QMessageBox::warning(this, tr("Function assignment refused"), message);
         return;
     }
     if (endpoint == QStringLiteral("advisor/catalog")
