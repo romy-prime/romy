@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"romy/internal/advisor"
 	"romy/internal/config"
 	"romy/internal/hardware"
 	"romy/internal/modelcatalog"
@@ -25,7 +26,11 @@ func testArenaSnapshot() ArenaSnapshot {
 			}},
 			Runtimes: []hardware.RuntimeCheck{{Name: "cuda", Status: "available", Version: "12.8"}},
 		},
-		Pipes: []struct{}{},
+		Pipes: []advisor.LivePipe{{
+			BackendID: "gpu", Provider: "ollama", ComputeTag: "CUDA",
+			State: "running", Managed: true, Enabled: true,
+			InstalledModels: []string{"test-model"},
+		}},
 		Runtime: runtimes.Snapshot{
 			Mode: "system",
 			Providers: []runtimes.ProviderStatus{{
@@ -98,7 +103,10 @@ func TestArenaSnapshotFingerprintTracksConfigurationChanges(t *testing.T) {
 		{
 			name: "pipe availability",
 			mutate: func(s *ArenaSnapshot) {
-				s.Pipes = append(s.Pipes, struct{}{})
+				s.Pipes = append(s.Pipes, advisor.LivePipe{
+					BackendID: "cpu", Provider: "ollama", ComputeTag: "CPU",
+					State: "running", Managed: true, Enabled: true,
+				})
 			},
 		},
 		{
