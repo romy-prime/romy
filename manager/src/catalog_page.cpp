@@ -2392,13 +2392,7 @@ void CatalogPage::importArenaScorecard()
         return;
     }
     if (QMessageBox::question(this, tr("Confirm external review"),
-            tr("Import this independent review into Romy?
-
-Hive snapshot: %1
-
-%2
-
-Romy will verify that the scorecard matches the current hardware, pipes, runtimes, installed model copies and assignments. A stale or incomplete review will be refused.")
+            tr("Import this independent review into Romy?\n\nHive snapshot: %1\n\n%2\n\nRomy will verify that the scorecard matches the current hardware, pipes, runtimes, installed model copies and assignments. A stale or incomplete review will be refused.")
                 .arg(snapshotId, summary),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
 
@@ -2424,13 +2418,8 @@ void CatalogPage::applyArenaRecommendations()
         lines.append(QStringLiteral("%1  ←  %2").arg(it.key(), it.value().toString()));
     const QString cardId = arenaLatestScorecard_.value(QStringLiteral("id")).toString();
     if (QMessageBox::question(this, tr("Apply reviewed model recommendations"),
-            tr("Apply all recommendations from the current independent scorecard?
-
-%1
-
-Core will re-check each installed model and commit the complete assignment set in one transaction. If the hive changed or any candidate is missing, nothing will be changed.")
-                .arg(lines.join(QStringLiteral("
-"))),
+            tr("Apply all recommendations from the current independent scorecard?\n\n%1\n\nCore will re-check each installed model and commit the complete assignment set in one transaction. If the hive changed or any candidate is missing, nothing will be changed.")
+                .arg(lines.join(QStringLiteral("\n"))),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
     api_->postJson(QStringLiteral("arena/scorecards/apply"), QJsonObject{
         {QStringLiteral("approved"), true},
