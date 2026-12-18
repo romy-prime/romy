@@ -36,7 +36,7 @@ func enrichGPUVRAM(ctx context.Context, devices []Device) {
 			}
 		}
 	}
-	if !hasNvidia {
+	if !hasNvidia || hardwareRuntimeProbesDisabled() {
 		return
 	}
 	path, err := exec.LookPath("nvidia-smi")
