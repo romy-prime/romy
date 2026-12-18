@@ -1037,47 +1037,269 @@ QJsonObject CatalogPage::selectedCatalogEntry() const
     return row >= 0 && row < visibleItems_.size() ? visibleItems_.at(row).toObject() : QJsonObject{};
 }
 
-void CatalogPage::updateActionButtons()
+void CatalogPage::updateDetailPanel()
 {
     const QJsonObject entry = selectedCatalogEntry();
-    if (entry.isEmpty()) {
-        statusLabel_->setText(tr("Right-click any resource for the actions available to it."));
+    const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
+    if (entry.isEmpty() || item.isEmpty()) {
+        detailTitle_->setText(tr("Choose a model"));
+        detailState_->setText(tr("No model selected"));
+        detailDescription_->setText(tr("Select one model to manage its installation, placement and Romy capability assignments."));
+        detailPlacements_->clear();
+        detailAssignments_->clear();
+        detailProgress_->setVisible(false);
+        targetCombo_->clear();
+        targetCombo_->addItem(tr("Romy chooses the best fit"), QString());
+        installButton_->setEnabled(false);
+        cancelButton_->setEnabled(false);
+        uninstallButton_->setEnabled(false);
+        assignButton_->setEnabled(false);
+        unassignButton_->setEnabled(false);
+        removeOriginalButton_->setVisible(false);
         return;
     }
-    const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
+
     const QString name = item.value(QStringLiteral("name")).toString();
     const QString source = entry.value(QStringLiteral("source")).toString();
-    const QString state = entry.value(QStringLiteral("install_state")).toString();
-    if (source == QStringLiteral("import")) {
-        const QString importState = entry.value(QStringLiteral("import_record")).toObject()
+    const bool isImport = source == QStringLiteral("import");
+    const bool isInstalled = entry.value(QStringLiteral("already_installed")).toBool();
+    const QString installState = entry.value(QStringLiteral("install_state")).toString();
+    const QJsonObject installed = entry.value(QStringLiteral("installed_model")).toObject();
+    const QJsonObject fit = entry.value(QStringLiteral("catalog_fit")).toObject();
+    const QJsonObject catalogItem = entry.value(QStringLiteral("catalog_item")).toObject();
+    const QJsonObject effectiveItem = catalogItem.isEmpty() ? item : catalogItem;
+    detailTitle_->setText(name);
+    const QString description = item.value(QStringLiteral("description")).toString();
+    detailDescription_->setText(description.isEmpty()
+        ? tr("Managed model artifact. Provider-native storage and model identity are preserved.")
+        : description);
+
+    QString stateText;
+    if (isImport) {
+        const QString status = entry.value(QStringLiteral("import_record")).toObject()
             .value(QStringLiteral("status")).toString();
-        statusLabel_->setText(tr("%1 · %2. Right-click for the original-source action.")
-            .arg(name, importState));
-    } else if (source == QStringLiteral("runtime")) {
-        const QJsonObject pipe = entry.value(QStringLiteral("live_pipe")).toObject();
-        statusLabel_->setText(tr("%1 · %2. Right-click the row to start or stop this Romy-managed compute pipe.")
-            .arg(name, pipe.value(QStringLiteral("state")).toString()));
-        if (!pipe.value(QStringLiteral("managed")).toBool()) {
-            statusLabel_->setText(tr("%1 is externally managed and is read-only in Romy.")
-                .arg(name));
-        }
-    } else if (state == QStringLiteral("installing") || state == QStringLiteral("cancelling")) {
-        statusLabel_->setText(tr("%1 · %2. Right-click to cancel or inspect available actions.")
-                                  .arg(name, state));
-    } else if (entry.value(QStringLiteral("already_installed")).toBool()) {
-        const QJsonObject installed = entry.value(QStringLiteral("installed_model")).toObject();
-        statusLabel_->setText(tr("%1 is installed. Right-click to assign it to a Romy function or uninstall it.")
-                                  .arg(name));
-        if (!installed.value(QStringLiteral("can_delete")).toBool()) {
-            statusLabel_->setText(tr("%1 is installed and protected by its provider or active use.")
-                                      .arg(name));
-        }
+        stateText = status == QStringLiteral("verified_retained")
+            ? tr("Imported and verified · original retained")
+            : status == QStringLiteral("source_removed")
+                ? tr("Imported and verified · original removed")
+                : tr("Import · %1").arg(status);
+    } else if (isInstalled) {
+        stateText = installed.value(QStringLiteral("can_delete")).toBool()
+            ? tr("Installed in Romy's managed store") : tr("Installed · currently protected");
+    } else if (installState == QStringLiteral("installing")) {
+        stateText = tr("Download in progress");
+    } else if (installState == QStringLiteral("cancelling")) {
+        stateText = tr("Cancelling download");
+    } else if (installState == QStringLiteral("failed")) {
+        stateText = tr("Installation failed · retry available");
     } else {
-        statusLabel_->setText(entry.value(QStringLiteral("selectable")).toBool()
-            ? tr("%1 is available. Right-click to install it and then assign its functions.").arg(name)
-            : tr("%1 does not currently fit detected hardware: %2")
-                .arg(name, entry.value(QStringLiteral("reason")).toString()));
+        stateText = entry.value(QStringLiteral("selectable")).toBool()
+            ? tr("Available to install") : tr("Not currently installable");
     }
+    detailState_->setText(stateText);
+
+    const QJsonArray installations = entry.value(QStringLiteral("installations")).toArray();
+    QStringList placementLines;
+    if (isImport) {
+        const QJsonObject record = entry.value(QStringLiteral("import_record")).toObject();
+        placementLines << tr("Source: %1").arg(record.value(QStringLiteral("source_path")).toString())
+                       << tr("Romy copy: %1").arg(record.value(QStringLiteral("destination_path")).toString());
+        const QString digest = record.value(QStringLiteral("destination_sha256")).toString();
+        if (!digest.isEmpty()) placementLines << tr("Verified SHA-256: %1").arg(digest);
+        placementLines << tr("Imported artifact file; not yet registered as a runnable provider model.");
+    } else if (!installations.isEmpty()) {
+        for (const QJsonValue &value : installations) {
+            const QJsonObject installation = value.toObject();
+            const QString backendId = installation.value(QStringLiteral("backend_id")).toString();
+            const QString modelId = installation.value(QStringLiteral("model_id")).toString();
+            QString backendLabel = backendId;
+            for (const QJsonValue &backendValue : backends_) {
+                const QJsonObject backend = backendValue.toObject();
+                if (backend.value(QStringLiteral("id")).toString() == backendId) {
+                    backendLabel = backend.value(QStringLiteral("display_label")).toString(
+                        backend.value(QStringLiteral("name")).toString(backendId));
+                    break;
+                }
+            }
+            placementLines << tr("%1 · %2").arg(installation.value(QStringLiteral("provider")).toString(), backendLabel);
+            if (!modelId.isEmpty()) placementLines << tr("  Model ID: %1").arg(modelId);
+            for (const QJsonValue &rowValue : installedRows_) {
+                const QJsonObject row = rowValue.toObject();
+                QStringList consumers;
+                for (const QJsonValue &id : row.value(QStringLiteral("consumer_backend_ids")).toArray())
+                    consumers.append(id.toString());
+                if (row.value(QStringLiteral("model_id")).toString().compare(modelId, Qt::CaseInsensitive) == 0
+                    && (consumers.contains(backendId)
+                        || row.value(QStringLiteral("delete_backend_id")).toString() == backendId)) {
+                    const QString path = row.value(QStringLiteral("store_path")).toString();
+                    if (!path.isEmpty()) placementLines << tr("  Store: %1").arg(path);
+                    break;
+                }
+            }
+        }
+    } else if (!installed.isEmpty()) {
+        placementLines << tr("Provider: %1").arg(installed.value(QStringLiteral("provider")).toString())
+                       << tr("Compute consumers: %1").arg(installed.value(QStringLiteral("consumer_pipes")).toString())
+                       << tr("Store: %1").arg(installed.value(QStringLiteral("store_path")).toString());
+    } else {
+        placementLines << tr("Not installed. Romy selects a compatible managed target when you install.");
+    }
+    detailPlacements_->setText(placementLines.join(QLatin1Char('\n')));
+
+    QStringList assigned;
+    for (const QJsonValue &capValue : functionCapabilities_) {
+        const QJsonObject cap = capValue.toObject();
+        const QString capId = cap.value(QStringLiteral("id")).toString();
+        const QJsonObject assignment = assignments_.value(capId).toObject();
+        if (assignment.isEmpty()) continue;
+        bool matches = false;
+        for (const QJsonValue &installationValue : installations) {
+            const QJsonObject installation = installationValue.toObject();
+            if (assignment.value(QStringLiteral("backend_id")).toString()
+                    == installation.value(QStringLiteral("backend_id")).toString()
+                && assignment.value(QStringLiteral("model")).toString().compare(
+                    installation.value(QStringLiteral("model_id")).toString(), Qt::CaseInsensitive) == 0) {
+                matches = true;
+                break;
+            }
+        }
+        if (installations.isEmpty() && !installed.isEmpty()) {
+            matches = assignment.value(QStringLiteral("backend_id")).toString()
+                    == installed.value(QStringLiteral("delete_backend_id")).toString()
+                && assignment.value(QStringLiteral("model")).toString().compare(
+                    installed.value(QStringLiteral("model_id")).toString(), Qt::CaseInsensitive) == 0;
+        }
+        if (matches) assigned << cap.value(QStringLiteral("name")).toString(capId);
+    }
+    detailAssignments_->setText(assigned.isEmpty()
+        ? tr("No Romy capabilities are assigned to this model.")
+        : tr("Assigned capabilities: %1").arg(assigned.join(QStringLiteral(", "))));
+
+    const QString previousTarget = targetCombo_->currentData().toString();
+    targetCombo_->blockSignals(true);
+    targetCombo_->clear();
+    targetCombo_->addItem(tr("Romy chooses the best fit"), QString());
+    if (isInstalled && !installations.isEmpty()) {
+        for (const QJsonValue &value : installations) {
+            const QJsonObject installation = value.toObject();
+            const QString backendId = installation.value(QStringLiteral("backend_id")).toString();
+            const QString modelId = installation.value(QStringLiteral("model_id")).toString();
+            QString label = installation.value(QStringLiteral("provider")).toString()
+                + QStringLiteral(" · ") + backendId;
+            for (const QJsonValue &backendValue : backends_) {
+                const QJsonObject backend = backendValue.toObject();
+                if (backend.value(QStringLiteral("id")).toString() == backendId) {
+                    label = backend.value(QStringLiteral("display_label")).toString(
+                        backend.value(QStringLiteral("name")).toString(backendId));
+                    break;
+                }
+            }
+            targetCombo_->addItem(label, backendId + QLatin1Char('\n') + modelId);
+        }
+    } else if (!isInstalled && !isImport) {
+        const QString provider = effectiveItem.value(QStringLiteral("provider")).toString();
+        for (const QJsonValue &pipeValue : livePipes_) {
+            const QJsonObject pipe = pipeValue.toObject();
+            if (!pipe.value(QStringLiteral("managed")).toBool()
+                || !pipe.value(QStringLiteral("enabled")).toBool()
+                || pipe.value(QStringLiteral("provider")).toString().compare(provider, Qt::CaseInsensitive) != 0)
+                continue;
+            const QString backendId = pipe.value(QStringLiteral("backend_id")).toString();
+            if (backendId.isEmpty()) continue;
+            QString label = pipe.value(QStringLiteral("display_label")).toString(
+                pipe.value(QStringLiteral("name")).toString(backendId));
+            const QString pipeState = pipe.value(QStringLiteral("state")).toString();
+            if (!pipeState.isEmpty()) label += QStringLiteral(" · ") + pipeState;
+            targetCombo_->addItem(label, backendId);
+        }
+    }
+    int targetIndex = targetCombo_->findData(previousTarget);
+    if (targetIndex < 0 && targetCombo_->count() > 1) targetIndex = 1;
+    targetCombo_->setCurrentIndex(targetIndex < 0 ? 0 : targetIndex);
+    targetCombo_->blockSignals(false);
+
+    const QString progressState = isImport
+        ? entry.value(QStringLiteral("import_record")).toObject().value(QStringLiteral("status")).toString()
+        : installState;
+    const bool active = progressState == QStringLiteral("installing")
+        || progressState == QStringLiteral("cancelling")
+        || progressState == QStringLiteral("queued")
+        || progressState == QStringLiteral("copying")
+        || progressState == QStringLiteral("verifying");
+    detailProgress_->setVisible(active);
+    if (active) {
+        detailProgress_->setValue(qBound(0, qRound(entry.value(QStringLiteral("install_progress")).toDouble()), 100));
+        detailProgress_->setFormat(isImport ? tr("Import / verification · %p%") : tr("Download · %p%"));
+    }
+
+    assignmentCombo_->blockSignals(true);
+    assignmentCombo_->clear();
+    for (const QJsonValue &capValue : functionCapabilities_) {
+        const QJsonObject cap = capValue.toObject();
+        const QString id = cap.value(QStringLiteral("id")).toString();
+        if (id.isEmpty()) continue;
+        const QString label = cap.value(QStringLiteral("name")).toString(id);
+        const QJsonObject assignment = assignments_.value(id).toObject();
+        const bool assignedHere = assignment.value(QStringLiteral("model")).toString().compare(
+            installed.value(QStringLiteral("model_id")).toString(), Qt::CaseInsensitive) == 0
+            && assignment.value(QStringLiteral("backend_id")).toString()
+                == installed.value(QStringLiteral("delete_backend_id")).toString();
+        assignmentCombo_->addItem(assignedHere ? tr("%1 · assigned here").arg(label) : label, id);
+    }
+    assignmentCombo_->blockSignals(false);
+
+    const bool installing = installState == QStringLiteral("installing")
+        || installState == QStringLiteral("cancelling");
+    const bool selectable = entry.value(QStringLiteral("selectable")).toBool()
+        || fit.value(QStringLiteral("selectable")).toBool();
+    const bool autoInstallable = effectiveItem.value(QStringLiteral("auto_installable")).toBool()
+        || source == QStringLiteral("ollama_library");
+    installButton_->setVisible(!isInstalled && !installing && !isImport);
+    installButton_->setEnabled(!isInstalled && !installing && !isImport && selectable && autoInstallable);
+    installButton_->setText(source == QStringLiteral("ollama_library") ? tr("Download & install") : tr("Install model"));
+    cancelButton_->setVisible(installing);
+    cancelButton_->setEnabled(installState == QStringLiteral("installing")
+        && !entry.value(QStringLiteral("install_job_id")).toString().isEmpty());
+
+    const QString target = targetCombo_->currentData().toString();
+    QString selectedBackend = installed.value(QStringLiteral("delete_backend_id")).toString();
+    QString selectedModel = installed.value(QStringLiteral("model_id")).toString();
+    if (target.contains(QLatin1Char('\n'))) {
+        const QStringList parts = target.split(QLatin1Char('\n'));
+        if (parts.size() >= 2) { selectedBackend = parts.at(0); selectedModel = parts.at(1); }
+    }
+    QJsonObject selectedStore;
+    for (const QJsonValue &rowValue : installedRows_) {
+        const QJsonObject row = rowValue.toObject();
+        QStringList consumers;
+        for (const QJsonValue &id : row.value(QStringLiteral("consumer_backend_ids")).toArray())
+            consumers.append(id.toString());
+        if (row.value(QStringLiteral("model_id")).toString().compare(selectedModel, Qt::CaseInsensitive) == 0
+            && (consumers.contains(selectedBackend)
+                || row.value(QStringLiteral("delete_backend_id")).toString() == selectedBackend)) {
+            selectedStore = row;
+            break;
+        }
+    }
+    uninstallButton_->setVisible(isInstalled && !isImport);
+    uninstallButton_->setEnabled(isInstalled && selectedStore.value(QStringLiteral("can_delete")).toBool()
+        && !selectedBackend.isEmpty() && !selectedModel.isEmpty());
+
+    const QString selectedCapability = assignmentCombo_->currentData().toString();
+    const QJsonObject currentAssignment = assignments_.value(selectedCapability).toObject();
+    const bool assignedCurrent = currentAssignment.value(QStringLiteral("model")).toString().compare(
+        selectedModel, Qt::CaseInsensitive) == 0
+        && currentAssignment.value(QStringLiteral("backend_id")).toString() == selectedBackend;
+    const bool canAssign = isInstalled && !isImport && !selectedBackend.isEmpty() && !selectedModel.isEmpty();
+    assignButton_->setEnabled(canAssign && !assignedCurrent);
+    unassignButton_->setEnabled(canAssign && assignedCurrent);
+
+    const QString importStatus = entry.value(QStringLiteral("import_record")).toObject()
+        .value(QStringLiteral("status")).toString();
+    removeOriginalButton_->setVisible(isImport);
+    removeOriginalButton_->setEnabled(isImport && importStatus == QStringLiteral("verified_retained"));
+    statusLabel_->setText(tr("%1 · %2 · %3").arg(name, stateText,
+        assigned.isEmpty() ? tr("No capability assignment") : assigned.join(QStringLiteral(", "))));
 }
 
 void CatalogPage::cancelSelectedDownload()
