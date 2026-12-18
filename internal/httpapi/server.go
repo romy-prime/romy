@@ -210,6 +210,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/network/wireguard/teardown", s.teardownWireGuard)
 	s.mux.HandleFunc("GET /api/v1/providers", s.providers)
 	s.mux.HandleFunc("GET /api/v1/models/catalog", s.modelCatalogue)
+	s.mux.HandleFunc("GET /api/v1/arena/snapshot", s.arenaSnapshot)
+	s.mux.HandleFunc("POST /api/v1/arena/runs", s.registerArenaRun)
+	s.mux.HandleFunc("GET /api/v1/arena/review/status", s.arenaReviewStatus)
+	s.mux.HandleFunc("POST /api/v1/arena/scorecards/import", s.importArenaScorecard)
+	s.mux.HandleFunc("POST /api/v1/arena/scorecards/apply", s.applyArenaScorecard)
 	s.mux.HandleFunc("POST /api/v1/router/plan", s.planRoute)
 	s.mux.HandleFunc("GET /api/v1/capabilities", s.capabilities)
 	s.mux.HandleFunc("GET /api/v1/backends", s.backends)
@@ -827,6 +832,85 @@ func (s *Server) modelCatalogue(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	catalogue := s.app.ModelCatalogue(ctx)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "catalogue": catalogue, "summary": catalogue.Summary()})
+}
+
+
+func (s *Server) arenaSnapshot(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
+	defer cancel()
+	snapshot, err := s.app.CaptureArenaSnapshot(ctx)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "snapshot": snapshot})
+}
+
+
+func (s *Server) registerArenaRun(w http.ResponseWriter, r *http.Request) {
+	var report app.ArenaRunReport
+	if err := decodeBody(w, r, &report); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+	defer cancel()
+	run, err := s.app.RegisterArenaRun(ctx, report)
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "run": run})
+}
+
+func (s *Server) arenaReviewStatus(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
+	defer cancel()
+	status, err := s.app.ArenaReviewStatus(ctx)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "review": status})
+}
+
+func (s *Server) importArenaScorecard(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Approved  bool              `json:"approved"`
+		Scorecard app.ArenaScorecard `json:"scorecard"`
+	}
+	if err := decodeBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
+	defer cancel()
+	card, err := s.app.ImportArenaScorecard(ctx, body.Scorecard, body.Approved)
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "scorecard": card})
+}
+
+func (s *Server) applyArenaScorecard(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Approved     bool              `json:"approved"`
+		ScorecardID  string            `json:"scorecard_id"`
+		Assignments  map[string]string `json:"assignments"`
+	}
+	if err := decodeBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	assignments, err := s.app.ApplyArenaScorecard(ctx, body.ScorecardID, body.Assignments, body.Approved)
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "assignments": assignments})
 }
 
 func (s *Server) planRoute(w http.ResponseWriter, r *http.Request) {

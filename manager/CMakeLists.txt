@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(RomyManager
-    VERSION 0.2.2
+    VERSION 0.2.5
     DESCRIPTION "Native desktop manager for Romy Core"
     LANGUAGES CXX
 )

@@ -39,6 +39,8 @@ import (
 )
 
 type Service struct {
+	arenaMu sync.Mutex
+
 	Config                *config.Store
 	Jobs                  *jobs.Manager
 	Ownership             *ownership.Ledger
@@ -61,6 +63,8 @@ type Service struct {
 
 	pullsMu     sync.Mutex
 	pullCancels map[string]context.CancelFunc
+	pullWG      sync.WaitGroup
+	closing     bool
 
 	coachMu             sync.Mutex
 	coachInFlight       map[string]int
@@ -313,6 +317,33 @@ func (s *Service) AutoStartRuntimes(ctx context.Context) []error {
 }
 
 func (s *Service) Close(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	// Stop every registered background operation before closing the stores and
+	// memory engine it may still be using. New work is rejected once closing
+	// begins, and the WaitGroup is fully registered before Close can wait.
+	s.pullsMu.Lock()
+	s.closing = true
+	for _, cancel := range s.pullCancels {
+		if cancel != nil {
+			cancel()
+		}
+	}
+	s.pullsMu.Unlock()
+
+	workersDone := make(chan struct{})
+	go func() {
+		s.pullWG.Wait()
+		close(workersDone)
+	}()
+	select {
+	case <-workersDone:
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for Romy background jobs to stop: %w", ctx.Err())
+	}
+
 	var firstErr error
 	if s.RuntimeManager != nil {
 		if err := s.RuntimeManager.Close(ctx); err != nil {
@@ -719,6 +750,16 @@ func (s *Service) installModelWithAutoAssign(id, model, autoAssignCap string, ap
 	if !approved {
 		return jobs.Job{}, errors.New("explicit user approval is required before downloading a model")
 	}
+	// An install may proceed on explicit approval, but an automatic capability
+	// assignment is a configuration change. Fail closed until an external Arena
+	// scorecard matches the current hive snapshot.
+	if strings.TrimSpace(autoAssignCap) != "" {
+		reviewCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if err := s.RequireFreshArenaScorecard(reviewCtx); err != nil {
+			return jobs.Job{}, err
+		}
+	}
 	b, ok := s.GetBackend(id)
 	if !ok {
 		return jobs.Job{}, fmt.Errorf("backend %q not found", id)
@@ -754,19 +795,25 @@ func (s *Service) installModelWithAutoAssign(id, model, autoAssignCap string, ap
 	for _, consumer := range binding.Consumers {
 		consumerIDs = append(consumerIDs, consumer.ID)
 	}
+	s.pullsMu.Lock()
+	if s.closing {
+		s.pullsMu.Unlock()
+		return jobs.Job{}, errors.New("Romy Core is shutting down; model installation was not started")
+	}
 	job, err := s.Jobs.CreateModelPull(jobs.Job{
 		Type: "model.install", Name: "Download " + model, BackendID: id, Model: model,
 		StoreID: binding.ID, StorePath: binding.Path, StoreConsumers: consumerIDs,
 		Message: fmt.Sprintf("Queued for coordinated installation in model store %s", binding.ID),
 	})
 	if err != nil {
+		s.pullsMu.Unlock()
 		return jobs.Job{}, err
 	}
 	pullCtx, pullCancel := context.WithTimeout(context.Background(), 24*time.Hour)
-	s.pullsMu.Lock()
 	if s.pullCancels == nil {
 		s.pullCancels = make(map[string]context.CancelFunc)
 	}
+	s.pullWG.Add(1)
 	s.pullCancels[job.ID] = pullCancel
 	s.pullsMu.Unlock()
 	go s.runModelPull(pullCtx, job.ID, b, model, adapter, binding, autoAssignCap, pullCancel)
@@ -848,6 +895,7 @@ func (s *Service) verifyModelAbsentFromStore(ctx context.Context, adapter provid
 }
 
 func (s *Service) runModelPull(ctx context.Context, jobID string, b config.Backend, model string, adapter providers.Adapter, binding modelStoreBinding, autoAssignCap string, cancel context.CancelFunc) {
+	defer s.pullWG.Done()
 	defer cancel()
 	defer func() {
 		s.pullsMu.Lock()
@@ -983,17 +1031,29 @@ func (s *Service) runModelPull(ctx context.Context, jobID string, b config.Backe
 	assignedNote := ""
 	if autoAssignCap != "" {
 		if _, ok := capabilities.Get(autoAssignCap); ok {
-			canonicalModel := normalizeProviderModelID(adapter, model)
-			if err := s.Config.Update(func(c *config.Config) error {
-				c.Assignments[autoAssignCap] = config.Assignment{
-					BackendID: b.ID,
-					Model:     canonicalModel,
-					UpdatedAt: time.Now().UTC(),
-					Source:    "coach-wizard",
+			// Recheck at the point of mutation as well as before the pull starts.
+			// Hardware, pipes, model inventory or existing assignments may have
+			// changed while the download was running.
+			reviewCtx, reviewCancel := context.WithTimeout(ctx, 75*time.Second)
+			reviewErr := s.RequireFreshArenaScorecard(reviewCtx)
+			reviewCancel()
+			if reviewErr != nil {
+				assignedNote = fmt.Sprintf("; automatic assignment withheld because Arena review is missing or stale: %v", reviewErr)
+			} else {
+				canonicalModel := normalizeProviderModelID(adapter, model)
+				if err := s.Config.Update(func(c *config.Config) error {
+					c.Assignments[autoAssignCap] = config.Assignment{
+						BackendID: b.ID,
+						Model:     canonicalModel,
+						UpdatedAt: time.Now().UTC(),
+						Source:    "coach-wizard",
+					}
+					return nil
+				}); err == nil {
+					assignedNote = fmt.Sprintf(" and auto-assigned to %s using the current reviewed hive scorecard", autoAssignCap)
+				} else {
+					assignedNote = fmt.Sprintf("; model installed, but automatic assignment failed: %v", err)
 				}
-				return nil
-			}); err == nil {
-				assignedNote = fmt.Sprintf(" and auto-assigned to %s", autoAssignCap)
 			}
 		}
 	}
@@ -1212,17 +1272,21 @@ func (s *Service) Capabilities() []capabilities.Capability      { return capabil
 // documents model pulls through the local API, not a stable public catalogue API;
 // this HTML adapter is deliberately isolated and may need adjustment if the site changes.
 type CatalogResult struct {
-	Name            string `json:"name"`
-	URL             string `json:"url"`
-	Summary         string `json:"summary,omitempty"`
-	Source          string `json:"source"`
-	Supported       bool   `json:"supported"`
-	TierColor       string `json:"tier_color,omitempty"`     // green, orange, red
-	Compatibility   string `json:"compatibility,omitempty"`  // e.g. All 3 pipes, 1 of 3 pipes, Won't run here
-	EstimatedBytes  uint64 `json:"estimated_bytes,omitempty"`
-	ParamLabel      string `json:"param_label,omitempty"`
-	AlreadyInstalled bool  `json:"already_installed,omitempty"`
-	Reason          string `json:"reason,omitempty"`
+	Name                 string   `json:"name"`
+	URL                  string   `json:"url"`
+	Summary              string   `json:"summary,omitempty"`
+	Source               string   `json:"source"`
+	Supported            bool     `json:"supported"`
+	TierColor            string   `json:"tier_color,omitempty"`     // green, orange, red
+	Compatibility        string   `json:"compatibility,omitempty"`  // all pipes, some pipes, won't run here
+	CompatiblePipesCount int      `json:"compatible_pipes_count,omitempty"`
+	TotalPipesCount      int      `json:"total_pipes_count,omitempty"`
+	CompatiblePipeLabels []string `json:"compatible_pipe_labels,omitempty"`
+	BestPipeLabel        string   `json:"best_pipe_label,omitempty"`
+	EstimatedBytes       uint64   `json:"estimated_bytes,omitempty"`
+	ParamLabel           string   `json:"param_label,omitempty"`
+	AlreadyInstalled     bool     `json:"already_installed,omitempty"`
+	Reason               string   `json:"reason,omitempty"`
 }
 
 func ollamaCatalogURL(query string) string {
@@ -1308,13 +1372,17 @@ func (s *Service) SearchCatalog(ctx context.Context, query string) ([]CatalogRes
 			URL:              "https://ollama.com" + path,
 			Summary:          summary,
 			Source:           "Ollama Library website",
-			Supported:        fit.Selectable,
-			TierColor:        fit.TierColor,
-			Compatibility:    compatLabel,
-			EstimatedBytes:   estBytes,
-			ParamLabel:       paramLbl,
-			AlreadyInstalled: fit.AlreadyInstalled,
-			Reason:           fit.Reason,
+			Supported:            fit.Selectable,
+			TierColor:            fit.TierColor,
+			Compatibility:        compatLabel,
+			CompatiblePipesCount: fit.CompatiblePipesCount,
+			TotalPipesCount:      fit.TotalPipesCount,
+			CompatiblePipeLabels: append([]string(nil), fit.CompatiblePipeLabels...),
+			BestPipeLabel:        fit.BestPipeLabel,
+			EstimatedBytes:       estBytes,
+			ParamLabel:           paramLbl,
+			AlreadyInstalled:     fit.AlreadyInstalled,
+			Reason:               fit.Reason,
 		})
 	}
 	return out, nil

@@ -154,6 +154,13 @@ func (s *Server) startVideoGenJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
+	_, runtimeErr := s.app.EnsureVideoGenRuntime(ctx)
+	cancel()
+	if runtimeErr != nil {
+		writeError(w, http.StatusConflict, "video render not started: "+runtimeErr.Error())
+		return
+	}
 	job, err := s.app.StartVideoGenJob(body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

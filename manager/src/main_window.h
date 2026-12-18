@@ -17,14 +17,9 @@ class QStackedWidget;
 class QTabWidget;
 class QTableWidget;
 class QTimer;
-class AssignmentsPage;
 class CatalogPage;
 class HomePage;
-class ImportsPage;
 class MemoryPage;
-class ModelsJobsPage;
-class PipelinesPage;
-class RuntimePage;
 class ConnectionsPage;
 
 class MainWindow final : public QMainWindow
@@ -100,17 +95,11 @@ private:
     QCheckBox *expertModeCheck_ = nullptr;
     QPushButton *toggleConnBtn_ = nullptr;
     QStackedWidget *mainStack_ = nullptr;
-    QTabWidget *createPages_ = nullptr;
     QWidget *connectionDrawer_ = nullptr;
     QTabWidget *pages_ = nullptr;
     HomePage *homePage_ = nullptr;
-    PipelinesPage *pipelinesPage_ = nullptr;
     CatalogPage *catalogPage_ = nullptr;
     MemoryPage *memoryPage_ = nullptr;
-    AssignmentsPage *assignmentsPage_ = nullptr;
-    ImportsPage *importsPage_ = nullptr;
-    ModelsJobsPage *modelsJobsPage_ = nullptr;
-    RuntimePage *runtimePage_ = nullptr;
     ConnectionsPage *connectionsPage_ = nullptr;
     QTableWidget *backendsTable_ = nullptr;
     QPushButton *editBackendButton_ = nullptr;
