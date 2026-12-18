@@ -61,7 +61,6 @@ private:
     void exportArenaReport();
     void importArenaScorecard();
     void applyArenaRecommendations();
-    void importArenaScorecard();
 
     QJsonObject selectedCatalogEntry() const;
 
