@@ -37,7 +37,7 @@ const api = new RomyCoreClient("/api/v1");
  */
 
 const state = {
-  /** @type {"studio"|"kb"|"dub"|"connections"|"connectors"|"models"|"memory"|"router"|"system"} */
+  /** @type {"studio"|"kb"|"dub"|"connectors"|"models"|"memory"|"router"|"system"} */
   view: "studio",
   /** @type {import("./types.js").ConnectorTypeProfile[]} */
   connectorTypes: [],
@@ -132,12 +132,6 @@ const state = {
   /** @type {any[]} */
   kbSearchHits: [],
   /** @type {any[]} */
-  credentials: [],
-  /** @type {any} */
-  wireguard: null,
-  /** @type {{ filename: string, raw_config: string }[]} */
-  wgQueuedFiles: [],
-  /** @type {any[]} */
   webCrawlJobs: [],
   /** @type {any} */
   webPreview: null,
@@ -179,7 +173,7 @@ function showToast(message, kind = "info") {
 }
 
 /**
- * @param {"studio"|"kb"|"dub"|"restore"|"videogen"|"connections"|"connectors"|"models"|"memory"|"router"|"system"} nextView
+ * @param {"studio"|"kb"|"dub"|"restore"|"videogen"|"connectors"|"models"|"memory"|"router"|"system"} nextView
  */
 function setView(nextView) {
   state.view = nextView;
@@ -204,9 +198,6 @@ function setView(nextView) {
   }
   if (nextView === "kb") {
     void loadKBControlCenterData();
-  }
-  if (nextView === "connections") {
-    void loadConnectionsData();
   }
   if (nextView === "dub") {
     void loadSpeechDubStatus();
@@ -1929,7 +1920,6 @@ function bindEvents() {
         target === "kb" ||
         target === "dub" ||
         target === "restore" ||
-        target === "connections" ||
         target === "connectors" ||
         target === "models" ||
         target === "memory" ||
@@ -1951,7 +1941,7 @@ function bindEvents() {
         target === "dub" ||
         target === "restore" ||
         target === "videogen" ||
-        target === "connections"
+        target === "system"
       ) {
         setView(target);
       }
@@ -1983,10 +1973,6 @@ function bindEvents() {
       showToast(err instanceof Error ? err.message : "Could not stop web absorption", "err");
       btn.removeAttribute("disabled");
     }
-  });
-
-  byId("conn-refresh-btn").addEventListener("click", () => {
-    void loadConnectionsData().then(() => showToast("Connections & WireGuard pool refreshed.", "ok"));
   });
 
   byId("topbar-crawl-pill").addEventListener("click", () => {
@@ -2158,7 +2144,7 @@ function bindEvents() {
   const applyExpertMode = (enabled) => {
     state.expertMode = enabled;
     byId("expert-nav").classList.toggle("hidden", !enabled);
-    if (!enabled && state.view !== "studio" && state.view !== "kb" && state.view !== "connections") {
+    if (!enabled && state.view !== "studio" && state.view !== "kb") {
       setView("studio");
     }
     try { window.localStorage.setItem("romy_face_expert", enabled ? "1" : "0"); } catch {}
@@ -2284,356 +2270,9 @@ function bindEvents() {
       /** @type {HTMLInputElement} */ (byId("kbcc-web-collection")).value = colName;
       /** @type {HTMLInputElement} */ (byId("kbcc-note-collection")).value = colName;
       showToast(`Created Topic Knowledge Base "${res.collection?.display_name || name}".`, "ok");
-      // The job is already running in Core. Refresh status without holding
-      // the submit button through a full KB/document reload, so another crawl
-      // can be launched immediately in parallel.
-      void loadKBControlCenterData();
+      await loadKBControlCenterData();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Could not create topic KB", "err");
-    }
-  });
-
-  const applyCredPresetUI = (preset) => {
-    const nameEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-name"));
-    const epEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-endpoint"));
-    const epLabel = byId("kbcc-cred-endpoint-label");
-    const dnsWrap = byId("kbcc-cred-dns-wrap");
-    const authRow = byId("kbcc-cred-auth-row");
-    const hintEl = byId("kbcc-cred-hint");
-    const saveBtn = byId("kbcc-cred-save-btn");
-    const liveIface =
-      (state.wireguard?.interfaces || []).find((i) => i.up && i.addresses?.length > 0)?.name ||
-      state.wireguard?.interfaces?.[0]?.name ||
-      "romy-wg0";
-
-    if (preset === "hideme_wg" || preset === "custom_wg") {
-      nameEl.value = preset === "hideme_wg" ? "hide.me WireGuard" : "Host WireGuard";
-      epEl.value = liveIface;
-      epEl.placeholder = "romy-wg0";
-      epLabel.textContent = "WireGuard Interface Name";
-      dnsWrap.classList.remove("hidden");
-      authRow.classList.add("hidden");
-      hintEl.textContent = "Fail-closed split-tunnel: refuses to fall back to direct network if tunnel is down.";
-      saveBtn.textContent = "Save Route";
-    } else if (preset === "hideme_socks5") {
-      nameEl.value = "hide.me SOCKS5";
-      epEl.value = "socks.hide.me:1080";
-      epEl.placeholder = "socks.hide.me:1080";
-      epLabel.textContent = "Proxy Endpoint (host:port)";
-      dnsWrap.classList.add("hidden");
-      authRow.classList.remove("hidden");
-      hintEl.textContent = "DNS resolves remotely through SOCKS5. Note: hide.me SOCKS5 requires active VPN.";
-      saveBtn.textContent = "Save Encrypted";
-    } else if (preset === "hideme_http") {
-      nameEl.value = "hide.me HTTP Proxy";
-      epEl.value = "proxy.hide.me:8080";
-      epEl.placeholder = "proxy.hide.me:8080";
-      epLabel.textContent = "Proxy Endpoint (host:port)";
-      dnsWrap.classList.add("hidden");
-      authRow.classList.remove("hidden");
-      hintEl.textContent = "Stored AES-256-GCM encrypted at rest (0600).";
-      saveBtn.textContent = "Save Encrypted";
-    } else if (preset === "custom_socks5") {
-      nameEl.value = "Custom SOCKS5";
-      epEl.value = "";
-      epEl.placeholder = "proxy.example.com:1080";
-      epLabel.textContent = "Proxy Endpoint (host:port)";
-      dnsWrap.classList.add("hidden");
-      authRow.classList.remove("hidden");
-      hintEl.textContent = "DNS resolves remotely through SOCKS5 proxy.";
-      saveBtn.textContent = "Save Encrypted";
-    } else {
-      nameEl.value = "Custom HTTP Proxy";
-      epEl.value = "";
-      epEl.placeholder = "http://proxy.example.com:8080";
-      epLabel.textContent = "Proxy Endpoint (host:port or URL)";
-      dnsWrap.classList.add("hidden");
-      authRow.classList.remove("hidden");
-      hintEl.textContent = "Stored AES-256-GCM encrypted at rest (0600).";
-      saveBtn.textContent = "Save Encrypted";
-    }
-  };
-
-  byId("kbcc-cred-preset").addEventListener("change", (e) => {
-    applyCredPresetUI(/** @type {HTMLSelectElement} */ (e.target).value);
-  });
-
-  byId("kbcc-cred-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const preset = /** @type {HTMLSelectElement} */ (byId("kbcc-cred-preset")).value;
-    const nameEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-name"));
-    const epEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-endpoint"));
-    const dnsEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-dns"));
-    const userEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-user"));
-    const secretEl = /** @type {HTMLInputElement} */ (byId("kbcc-cred-secret"));
-    const provider = preset.startsWith("hideme_") ? "hide.me" : "custom";
-    const kind = preset.endsWith("_wg")
-      ? "wireguard_iface"
-      : preset.endsWith("socks5")
-      ? "socks5_proxy"
-      : "http_proxy";
-    try {
-      const res = await api.putCredential({
-        name: nameEl.value.trim(),
-        provider,
-        kind,
-        endpoint: epEl.value.trim(),
-        tunnel_dns: kind === "wireguard_iface" ? dnsEl.value.trim() : "",
-        username: kind === "wireguard_iface" ? "" : userEl.value.trim(),
-        secret: kind === "wireguard_iface" ? "" : secretEl.value,
-      });
-      secretEl.value = "";
-      showToast(`Saved route "${res.credential?.name || nameEl.value.trim()}".`, "ok");
-      await loadKBControlCenterData();
-      if (res.credential?.id) {
-        /** @type {HTMLSelectElement} */ (byId("kbcc-web-cred")).value = res.credential.id;
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "Failed to save route/credential", "err");
-    }
-  });
-
-  byId("kbcc-wg-ifname").addEventListener("input", (e) => {
-    /** @type {HTMLInputElement} */ (e.target).dataset.userEdited = "1";
-  });
-
-  const renderWGQueuedFiles = () => {
-    const wrap = byId("wg-queued-files");
-    const batchBtn = /** @type {HTMLButtonElement} */ (byId("kbcc-wg-batch-btn"));
-    const clearBtn = byId("wg-clear-queue-btn");
-    if (state.wgQueuedFiles.length === 0) {
-      wrap.classList.add("hidden");
-      clearBtn.classList.add("hidden");
-      batchBtn.disabled = true;
-      batchBtn.textContent = "Convert, Save & Stage All";
-      replaceChildren(wrap);
-      return;
-    }
-    wrap.classList.remove("hidden");
-    clearBtn.classList.remove("hidden");
-    batchBtn.disabled = false;
-    batchBtn.textContent = `Convert, Save & Stage ${state.wgQueuedFiles.length} Config${state.wgQueuedFiles.length === 1 ? "" : "s"}`;
-    replaceChildren(
-      wrap,
-      ...state.wgQueuedFiles.map((f, idx) =>
-        el(
-          "span",
-          { className: "pill pill-info", style: "gap:6px;" },
-          f.filename,
-          el(
-            "button",
-            {
-              type: "button",
-              className: "session-icon-btn",
-              style: "padding:0 3px;color:inherit;",
-              title: "Remove from batch",
-              onClick: () => {
-                state.wgQueuedFiles.splice(idx, 1);
-                renderWGQueuedFiles();
-              },
-            },
-            "×"
-          )
-        )
-      )
-    );
-  };
-
-  /** @param {FileList | File[]} fileList */
-  const enqueueWGFiles = async (fileList) => {
-    const arr = Array.from(fileList || []).filter((f) => /\.(conf|txt)$/i.test(f.name) || f.type === "text/plain" || f.type === "");
-    if (arr.length === 0) {
-      showToast("Drop .conf WireGuard files.", "err");
-      return;
-    }
-    for (const f of arr) {
-      if (state.wgQueuedFiles.length >= 16) {
-        showToast("Maximum 16 WireGuard configs per batch.", "info");
-        break;
-      }
-      try {
-        const text = await f.text();
-        if (!state.wgQueuedFiles.some((q) => q.filename === f.name)) {
-          state.wgQueuedFiles.push({ filename: f.name, raw_config: text });
-        }
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : `Could not read ${f.name}`, "err");
-      }
-    }
-    renderWGQueuedFiles();
-  };
-
-  const dropzone = byId("wg-dropzone");
-  const filesInput = /** @type {HTMLInputElement} */ (byId("kbcc-wg-files"));
-  dropzone.addEventListener("click", () => filesInput.click());
-  dropzone.addEventListener("keydown", (e) => {
-    const ke = /** @type {KeyboardEvent} */ (e);
-    if (ke.key === "Enter" || ke.key === " ") {
-      ke.preventDefault();
-      filesInput.click();
-    }
-  });
-  dropzone.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    dropzone.classList.add("dragover");
-  });
-  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
-  dropzone.addEventListener("drop", (e) => {
-    e.preventDefault();
-    dropzone.classList.remove("dragover");
-    const de = /** @type {DragEvent} */ (e);
-    if (de.dataTransfer?.files) {
-      void enqueueWGFiles(de.dataTransfer.files);
-    }
-  });
-  filesInput.addEventListener("change", () => {
-    if (filesInput.files) {
-      void enqueueWGFiles(filesInput.files);
-      filesInput.value = "";
-    }
-  });
-
-  byId("wg-clear-queue-btn").addEventListener("click", () => {
-    state.wgQueuedFiles = [];
-    renderWGQueuedFiles();
-  });
-
-  const pollConnectionsShortly = () => {
-    let tries = 0;
-    const tick = async () => {
-      tries++;
-      await loadConnectionsData();
-      if (tries < 5 && (state.wireguard?.pending_staged || 0) > 0) {
-        window.setTimeout(tick, 1200);
-      }
-    };
-    window.setTimeout(tick, 1000);
-  };
-
-  const renderBatchStageResult = (r) => {
-    const outBox = byId("kbcc-wg-conv-result");
-    outBox.classList.remove("hidden");
-    const rows = (r.entries || []).map((/** @type {any} */ e) =>
-      el(
-        "li",
-        null,
-        `${e.interface_name} (table ${e.routing_table}) ← ${e.profile_name} · ${e.endpoint}${e.primary_dns ? ` · DNS ${e.primary_dns}` : ""}`
-      )
-    );
-    replaceChildren(
-      outBox,
-      el(
-        "div",
-        { className: "status-row" },
-        el("strong", null, `Staged ${r.entries?.length || 0} Split-Tunnel Route(s) & Saved Profiles`),
-        pill(r.auto_sync_active ? "auto-activating…" : "ready to activate", r.auto_sync_active ? "ok" : "info")
-      ),
-      el("ul", { className: "kb-preview-links" }, ...rows),
-      r.auto_sync_active
-        ? el("div", { className: "muted small" }, "romy-wg-sync.path is active — systemd is installing /etc/wireguard/romy-wg*.conf and bringing up all tunnels automatically.")
-        : el(
-            "div",
-            null,
-            el("div", { className: "small", style: "font-weight:600;margin-top:4px;" }, "Activate all staged tunnels with 1 command:"),
-            el("pre", { className: "kb-hit-excerpt", style: "margin:3px 0;" }, r.activate_command || "sudo romy-provision wg-sync"),
-            el("div", { className: "muted small", style: "margin-top:4px;" }, "Or enable permanent zero-command auto-activation once:"),
-            el("pre", { className: "kb-hit-excerpt", style: "margin:3px 0 0 0;" }, (r.enable_auto_commands || []).join("\n"))
-          )
-    );
-  };
-
-  byId("kbcc-wg-batch-btn").addEventListener("click", async () => {
-    if (state.wgQueuedFiles.length === 0) return;
-    const replaceExisting = /** @type {HTMLInputElement} */ (byId("wg-replace-existing")).checked;
-    const btn = /** @type {HTMLButtonElement} */ (byId("kbcc-wg-batch-btn"));
-    btn.disabled = true;
-    btn.textContent = "Converting & Staging…";
-    try {
-      const resp = await api.stageWireGuardSplitTunnelBatch({
-        files: state.wgQueuedFiles,
-        replace_existing: replaceExisting,
-      });
-      state.wgQueuedFiles = [];
-      renderWGQueuedFiles();
-      renderBatchStageResult(resp.result);
-      showToast(
-        resp.result.auto_sync_active
-          ? `Staged ${resp.result.entries.length} route(s) — auto-activating now!`
-          : `Staged ${resp.result.entries.length} route(s) & saved profiles. Run: sudo romy-provision wg-sync`,
-        "ok"
-      );
-      await loadConnectionsData();
-      if (resp.result.auto_sync_active) {
-        pollConnectionsShortly();
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "Batch staging failed", "err");
-      renderWGQueuedFiles();
-    }
-  });
-
-  byId("kbcc-wg-convert-btn").addEventListener("click", async () => {
-    const rawEl = /** @type {HTMLTextAreaElement} */ (byId("kbcc-wg-raw"));
-    const ifEl = /** @type {HTMLInputElement} */ (byId("kbcc-wg-ifname"));
-    const raw = rawEl.value.trim();
-    if (!raw) {
-      showToast("Paste a hide.me WireGuard .conf first.", "err");
-      return;
-    }
-    const desiredName = ifEl.value.trim();
-    const startMatch = desiredName.match(/^romy-wg(\d+)$/);
-    const startIdx = startMatch ? Number.parseInt(startMatch[1], 10) : 0;
-    try {
-      const resp = await api.stageWireGuardSplitTunnelBatch({
-        files: [{ filename: `${desiredName || "romy-wg"}.conf`, raw_config: raw }],
-        replace_existing: false,
-        start_index: startIdx,
-      });
-      rawEl.value = "";
-      delete ifEl.dataset.userEdited;
-      renderBatchStageResult(resp.result);
-      showToast("Staged split-tunnel config & saved route.", "ok");
-      await loadConnectionsData();
-      if (resp.result.auto_sync_active) {
-        pollConnectionsShortly();
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "Staging pasted config failed", "err");
-    }
-  });
-
-  byId("conn-wg-connect-all-btn").addEventListener("click", async (e) => {
-    const btn = /** @type {HTMLButtonElement} */ (e.currentTarget);
-    btn.disabled = true;
-    btn.textContent = "⚡ Connecting…";
-    try {
-      const res = await api.connectWireGuard({ all: true });
-      showToast(res.message || "Staged Connect All for romy-wg* routes.", "ok");
-      await loadConnectionsData();
-      if (res.auto_sync_active) {
-        pollConnectionsShortly();
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "Connect All failed", "err");
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "⚡ Connect All";
-    }
-  });
-
-  byId("conn-wg-reset-all-btn").addEventListener("click", async () => {
-    if (!window.confirm("Tear down and remove ALL Romy-managed romy-wg* split-tunnel interfaces and saved routes? (Your workstation and any non-Romy interfaces are untouched.)")) {
-      return;
-    }
-    try {
-      const res = await api.teardownWireGuard({ all: true });
-      showToast(res.message || "Staged full romy-wg* teardown.", "ok");
-      await loadConnectionsData();
-      if (res.auto_sync_active) {
-        pollConnectionsShortly();
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "Reset failed", "err");
     }
   });
 
@@ -2655,7 +2294,6 @@ function bindEvents() {
     const maxPagesEl = /** @type {HTMLInputElement} */ (byId("kbcc-web-max-pages"));
     const minSecEl = /** @type {HTMLInputElement} */ (byId("kbcc-web-min-sec"));
     const maxSecEl = /** @type {HTMLInputElement} */ (byId("kbcc-web-max-sec"));
-    const credEl = /** @type {HTMLSelectElement} */ (byId("kbcc-web-cred"));
     let seedURL = urlEl.value.trim();
     if (seedURL && !/^https?:\/\//i.test(seedURL)) {
       seedURL = "https://" + seedURL;
@@ -2670,7 +2308,6 @@ function bindEvents() {
       max_pages: Math.max(1, Math.min(200, Number.parseInt(maxPagesEl.value, 10) || 25)),
       min_delay_ms: minMS,
       max_delay_ms: maxMS,
-      credential_id: credEl.value || "",
     };
   };
 
@@ -2721,7 +2358,7 @@ function bindEvents() {
       const msg = `Started polite absorption (${res.job?.name || payload.seed_url}). Live progress appears below.`;
       setWebFeedback(msg, "info");
       showToast(msg, "ok");
-      await loadKBControlCenterData();
+      void loadKBControlCenterData();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not start polite web crawl";
       setWebFeedback(`Could not start crawl: ${msg}`, "err");
@@ -3212,22 +2849,18 @@ function scheduleWebCrawlPollIfNeeded() {
 
 async function loadKBControlCenterData() {
   try {
-    const [colRes, docsRes, assetsRes, credRes, jobsRes, wgRes, capsRes, visRes] = await Promise.all([
+    const [colRes, docsRes, assetsRes, jobsRes, capsRes, visRes] = await Promise.all([
       api.knowledgeCollections(),
       api.knowledgeDocuments(state.kbActiveTopic),
       api.knowledgeAssets(state.kbActiveTopic, "").catch(() => ({ assets: [] })),
-      api.listCredentials(),
       api.listWebCrawlJobs(),
-      api.wireguardStatus().catch(() => ({ wireguard: null })),
       api.intakeCapabilities().catch(() => ({ capabilities: null })),
       api.listVisionIntakeJobs().catch(() => ({ jobs: [] })),
     ]);
     state.kbCollections = colRes.collections || [];
     state.kbDocs = docsRes.documents || [];
     state.kbAssets = assetsRes.assets || [];
-    state.credentials = credRes.credentials || [];
     state.webCrawlJobs = jobsRes.jobs || [];
-    state.wireguard = wgRes?.wireguard || null;
     state.intakeCaps = capsRes?.capabilities || null;
     state.visionJobs = visRes?.jobs || [];
 
@@ -3430,375 +3063,6 @@ function renderKBCCTopics() {
   });
 
   replaceChildren(wrap, allRow, ...topicRows);
-}
-
-async function loadConnectionsQuiet() {
-  try {
-    const [credRes, wgRes] = await Promise.all([
-      api.listCredentials(),
-      api.wireguardStatus().catch(() => ({ wireguard: null })),
-    ]);
-    state.credentials = credRes.credentials || [];
-    state.wireguard = wgRes?.wireguard || null;
-    updateConnectionsBadge();
-    renderKBCCCredentials();
-  } catch {}
-}
-
-async function loadConnectionsData() {
-  try {
-    const [credRes, wgRes] = await Promise.all([
-      api.listCredentials(),
-      api.wireguardStatus().catch(() => ({ wireguard: null })),
-    ]);
-    state.credentials = credRes.credentials || [];
-    state.wireguard = wgRes?.wireguard || null;
-    updateConnectionsBadge();
-    renderKBCCCredentials();
-    const ifEl = /** @type {HTMLInputElement} */ (byId("kbcc-wg-ifname"));
-    if (ifEl && !ifEl.dataset.userEdited) {
-      ifEl.value = nextAvailableWGName();
-    }
-  } catch (err) {
-    showToast(err instanceof Error ? err.message : "Failed to load Connections state", "err");
-  }
-}
-
-function nextAvailableWGName() {
-  const taken = new Set();
-  for (const i of state.wireguard?.interfaces || []) {
-    if (i.name) taken.add(i.name);
-  }
-  for (const c of state.credentials || []) {
-    if (c.kind === "wireguard_iface" && c.endpoint) taken.add(c.endpoint);
-  }
-  for (let n = 0; n < 20; n++) {
-    const cand = `romy-wg${n}`;
-    if (!taken.has(cand)) return cand;
-  }
-  return "romy-wg0";
-}
-
-function updateConnectionsBadge() {
-  const activeSplit = (state.wireguard?.interfaces || []).filter(
-    (i) => i.up && !i.is_default_route && i.addresses?.length > 0
-  );
-  const label = activeSplit.length > 0 ? `${activeSplit.length} UP` : String(state.credentials.length);
-  const sideBadge = document.getElementById("sidebar-conn-count");
-  if (sideBadge) sideBadge.textContent = label;
-  const topBadge = document.getElementById("topbar-conn-count");
-  if (topBadge) topBadge.textContent = label;
-}
-
-function renderKBCCCredentials() {
-  const selectEl = /** @type {HTMLSelectElement} */ (byId("kbcc-web-cred"));
-  const prevCred = selectEl.value;
-  const wgHintEl = byId("kbcc-wg-status-hint");
-  const wgIfaces = state.wireguard?.interfaces || [];
-  const activeWG = wgIfaces.filter((i) => i.up && i.addresses?.length > 0);
-  const activeSplitWG = activeWG.filter((i) => !i.is_default_route);
-  updateConnectionsBadge();
-
-  wgHintEl.textContent =
-    state.wireguard?.hint ||
-    "Direct routing active. Open ☍ Connections to add hide.me split-tunnel WireGuard routes.";
-
-  // Populate Outbound Route dropdown in Knowledge Bases
-  const routeOptions = [el("option", { value: "" }, "Direct (local host network)")];
-  if (activeSplitWG.length >= 2) {
-    routeOptions.push(
-      el(
-        "option",
-        { value: "wg-pool:auto" },
-        `Auto Split-Tunnel Pool (${activeSplitWG.length} active routes · round-robin · fail-closed)`
-      )
-    );
-  }
-  for (const iface of activeWG) {
-    routeOptions.push(
-      el(
-        "option",
-        { value: `wg-live:${iface.name}` },
-        `WireGuard (live): ${iface.name} · ${iface.addresses[0]}${iface.is_default_route ? " · host default" : " · split-tunnel"}`
-      )
-    );
-  }
-  for (const c of state.credentials) {
-    if (c.kind === "wireguard_iface") {
-      routeOptions.push(
-        el("option", { value: c.id }, `${c.name} (WireGuard iface: ${c.endpoint} · fail-closed)`)
-      );
-    } else if (c.kind === "socks5_proxy" || c.kind === "http_proxy") {
-      routeOptions.push(
-        el("option", { value: c.id }, `${c.name} (${c.provider} · ${c.endpoint || c.kind})`)
-      );
-    }
-  }
-  replaceChildren(selectEl, ...routeOptions);
-  if (prevCred && Array.from(selectEl.options).some((opt) => opt.value === prevCred)) {
-    selectEl.value = prevCred;
-  } else if (!prevCred && activeSplitWG.length >= 2) {
-    selectEl.value = "wg-pool:auto";
-  } else if (!prevCred && activeWG.length > 0) {
-    selectEl.value = `wg-live:${activeWG[0].name}`;
-  }
-
-  // Render Live Active Split-Tunnel WireGuard Pool card inside Connections view
-  const autoBadge = byId("conn-wg-autosync-badge");
-  const autoOn = Boolean(state.wireguard?.auto_sync_active);
-  const pending = state.wireguard?.pending_staged || 0;
-  autoBadge.textContent = autoOn
-    ? "auto-sync: ON"
-    : pending > 0
-    ? `${pending} staged · run wg-sync`
-    : "auto-sync: manual";
-  autoBadge.className = autoOn ? "pill pill-ok" : pending > 0 ? "pill pill-warn" : "pill pill-unknown";
-
-  const syncNoteEl = byId("conn-wg-sync-note");
-  if (state.wireguard?.last_sync_note) {
-    syncNoteEl.textContent = `Last sync: ${state.wireguard.last_sync_note}`;
-    syncNoteEl.classList.remove("hidden");
-  } else {
-    syncNoteEl.classList.add("hidden");
-  }
-
-  const poolBadge = byId("conn-wg-pool-badge");
-  poolBadge.textContent = `${activeSplitWG.length} split-tunnel UP`;
-  poolBadge.className = activeSplitWG.length > 0 ? "pill pill-ok" : "pill pill-warn";
-  byId("conn-wg-summary").textContent =
-    activeSplitWG.length >= 2
-      ? `Multi-route pool ready (${activeSplitWG.length} simultaneous split-tunnel routes). Romy rotates outbound requests cleanly across them while keeping your workstation 100% off VPN.`
-      : activeSplitWG.length === 1
-      ? `1 split-tunnel WireGuard route active (${activeSplitWG[0].name}). Drop additional hide.me configs below to enable automatic multi-route pooling.`
-      : state.wireguard?.hint || "No active split-tunnel WireGuard interfaces detected yet.";
-
-  const liveWrap = byId("conn-wg-live-list");
-  if (wgIfaces.length === 0) {
-    replaceChildren(
-      liveWrap,
-      el("div", { className: "muted small" }, "No host WireGuard interfaces detected yet. Drop your hide.me .conf files below.")
-    );
-  } else {
-    replaceChildren(
-      liveWrap,
-      ...wgIfaces.map((/** @type {any} */ iface) => {
-        const isManaged = /^romy-wg\d{1,2}$/.test(iface.name || "");
-        return el(
-          "div",
-          { className: "profile-item" },
-          el(
-            "div",
-            { className: "status-row" },
-            el("strong", null, iface.name),
-            el(
-              "div",
-              { className: "connector-pills" },
-              pill(iface.link_type || "wireguard", "info"),
-              pill(
-                iface.up && iface.addresses?.length > 0
-                  ? iface.is_default_route
-                    ? "UP · host default route!"
-                    : "UP · split-tunnel ✓"
-                  : "DOWN",
-                iface.up && iface.addresses?.length > 0
-                  ? iface.is_default_route
-                    ? "warn"
-                    : "ok"
-                  : "warn"
-              ),
-              isManaged
-                ? el(
-                    "button",
-                    {
-                      type: "button",
-                      className: iface.up && iface.addresses?.length > 0 ? "btn btn-secondary btn-sm" : "btn btn-primary btn-sm",
-                      onClick: async (e) => {
-                        const btn = /** @type {HTMLButtonElement} */ (e.currentTarget);
-                        btn.disabled = true;
-                        btn.textContent = "Connecting…";
-                        try {
-                          const res = await api.connectWireGuard({ interface: iface.name });
-                          showToast(res.message || `Staged connect for ${iface.name}.`, "ok");
-                          await loadConnectionsData();
-                          if (res.auto_sync_active) pollConnectionsShortly();
-                        } catch (err) {
-                          showToast(err instanceof Error ? err.message : "Connect failed", "err");
-                        } finally {
-                          btn.disabled = false;
-                        }
-                      },
-                    },
-                    iface.up && iface.addresses?.length > 0 ? "↻ Reconnect" : "⚡ Connect"
-                  )
-                : null,
-              isManaged
-                ? el(
-                    "button",
-                    {
-                      type: "button",
-                      className: "btn btn-danger btn-sm",
-                      onClick: async () => {
-                        if (!window.confirm(`Tear down and remove ${iface.name}?`)) return;
-                        try {
-                          const res = await api.teardownWireGuard({ interface: iface.name });
-                          showToast(res.message || `Staged teardown for ${iface.name}.`, "ok");
-                          await loadConnectionsData();
-                        } catch (err) {
-                          showToast(err instanceof Error ? err.message : "Teardown failed", "err");
-                        }
-                      },
-                    },
-                    "Teardown"
-                  )
-                : null
-            )
-          ),
-          el(
-            "div",
-            { className: "muted small", style: "margin-top:4px;" },
-            `${(iface.addresses || []).join(", ") || "no IP"} · MTU ${iface.mtu || "—"}`
-          )
-        );
-      })
-    );
-  }
-
-  byId("conn-routes-count").textContent = `${state.credentials.length} saved`;
-  const listWrap = byId("kbcc-cred-list");
-  if (state.credentials.length === 0) {
-    replaceChildren(
-      listWrap,
-      el(
-        "div",
-        { className: "muted small" },
-        activeWG.length > 0
-          ? `Live host WireGuard interface(s) detected (${activeWG.map((i) => i.name).join(", ")}) — ready in Knowledge Bases, or save named profiles with tunnel DNS below.`
-          : "No saved outbound routes or proxy credentials yet."
-      )
-    );
-    return;
-  }
-
-  replaceChildren(
-    listWrap,
-    ...state.credentials.map((/** @type {any} */ c) => {
-      const isWG = c.kind === "wireguard_iface";
-      const liveMatch = isWG ? wgIfaces.find((i) => i.name === c.endpoint) : null;
-      return el(
-        "div",
-        { className: "profile-item" },
-        el(
-          "div",
-          { className: "status-row" },
-          el("strong", null, c.name),
-          el(
-            "div",
-            { className: "connector-pills" },
-            pill(c.provider || "custom", "purple"),
-            pill(
-              isWG ? "WireGuard" : c.kind === "socks5_proxy" ? "SOCKS5" : c.kind === "http_proxy" ? "HTTP Proxy" : c.kind,
-              "info"
-            ),
-            isWG
-              ? pill(
-                  liveMatch && liveMatch.up && liveMatch.addresses?.length > 0
-                    ? liveMatch.is_default_route
-                      ? "UP · host default route!"
-                      : "UP · split-tunnel ✓"
-                    : "tunnel DOWN",
-                  liveMatch && liveMatch.up && liveMatch.addresses?.length > 0
-                    ? liveMatch.is_default_route
-                      ? "warn"
-                      : "ok"
-                    : "warn"
-                )
-              : c.has_secret
-              ? pill("secret encrypted", "ok")
-              : pill("no password", "unknown")
-          )
-        ),
-        el(
-          "div",
-          { className: "muted small", style: "margin-top:4px;" },
-          isWG
-            ? `interface: ${c.endpoint}` +
-                (liveMatch && liveMatch.addresses?.length > 0 ? ` · ${liveMatch.addresses[0]}` : "") +
-                (c.tunnel_dns ? ` · DNS: ${c.tunnel_dns}` : " · DNS: in-tunnel") +
-                " · fail-closed"
-            : `${c.endpoint || "—"}` + (c.username ? ` · user: ${c.username}` : "")
-        ),
-        el(
-          "div",
-          { style: "display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;" },
-          isWG && /^romy-wg\d{1,2}$/.test(c.endpoint || "")
-            ? el(
-                "button",
-                {
-                  type: "button",
-                  className: liveMatch && liveMatch.up && liveMatch.addresses?.length > 0 ? "btn btn-secondary btn-sm" : "btn btn-primary btn-sm",
-                  onClick: async (e) => {
-                    const btn = /** @type {HTMLButtonElement} */ (e.currentTarget);
-                    btn.disabled = true;
-                    btn.textContent = "Connecting…";
-                    try {
-                      const res = await api.connectWireGuard({ interface: c.endpoint });
-                      showToast(res.message || `Connecting ${c.endpoint}…`, "ok");
-                      await loadConnectionsData();
-                      if (res.auto_sync_active) pollConnectionsShortly();
-                    } catch (err) {
-                      showToast(err instanceof Error ? err.message : "Connect failed", "err");
-                    } finally {
-                      btn.disabled = false;
-                    }
-                  },
-                },
-                liveMatch && liveMatch.up && liveMatch.addresses?.length > 0 ? "↻ Reconnect" : "⚡ Connect"
-              )
-            : null,
-          el(
-            "button",
-            {
-              type: "button",
-              className: "btn btn-secondary btn-sm",
-              onClick: async (e) => {
-                const btn = /** @type {HTMLButtonElement} */ (e.currentTarget);
-                btn.disabled = true;
-                btn.textContent = "Testing…";
-                try {
-                  const res = await api.testCredential(c.id);
-                  showToast(res.message || "Route test succeeded.", "ok");
-                } catch (err) {
-                  showToast(err instanceof Error ? err.message : "Route test failed", "err");
-                } finally {
-                  btn.disabled = false;
-                  btn.textContent = "Test Connection";
-                }
-              },
-            },
-            "Test Connection"
-          ),
-          el(
-            "button",
-            {
-              type: "button",
-              className: "btn btn-danger btn-sm",
-              onClick: async () => {
-                if (!window.confirm(`Remove stored route "${c.name}"?`)) return;
-                try {
-                  await api.deleteCredential(c.id);
-                  showToast(`Removed route "${c.name}".`, "ok");
-                  await loadConnectionsData();
-                } catch (err) {
-                  showToast(err instanceof Error ? err.message : "Could not delete route", "err");
-                }
-              },
-            },
-            "Remove"
-          )
-        )
-      );
-    })
-  );
 }
 
 function renderKBWebPreview() {
@@ -5601,12 +4865,7 @@ function sendCurrentResearchPageToAbsorb() {
   }
   const urlInput = /** @type {HTMLInputElement | null} */ (document.getElementById("kbcc-web-url"));
   const colInput = /** @type {HTMLInputElement | null} */ (document.getElementById("kbcc-web-collection"));
-  const credSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("kbcc-web-cred"));
   if (urlInput) urlInput.value = page.final_url;
-  if (credSel) {
-    const hasPool = Array.from(credSel.options).some((o) => o.value === "wg-pool:auto");
-    if (hasPool) credSel.value = "wg-pool:auto";
-  }
   setKBSubTab("web");
   if (colInput) {
     colInput.focus();
