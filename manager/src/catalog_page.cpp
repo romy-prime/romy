@@ -251,6 +251,7 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
             api_->getJson(QStringLiteral("advisor/catalog"));
             api_->getJson(QStringLiteral("advisor/matrix"));
             api_->getJson(QStringLiteral("models/assignments"));
+            api_->getJson(QStringLiteral("manage/imports"));
             refreshInstalledInventory();
         }
     });
@@ -272,6 +273,7 @@ void CatalogPage::refresh()
     api_->getJson(QStringLiteral("advisor/setup"));
     api_->getJson(QStringLiteral("advisor/matrix"));
     api_->getJson(QStringLiteral("models/assignments"));
+    api_->getJson(QStringLiteral("manage/imports"));
     api_->getJson(QStringLiteral("providers"));
     api_->getJson(QStringLiteral("backends"));
     refreshInstalledInventory();
@@ -353,13 +355,27 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         return;
     }
     if (endpoint == QStringLiteral("manage/imports")) {
-        const QJsonObject imported = response.value(QStringLiteral("import")).toObject();
-        statusLabel_->setText(tr("Import queued (%1). Romy is copying and verifying the managed copy; the original remains untouched.")
-            .arg(imported.value(QStringLiteral("id")).toString()));
-        localImportPreview_ = {};
-        if (confirmLocalImportButton_) confirmLocalImportButton_->setEnabled(false);
-        refresh();
-        if (localImportDialog_) localImportDialog_->accept();
+        if (response.contains(QStringLiteral("imports"))) {
+            importRecords_ = response.value(QStringLiteral("imports")).toArray();
+            populateCatalog();
+            return;
+        }
+        if (response.contains(QStringLiteral("import"))) {
+            const QJsonObject imported = response.value(QStringLiteral("import")).toObject();
+            statusLabel_->setText(tr("Import queued (%1). Romy is copying and verifying the managed copy; the original remains untouched.")
+                .arg(imported.value(QStringLiteral("id")).toString()));
+            localImportPreview_ = {};
+            if (confirmLocalImportButton_) confirmLocalImportButton_->setEnabled(false);
+            if (localImportDialog_) localImportDialog_->accept();
+            api_->getJson(QStringLiteral("manage/imports"));
+            return;
+        }
+    }
+    if (endpoint.endsWith(QStringLiteral("/remove-source"))
+        && endpoint.startsWith(QStringLiteral("manage/imports/"))) {
+        statusLabel_->setText(tr("Original source removed after Core verified the managed copy."));
+        api_->getJson(QStringLiteral("manage/imports"));
+        refreshInstalledInventory();
         return;
     }
     if (endpoint.startsWith(QStringLiteral("runtime/providers/"))) {
@@ -640,6 +656,35 @@ void CatalogPage::populateCatalog()
             {QStringLiteral("already_installed"), true},
             {QStringLiteral("installed_model"), installed},
             {QStringLiteral("reason"), installed.value(QStringLiteral("store_path")).toString()}
+        });
+    }
+
+    // Imported local resources stay in this list with their copy/verification
+    // state. A retained source can only be removed after Core verifies its copy.
+    for (const QJsonValue &importValue : importRecords_) {
+        const QJsonObject imported = importValue.toObject();
+        const QString importId = imported.value(QStringLiteral("id")).toString();
+        if (importId.isEmpty()) continue;
+        const QString sourcePath = imported.value(QStringLiteral("source_path")).toString();
+        const QString destinationPath = imported.value(QStringLiteral("destination_path")).toString();
+        const QString name = sourcePath.section(QLatin1Char('/'), -1);
+        QJsonObject item{
+            {QStringLiteral("id"), QStringLiteral("import:") + importId},
+            {QStringLiteral("name"), name.isEmpty() ? importId : name},
+            {QStringLiteral("kind"), QStringLiteral("Local Import")},
+            {QStringLiteral("category"), QStringLiteral("import")},
+            {QStringLiteral("provider"), imported.value(QStringLiteral("provider")).toString()},
+            {QStringLiteral("weight_bytes"), imported.value(QStringLiteral("source_size_bytes")).toDouble()},
+            {QStringLiteral("description"), destinationPath}
+        };
+        merged.append(QJsonObject{
+            {QStringLiteral("item"), item},
+            {QStringLiteral("source"), QStringLiteral("import")},
+            {QStringLiteral("selectable"), false},
+            {QStringLiteral("already_installed"), false},
+            {QStringLiteral("import_record"), imported},
+            {QStringLiteral("reason"), imported.value(QStringLiteral("message")).toString(
+                imported.value(QStringLiteral("error")).toString())}
         });
     }
 
