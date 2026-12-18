@@ -428,7 +428,7 @@ void MainWindow::setExpertMode(bool enabled)
         for (int tab = 0; tab < pages_->count(); ++tab) {
             pages_->tabBar()->setTabVisible(tab, tab < 6 || enabled);
         }
-        if (!enabled && pages_->currentIndex() >= 3) {
+        if (!enabled && pages_->currentIndex() >= 6) {
             pages_->setCurrentIndex(0);
         }
     }
