@@ -232,6 +232,10 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     connect(filterEdit_, &QLineEdit::returnPressed, this, &CatalogPage::searchOllamaLibrary);
     connect(catalogTable_, &QTableWidget::itemSelectionChanged,
             this, &CatalogPage::updateDetailPanel);
+    connect(targetCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
+            this, [this](int) { updateDetailPanel(); });
+    connect(assignmentCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
+            this, [this](int) { updateDetailPanel(); });
     connect(installButton_, &QPushButton::clicked, this, [this]() {
         installSelectedItem(targetCombo_ ? targetCombo_->currentData().toString() : QString());
     });
@@ -315,6 +319,11 @@ void CatalogPage::rebuildInstalledInventory()
             {QStringLiteral("store_label"), row.storeLabel},
             {QStringLiteral("can_delete"), row.canDelete},
             {QStringLiteral("delete_backend_id"), row.primaryDeleteBackendId},
+            {QStringLiteral("consumer_backend_ids"), [&row]() {
+                QJsonArray ids;
+                for (const QString &id : row.consumerBackendIds) ids.append(id);
+                return ids;
+            }()},
             {QStringLiteral("consumer_pipes"), row.consumerPipeLabels.join(QStringLiteral(", "))}
         });
     }
@@ -689,12 +698,15 @@ void CatalogPage::populateCatalog()
                 + QStringLiteral(":") + artifact.value(QStringLiteral("digest")).toString()
                 + QStringLiteral(":") + artifact.value(QStringLiteral("format")).toString()
                 + QStringLiteral(":") + QString::number(ai);
-            const QString description = QStringList{
-                family,
-                artifact.value(QStringLiteral("format")).toString(),
-                artifact.value(QStringLiteral("parameter_size")).toString(),
-                artifact.value(QStringLiteral("quantization")).toString()
-            }.filter([](const QString &v) { return !v.trimmed().isEmpty(); }).join(QStringLiteral(" · "));
+            QStringList artifactDetails;
+            for (const QString &detail : QStringList{
+                    family,
+                    artifact.value(QStringLiteral("format")).toString(),
+                    artifact.value(QStringLiteral("parameter_size")).toString(),
+                    artifact.value(QStringLiteral("quantization")).toString()}) {
+                if (!detail.trimmed().isEmpty()) artifactDetails.append(detail.trimmed());
+            }
+            const QString description = artifactDetails.join(QStringLiteral(" · "));
 
             QJsonObject item{
                 {QStringLiteral("id"), QStringLiteral("artifact:") + artifactId},
