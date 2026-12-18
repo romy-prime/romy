@@ -4,7 +4,9 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QDragEnterEvent>
+#include <QDragLeaveEvent>
 #include <QDropEvent>
 #include <QFile>
 #include <QFileDialog>
@@ -20,7 +22,11 @@
 #include <QMimeData>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollArea>
+#include <QSet>
+#include <QStyle>
+#include <QTimer>
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -1080,7 +1086,7 @@ void ConnectionsPage::addCredentialDialog()
                 ? tr("Proxy credentials are stored in Core's encrypted vault. The proxy is used only when a task selects this profile.")
                 : tr("hide.me proxy endpoints require the corresponding hide.me subscription and may require an active VPN tunnel."));
     };
-    connect(preset, &QComboBox::currentIndexChanged, &dialog, updatePreset);
+    connect(preset, &QComboBox::currentTextChanged, &dialog, [updatePreset](const QString &) { updatePreset(); });
     updatePreset();
     connect(name, &QLineEdit::textEdited, &dialog, [name]() { name->setProperty("presetDefault", false); });
 
