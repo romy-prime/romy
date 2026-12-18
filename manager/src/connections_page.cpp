@@ -735,7 +735,7 @@ void ConnectionsPage::showHub(const QJsonObject &response)
         const QString note = admin.value(QStringLiteral("details_note")).toString();
         if (!note.isEmpty()) {
             const QString existing = routeDetails_->toPlainText();
-            routeDetails_->setPlainText(existing + QStringLiteral("\\n\\n") + tr("wg-admin detail note: ") + note);
+            routeDetails_->setPlainText(existing + QStringLiteral("\n\n") + tr("wg-admin detail note: ") + note);
         }
     } else {
         adminWarningLabel_->hide();
