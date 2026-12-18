@@ -1248,17 +1248,21 @@ func (s *Service) Capabilities() []capabilities.Capability      { return capabil
 // documents model pulls through the local API, not a stable public catalogue API;
 // this HTML adapter is deliberately isolated and may need adjustment if the site changes.
 type CatalogResult struct {
-	Name            string `json:"name"`
-	URL             string `json:"url"`
-	Summary         string `json:"summary,omitempty"`
-	Source          string `json:"source"`
-	Supported       bool   `json:"supported"`
-	TierColor       string `json:"tier_color,omitempty"`     // green, orange, red
-	Compatibility   string `json:"compatibility,omitempty"`  // e.g. All 3 pipes, 1 of 3 pipes, Won't run here
-	EstimatedBytes  uint64 `json:"estimated_bytes,omitempty"`
-	ParamLabel      string `json:"param_label,omitempty"`
-	AlreadyInstalled bool  `json:"already_installed,omitempty"`
-	Reason          string `json:"reason,omitempty"`
+	Name                 string   `json:"name"`
+	URL                  string   `json:"url"`
+	Summary              string   `json:"summary,omitempty"`
+	Source               string   `json:"source"`
+	Supported            bool     `json:"supported"`
+	TierColor            string   `json:"tier_color,omitempty"`     // green, orange, red
+	Compatibility        string   `json:"compatibility,omitempty"`  // all pipes, some pipes, won't run here
+	CompatiblePipesCount int      `json:"compatible_pipes_count,omitempty"`
+	TotalPipesCount      int      `json:"total_pipes_count,omitempty"`
+	CompatiblePipeLabels []string `json:"compatible_pipe_labels,omitempty"`
+	BestPipeLabel        string   `json:"best_pipe_label,omitempty"`
+	EstimatedBytes       uint64   `json:"estimated_bytes,omitempty"`
+	ParamLabel           string   `json:"param_label,omitempty"`
+	AlreadyInstalled     bool     `json:"already_installed,omitempty"`
+	Reason               string   `json:"reason,omitempty"`
 }
 
 func ollamaCatalogURL(query string) string {
@@ -1344,13 +1348,17 @@ func (s *Service) SearchCatalog(ctx context.Context, query string) ([]CatalogRes
 			URL:              "https://ollama.com" + path,
 			Summary:          summary,
 			Source:           "Ollama Library website",
-			Supported:        fit.Selectable,
-			TierColor:        fit.TierColor,
-			Compatibility:    compatLabel,
-			EstimatedBytes:   estBytes,
-			ParamLabel:       paramLbl,
-			AlreadyInstalled: fit.AlreadyInstalled,
-			Reason:           fit.Reason,
+			Supported:            fit.Selectable,
+			TierColor:            fit.TierColor,
+			Compatibility:        compatLabel,
+			CompatiblePipesCount: fit.CompatiblePipesCount,
+			TotalPipesCount:      fit.TotalPipesCount,
+			CompatiblePipeLabels: append([]string(nil), fit.CompatiblePipeLabels...),
+			BestPipeLabel:        fit.BestPipeLabel,
+			EstimatedBytes:       estBytes,
+			ParamLabel:           paramLbl,
+			AlreadyInstalled:     fit.AlreadyInstalled,
+			Reason:               fit.Reason,
 		})
 	}
 	return out, nil
