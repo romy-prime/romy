@@ -109,13 +109,19 @@ func (s *Server) startVideoGenerationFromPrompt(ctx context.Context, request app
 		" Show the requested action as one continuous, physically coherent shot. " +
 		"Preserve the described character, clothing, props, and environment throughout the motion; " +
 		"natural human movement, believable object contact, stable anatomy, no cuts, no morphing."
+	// Enable synced sound effects only when the complete MMAudio dependency set
+	// is detected. MMAudio supplies ambience/foley, not a composed music score.
+	generateAudio := status.HasMMAudio
+	audioPrompt := "Synchronized sound effects and ambience for this scene: " + prompt +
+		". Match the visible action, location, and movement with natural environmental ambience and physically synchronized foley. No music or intelligible dialogue."
 	job, err := s.app.StartVideoGenJob(videogen.StartJobRequest{
-		Title:       title,
-		Engine:      engine,
-		StylePreset: "cinematic",
-		Width:       832,
-		Height:      480,
-		FPS:         16,
+		Title:         title,
+		Engine:        engine,
+		StylePreset:   "cinematic",
+		Width:         832,
+		Height:        480,
+		FPS:           16,
+		GenerateAudio: &generateAudio,
 		Shots: []videogen.ShotSpec{{
 			Title:          title,
 			Prompt:         renderPrompt,
@@ -123,7 +129,7 @@ func (s *Server) startVideoGenerationFromPrompt(ctx context.Context, request app
 			DurationSec:    5,
 			CharacterIDs:   characterIDs,
 			ContinuityMode: continuity,
-			AudioPrompt:    "natural environmental ambience and subtle physical movement sounds",
+			AudioPrompt:    audioPrompt,
 		}},
 	})
 	if err != nil {
@@ -136,9 +142,13 @@ func (s *Server) startVideoGenerationFromPrompt(ctx context.Context, request app
 	if engine == "wan21_i2v_14b" {
 		renderPath = "Flux-generated starting frame + Wan 2.1 image-to-video"
 	}
+	audioStatus := "No synced audio model was detected; this render will be silent. A separate music-generation capability is not currently wired into this path."
+	if generateAudio {
+		audioStatus = "MMAudio synced ambience and sound effects are enabled (not a composed music score)."
+	}
 	message := fmt.Sprintf(
-		"Video render submitted to Romy's local ComfyUI renderer using %s. The render is **in progress**, not finished yet. Job: [%s](%s). Romy will only report completion after the final MP4 has been saved and verified. The finished video will be available at [the final MP4](%s).",
-		renderPath, job.ID, statusURL, finalURL,
+		"Video render submitted to Romy's local ComfyUI renderer using %s. %s The render is **in progress**, not finished yet. Job: [%s](%s). Romy will only report completion after the final MP4 has been saved and verified. The finished video will be available at [the final MP4](%s).",
+		renderPath, audioStatus, job.ID, statusURL, finalURL,
 	)
 	chatMessage := connectors.ChatMessage{Role: "assistant", Content: message}
 	return app.PipelineExecuteResponse{
