@@ -21,6 +21,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollArea>
@@ -524,6 +525,7 @@ void ConnectionsPage::refresh()
 
 void ConnectionsPage::showWireGuard(const QJsonObject &response)
 {
+    wireguardResponse_ = response;
     wireguardState_ = response.value(QStringLiteral("wireguard")).toObject();
     interfaces_ = wireguardState_.value(QStringLiteral("interfaces")).toArray();
 
@@ -838,10 +840,11 @@ void ConnectionsPage::showCredentials(const QJsonObject &response)
             test->setEnabled(false);
             test->setText(tr("Testing…"));
             api_->postJson(QStringLiteral("credentials/%1/test").arg(id), QJsonObject{});
-            QTimer::singleShot(20000, this, [test]() {
-                if (test) {
-                    test->setEnabled(true);
-                    test->setText(QObject::tr("Test connection"));
+            const QPointer<QPushButton> safeTest(test);
+            QTimer::singleShot(20000, this, [safeTest]() {
+                if (safeTest) {
+                    safeTest->setEnabled(true);
+                    safeTest->setText(QObject::tr("Test connection"));
                 }
             });
         });
@@ -860,6 +863,9 @@ void ConnectionsPage::showCredentials(const QJsonObject &response)
         layout->addLayout(actions);
         credentialsLayout_->addWidget(card);
     }
+    // WireGuard and credential responses can arrive in either order. Repaint
+    // route cards after profiles load so their names/providers are never stale.
+    if (!wireguardResponse_.isEmpty()) showWireGuard(wireguardResponse_);
 }
 
 void ConnectionsPage::showFailure(const QString &endpoint, const QString &message)
@@ -973,8 +979,9 @@ void ConnectionsPage::connectInterface(const QString &name, QPushButton *button)
     }
     api_->postJson(QStringLiteral("network/wireguard/connect"),
                    QJsonObject{{QStringLiteral("interface"), name}});
-    QTimer::singleShot(15000, this, [button]() {
-        if (button) button->setEnabled(true);
+    const QPointer<QPushButton> safeButton(button);
+    QTimer::singleShot(15000, this, [safeButton]() {
+        if (safeButton) safeButton->setEnabled(true);
     });
 }
 
