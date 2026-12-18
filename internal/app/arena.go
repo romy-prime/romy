@@ -152,11 +152,22 @@ type ArenaStoredRun struct {
 	Report                ArenaRunReport `json:"report"`
 }
 
+type ArenaRunEvidenceRef struct {
+	RunID              string `json:"run_id"`
+	EvidenceDigest     string `json:"evidence_digest"`
+	SnapshotID         string `json:"snapshot_id"`
+	SnapshotFingerprint string `json:"snapshot_fingerprint"`
+	Role               string `json:"role"`
+}
+
 type ArenaScorecard struct {
 	SchemaVersion          int                    `json:"schema_version"`
 	ID                     string                 `json:"id"`
-	RunID                  string                 `json:"run_id"`
-	EvidenceDigest         string                 `json:"evidence_digest"`
+	// RunID/EvidenceDigest are retained as a single-run shorthand. Multi-role
+	// reviews should use RunEvidence to bind each role to its own evidence set.
+	RunID                  string                 `json:"run_id,omitempty"`
+	EvidenceDigest         string                 `json:"evidence_digest,omitempty"`
+	RunEvidence            []ArenaRunEvidenceRef  `json:"run_evidence,omitempty"`
 	SnapshotID             string                 `json:"snapshot_id"`
 	SnapshotFingerprint    string                 `json:"snapshot_fingerprint"`
 	ReviewedAt             time.Time              `json:"reviewed_at"`
@@ -700,39 +711,78 @@ func (s *Service) ImportArenaScorecard(ctx context.Context, card ArenaScorecard,
 	if card.ReviewedAt.IsZero() {
 		return ArenaScorecard{}, errors.New("scorecard reviewed_at timestamp is required")
 	}
-	if strings.TrimSpace(card.RunID) == "" || strings.TrimSpace(card.EvidenceDigest) == "" {
-		return ArenaScorecard{}, errors.New("scorecard must reference the registered Arena run id and evidence digest")
+	// Accept a single-run shorthand or an evidence bundle containing several
+	// role-specific shootouts captured against the same hive fingerprint.
+	runEvidence := append([]ArenaRunEvidenceRef(nil), card.RunEvidence...)
+	if len(runEvidence) == 0 && strings.TrimSpace(card.RunID) != "" && strings.TrimSpace(card.EvidenceDigest) != "" {
+		runEvidence = append(runEvidence, ArenaRunEvidenceRef{
+			RunID: card.RunID, EvidenceDigest: card.EvidenceDigest,
+			SnapshotID: card.SnapshotID, SnapshotFingerprint: card.SnapshotFingerprint,
+		})
+	}
+	if len(runEvidence) == 0 {
+		return ArenaScorecard{}, errors.New("scorecard must reference at least one Core-registered Arena run and evidence digest")
 	}
 	if len(card.CandidateScores) < 2 {
 		return ArenaScorecard{}, errors.New("scorecard must compare at least two installed model copies")
 	}
 
-	// A scorecard must be grounded in a run that Core itself registered from
-	// the exact prompts and responses exported to the independent reviewer.
+	// A scorecard must be grounded in Core-registered runs containing the exact
+	// prompts and responses exported to the independent reviewer.
 	s.arenaMu.Lock()
 	storedRuns, runReadErr := s.readArenaRunsLocked()
 	s.arenaMu.Unlock()
-	if runReadErr != nil { return ArenaScorecard{}, runReadErr }
-	var registeredRun *ArenaStoredRun
-	for i := range storedRuns {
-		if storedRuns[i].RunID == card.RunID {
-			copy := storedRuns[i]
-			registeredRun = &copy
-			break
+	if runReadErr != nil {
+		return ArenaScorecard{}, runReadErr
+	}
+	storedByID := make(map[string]ArenaStoredRun, len(storedRuns))
+	for _, run := range storedRuns {
+		storedByID[run.RunID] = run
+	}
+	registeredRuns := make(map[string]ArenaStoredRun, len(runEvidence))
+	usedRuns := make(map[string]bool, len(runEvidence))
+	for _, reference := range runEvidence {
+		if strings.TrimSpace(reference.RunID) == "" || strings.TrimSpace(reference.EvidenceDigest) == "" {
+			return ArenaScorecard{}, errors.New("each scorecard run_evidence entry requires run_id and evidence_digest")
 		}
+		if usedRuns[reference.RunID] {
+			return ArenaScorecard{}, fmt.Errorf("scorecard repeats Arena run %q", reference.RunID)
+		}
+		usedRuns[reference.RunID] = true
+		registeredRun, exists := storedByID[reference.RunID]
+		if !exists {
+			return ArenaScorecard{}, fmt.Errorf("Arena run %q was not registered by Core; refusing an untraceable scorecard", reference.RunID)
+		}
+		if registeredRun.EvidenceDigest != reference.EvidenceDigest {
+			return ArenaScorecard{}, fmt.Errorf("evidence digest for Arena run %q does not match the prompts and responses registered by Core", reference.RunID)
+		}
+		if registeredRun.SnapshotID != reference.SnapshotID ||
+			registeredRun.SnapshotFingerprint != reference.SnapshotFingerprint ||
+			registeredRun.Role != reference.Role {
+			return ArenaScorecard{}, fmt.Errorf("snapshot or role reference for Arena run %q does not match Core's registered evidence", reference.RunID)
+		}
+		if card.SnapshotID != reference.SnapshotID || card.SnapshotFingerprint != reference.SnapshotFingerprint {
+			return ArenaScorecard{}, errors.New("all reviewed runs and the scorecard must reference the same hive snapshot")
+		}
+		registeredRuns[reference.RunID] = registeredRun
 	}
-	if registeredRun == nil {
-		return ArenaScorecard{}, fmt.Errorf("Arena run %q was not registered by Core; refusing an untraceable scorecard", card.RunID)
-	}
-	if registeredRun.EvidenceDigest != card.EvidenceDigest {
-		return ArenaScorecard{}, errors.New("scorecard evidence digest does not match the prompts and responses registered by Core")
-	}
-	if registeredRun.SnapshotID != card.SnapshotID || registeredRun.SnapshotFingerprint != card.SnapshotFingerprint {
-		return ArenaScorecard{}, errors.New("scorecard snapshot does not match the registered Arena run")
+	if card.RunID != "" || card.EvidenceDigest != "" {
+		foundPrimary := false
+		for _, reference := range runEvidence {
+			if reference.RunID == card.RunID && reference.EvidenceDigest == card.EvidenceDigest {
+				foundPrimary = true
+				break
+			}
+		}
+		if !foundPrimary {
+			return ArenaScorecard{}, errors.New("primary run_id/evidence_digest must identify one of the run_evidence entries")
+		}
 	}
 
 	current, err := s.CaptureArenaSnapshot(ctx)
-	if err != nil { return ArenaScorecard{}, err }
+	if err != nil {
+		return ArenaScorecard{}, err
+	}
 	if !current.Complete {
 		return ArenaScorecard{}, errors.New("current hive inventory is incomplete; refusing to import a scorecard against partial status")
 	}
@@ -741,28 +791,39 @@ func (s *Service) ImportArenaScorecard(ctx context.Context, card ArenaScorecard,
 	}
 
 	validCandidates := make(map[string]ArenaCandidate, len(current.Candidates))
-	for _, candidate := range current.Candidates { validCandidates[candidate.ID] = candidate }
-	runCandidates := make(map[string]bool, len(registeredRun.CandidateIDs))
-	for _, candidateID := range registeredRun.CandidateIDs { runCandidates[candidateID] = true }
-	seen := make(map[string]bool, len(card.CandidateScores))
+	for _, candidate := range current.Candidates {
+		validCandidates[candidate.ID] = candidate
+	}
+	candidateRoles := make(map[string]map[string]bool)
+	for _, registeredRun := range registeredRuns {
+		for _, candidateID := range registeredRun.CandidateIDs {
+			if candidateRoles[candidateID] == nil {
+				candidateRoles[candidateID] = make(map[string]bool)
+			}
+			candidateRoles[candidateID][registeredRun.Role] = true
+		}
+	}
+	seenScores := make(map[string]bool, len(card.CandidateScores))
 	roleCounts := make(map[string]int)
 	for _, score := range card.CandidateScores {
 		if _, ok := validCandidates[score.CandidateID]; !ok {
 			return ArenaScorecard{}, fmt.Errorf("scorecard candidate %q is not an installed model copy in the current hive snapshot", score.CandidateID)
 		}
-		if !runCandidates[score.CandidateID] {
-			return ArenaScorecard{}, fmt.Errorf("scorecard candidate %q was not tested in registered run %s", score.CandidateID, card.RunID)
+		if !candidateRoles[score.CandidateID][score.Role] {
+			return ArenaScorecard{}, fmt.Errorf("candidate %s was not evaluated for role %q in any registered Arena run", score.CandidateID, score.Role)
 		}
-		if seen[score.CandidateID] { return ArenaScorecard{}, fmt.Errorf("scorecard contains duplicate candidate %q", score.CandidateID) }
-		seen[score.CandidateID] = true
-		if score.Role != registeredRun.Role {
-			return ArenaScorecard{}, fmt.Errorf("candidate %s was scored for role %q, but registered run %s evaluated %q", score.CandidateID, score.Role, card.RunID, registeredRun.Role)
+		key := score.CandidateID + "\x00" + score.Role
+		if seenScores[key] {
+			return ArenaScorecard{}, fmt.Errorf("scorecard contains duplicate candidate %q for role %q", score.CandidateID, score.Role)
 		}
+		seenScores[key] = true
 		roleCounts[score.Role]++
 		if math.IsNaN(score.Overall) || math.IsInf(score.Overall, 0) || score.Overall < 0 || score.Overall > 100 {
 			return ArenaScorecard{}, fmt.Errorf("candidate %s overall score must be between 0 and 100", score.CandidateID)
 		}
-		if len(score.Scores) == 0 { return ArenaScorecard{}, fmt.Errorf("candidate %s has no scored evaluation dimensions", score.CandidateID) }
+		if len(score.Scores) == 0 {
+			return ArenaScorecard{}, fmt.Errorf("candidate %s has no scored evaluation dimensions", score.CandidateID)
+		}
 		for metric, value := range score.Scores {
 			if strings.TrimSpace(metric) == "" || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 100 {
 				return ArenaScorecard{}, fmt.Errorf("candidate %s has an invalid score for %q", score.CandidateID, metric)
@@ -770,18 +831,34 @@ func (s *Service) ImportArenaScorecard(ctx context.Context, card ArenaScorecard,
 		}
 	}
 	for role, count := range roleCounts {
-		if count < 2 { return ArenaScorecard{}, fmt.Errorf("scorecard role %q compares fewer than two model copies", role) }
+		if count < 2 {
+			return ArenaScorecard{}, fmt.Errorf("scorecard role %q compares fewer than two model copies", role)
+		}
 	}
 	for capabilityID, candidateID := range card.RecommendedAssignments {
-		if strings.TrimSpace(capabilityID) == "" || !seen[candidateID] {
-			return ArenaScorecard{}, fmt.Errorf("recommended assignment %q references a candidate that was not scored", capabilityID)
-		}
-		if expectedRole := arenaRoleForCapability(capabilityID); expectedRole != "" {
-			for _, score := range card.CandidateScores {
-				if score.CandidateID == candidateID && score.Role != expectedRole {
-					return ArenaScorecard{}, fmt.Errorf("recommendation for %s must come from a %s evaluation, not %s", capabilityID, expectedRole, score.Role)
-				}
+		expectedRole := arenaRoleForCapability(capabilityID)
+		foundScore := false
+		for _, score := range card.CandidateScores {
+			if score.CandidateID != candidateID {
+				continue
 			}
+			if expectedRole == "" || score.Role == expectedRole {
+				foundScore = true
+				break
+			}
+		}
+		if strings.TrimSpace(capabilityID) == "" || !foundScore {
+			return ArenaScorecard{}, fmt.Errorf("recommended assignment %q references a candidate without a matching role score", capabilityID)
+		}
+	}
+
+	// Store the first run as the shorthand primary reference while retaining
+	// the full evidence bundle for multi-role reviews.
+	if len(runEvidence) > 0 {
+		card.RunEvidence = runEvidence
+		if card.RunID == "" {
+			card.RunID = runEvidence[0].RunID
+			card.EvidenceDigest = runEvidence[0].EvidenceDigest
 		}
 	}
 
