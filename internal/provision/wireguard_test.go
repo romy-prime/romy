@@ -15,8 +15,25 @@ func TestSyncWireGuardConnectAllWithEmptyStagingStartsInstalledPool(t *testing.T
 	if err := os.MkdirAll(target, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	raw := `[Interface]
+PrivateKey = SAMPLE_PRIV_KEY=
+Address = 10.130.1.5/32
+DNS = 10.130.1.1
+
+[Peer]
+PublicKey = SAMPLE_PUB_KEY=
+AllowedIPs = 0.0.0.0/0
+Endpoint = nl.hideservers.net:51820
+`
+	converted, err := webacquire.ConvertToRomySplitTunnelConfig(webacquire.SplitTunnelConvertRequest{
+		RawConfig: raw,
+		InterfaceName: "romy-wg0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, iface := range []string{"romy-wg0", "romy-wg5"} {
-		if err := os.WriteFile(filepath.Join(target, iface+".conf"), []byte(validSplitTunnelConfig), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(target, iface+".conf"), []byte(converted.ConfigText), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
