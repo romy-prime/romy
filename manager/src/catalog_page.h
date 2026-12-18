@@ -57,6 +57,7 @@ private:
     void handleArenaResponse(const QString &endpoint, const QJsonObject &response);
     void handleArenaFailure(const QString &endpoint, const QString &message);
     void exportArenaReport();
+    void importArenaScorecard();
 
     QJsonObject selectedCatalogEntry() const;
 
@@ -82,6 +83,7 @@ private:
     QComboBox *arenaRoleCombo_ = nullptr;
     QPushButton *arenaRunButton_ = nullptr;
     QPushButton *arenaExportButton_ = nullptr;
+    QPushButton *arenaImportScorecardButton_ = nullptr;
     QLabel *arenaStatusLabel_ = nullptr;
     QProgressBar *arenaProgress_ = nullptr;
     QPlainTextEdit *arenaResultsView_ = nullptr;
@@ -131,5 +133,7 @@ private:
     int arenaPromptIndex_ = 0;
     int arenaFinishedCalls_ = 0;
     int arenaTotalCalls_ = 0;
+    QString arenaRunId_;
+    QString arenaRole_;
     bool arenaRunActive_ = false;
 };
