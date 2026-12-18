@@ -35,20 +35,10 @@ private:
     void clearModelAssignment(const QString &capabilityId);
     void installSelectedItem();
     void cancelSelectedDownload();
-    void requestCoachReview();
-    void showCoachReviewDialog(const QJsonObject &review);
     void searchOllamaLibrary();
     void uninstallSelectedModel();
     void refreshInstalledInventory();
     void rebuildInstalledInventory();
-    void dispatchNextReviewUninstall();
-
-    struct PendingReviewUninstall
-    {
-        QString name;
-        QString provider;
-        QString installRef;
-    };
 
     QJsonObject selectedCatalogEntry() const;
 
@@ -79,9 +69,4 @@ private:
     QString pendingHighlightId_;
     QString pendingDeleteBackendId_;
     QString pendingDeleteModelId_;
-    bool reopenReviewAfterUninstall_ = false;
-    QList<PendingReviewUninstall> reviewUninstallQueue_;
-    QStringList reviewUninstallErrors_;
-    int reviewUninstallDone_ = 0;
-    int reviewUninstallTotal_ = 0;
 };
