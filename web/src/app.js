@@ -747,6 +747,40 @@ function renderStudioTranscript() {
             })
           )
         : null;
+    const videoArtifact =
+      item.role === "assistant" && item.videoUrl
+        ? el(
+            "div",
+            { className: "msg-video-card" },
+            el("video", {
+              src: item.videoUrl,
+              controls: true,
+              preload: "metadata",
+              playsInline: true,
+              style: "display:block;width:100%;max-width:760px;max-height:480px;border-radius:10px;background:#000;",
+            }),
+            el(
+              "div",
+              { className: "msg-image-footer" },
+              el("span", null, "Verified MP4 render"),
+              el(
+                "a",
+                {
+                  href: item.videoUrl + "?download=1",
+                  download: "romy-video.mp4",
+                  className: "btn btn-secondary btn-sm",
+                },
+                "Download MP4"
+              )
+            )
+          )
+        : item.role === "assistant" && item.videoStatus === "failed"
+          ? el("div", { className: "small", style: "color:#f87171;margin-top:8px;" },
+              item.videoError || "Video render failed; no completed MP4 is available.")
+          : item.role === "assistant" && item.videoJobId
+            ? el("div", { className: "muted small", style: "margin-top:8px;" },
+                item.videoMessage || "Video render is running in Video Studio…")
+            : null;
     const recalledEl =
       item.role === "assistant" && Array.isArray(item.recalled) && item.recalled.length > 0
         ? el(
@@ -794,6 +828,7 @@ function renderStudioTranscript() {
       ),
       bodyEl,
       imageGallery,
+      videoArtifact,
       recalledEl
     );
   });
@@ -963,6 +998,12 @@ async function handleStudioSubmit(event) {
           renderLiveMarkdown();
           if (Array.isArray(ev?.images) && ev.images.length > 0) {
             assistantEntry.images = ev.images;
+          }
+          if (ev?.video_job && typeof ev.video_job.id === "string" && ev.video_job.id) {
+            assistantEntry.videoJobId = ev.video_job.id;
+            assistantEntry.videoStatus = "running";
+            assistantEntry.videoMessage = "Video render submitted to ComfyUI/Wan; waiting for the MP4 artifact.";
+            renderStudioTranscript();
           }
         },
       },
@@ -1685,6 +1726,44 @@ function ensureUnifiedJobsPolling(hasActive) {
   }
 }
 
+function syncVideoJobsToChat(videoJobs) {
+  const byId = new Map((videoJobs || []).map((job) => [job.id, job]));
+  let changed = false;
+  for (const entry of state.studioTranscript || []) {
+    if (entry.role !== "assistant" || !entry.videoJobId) continue;
+    const job = byId.get(entry.videoJobId);
+    if (!job) continue;
+
+    if (job.status === "completed" && job.has_final_video && job.final_video_url) {
+      if (entry.videoUrl !== job.final_video_url || entry.videoStatus !== "completed") {
+        entry.videoUrl = job.final_video_url;
+        entry.videoStatus = "completed";
+        entry.videoMessage = "";
+        entry.videoError = "";
+        changed = true;
+      }
+    } else if (job.status === "failed" || job.status === "cancelled" ||
+               (job.status === "completed" && !job.has_final_video)) {
+      const reason = job.error || job.message || "Romy did not produce a completed MP4 artifact.";
+      if (entry.videoStatus !== "failed" || entry.videoError !== reason) {
+        entry.videoUrl = "";
+        entry.videoStatus = "failed";
+        entry.videoError = reason;
+        entry.videoMessage = "";
+        changed = true;
+      }
+    } else {
+      const message = job.message || "Video render is running in Video Studio…";
+      if (entry.videoStatus !== job.status || entry.videoMessage !== message) {
+        entry.videoStatus = job.status || "running";
+        entry.videoMessage = message;
+        changed = true;
+      }
+    }
+  }
+  if (changed) renderStudioTranscript();
+}
+
 async function loadUnifiedJobs(quiet = false) {
   try {
     const [coreRes, restoreRes, webRes, visionRes, cinemaRes, vgenRes] = await Promise.all([
@@ -1698,6 +1777,7 @@ async function loadUnifiedJobs(quiet = false) {
     state.jobs = coreRes.jobs || [];
     state.webCrawlJobs = webRes.jobs || [];
     state.visionJobs = visionRes.jobs || [];
+    syncVideoJobsToChat(vgenRes.jobs || []);
     unifiedJobsUI.items = normalizeUnifiedJobs(
       state.jobs,
       restoreRes.jobs || [],
