@@ -12,14 +12,13 @@ independently.
 ## Current implementation
 
 - A native Qt Widgets application with a configurable Core API base URL.
-- A Core connection check and read-only Overview for hardware, backends,
-  runtime registrations and recent jobs.
+- A Home page with setup guidance, a live readiness summary and direct paths
+  into the main user tasks.
 - A Backends page that lists configured endpoints, loads provider options from
   Core, and supports add, edit, remove and probe operations through the API.
-- A Storage page for the named application locations: fast workspace, render
-  staging, Projects, document intake and optional asset archive. It saves
-  paths through Core and displays Core-owned mount, filesystem, capacity and
-  write-access diagnostics.
+- One System area that groups Connections and Storage as everyday tabs, with
+  overview, backends, Models & Jobs, Assignments and Runtimes available in the
+  same place. Provider and runtime internals stay behind Expert Mode.
 - An Assignments page that displays Core capabilities and current assignments, and assigns or clears installed models through Core validation.
 - A Models page with installed inventory by backend, a unified provider-neutral
   catalogue, Ollama Library search, explicitly approved model installation and
@@ -85,5 +84,6 @@ cmake --build build/manager-tests --parallel
 ctest --test-dir build/manager-tests --output-on-failure
 ```
 
-The application uses the desktop's configured Qt style and palette. It does
-not bundle Qt or impose a separate visual theme.
+The application uses a consistent charcoal, gunmetal and dark-violet palette.
+Home, Create, Knowledge and Projects remain the primary destinations. Network,
+storage and system administration are grouped together under System.
