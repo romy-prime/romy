@@ -59,7 +59,8 @@ func NewWGPoolRouter(dnsLookup func(iface string) string) *WGPoolRouter {
 			st := DetectHostWireGuard(cctx)
 			var ifaces []string
 			for _, item := range st.Interfaces {
-				if item.Up && !item.IsDefaultRoute && len(item.Addresses) > 0 {
+				if IsManagedOutboundWireGuard(item.Name) && item.IsWireGuard &&
+					item.Up && !item.IsDefaultRoute && len(item.Addresses) > 0 {
 					ifaces = append(ifaces, item.Name)
 				}
 			}
@@ -86,7 +87,19 @@ func (r *WGPoolRouter) ActiveInterfaces(ctx context.Context) []string {
 	}
 	r.mu.Unlock()
 
-	ifaces := r.detectIfaces(ctx)
+	detected := r.detectIfaces(ctx)
+	// Enforce the ownership boundary even when a custom detector is injected:
+	// only Romy's explicitly managed outbound pool interfaces may carry
+	// Internet egress. In particular, wg-admin is an inbound administration
+	// path and must never be selected as an outbound VPN route.
+	ifaces := make([]string, 0, len(detected))
+	seen := make(map[string]bool, len(detected))
+	for _, name := range detected {
+		if IsManagedOutboundWireGuard(name) && !seen[name] {
+			ifaces = append(ifaces, name)
+			seen[name] = true
+		}
+	}
 	r.mu.Lock()
 	r.cachedIfaces = append([]string(nil), ifaces...)
 	r.cachedAt = time.Now()

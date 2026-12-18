@@ -28,6 +28,24 @@ func TestWGPoolRouterFailClosedWhenNoInterfaces(t *testing.T) {
 	}
 }
 
+func TestWGPoolRouterExcludesAdminAndUnmanagedInterfaces(t *testing.T) {
+	r := NewWGPoolRouter(nil)
+	r.detectIfaces = func(context.Context) []string {
+		return []string{"wg-admin", "romy-wg0", "wg0", "romy-wg1", "romy-wg-sync"}
+	}
+
+	got := r.ActiveInterfaces(context.Background())
+	if len(got) != 2 || got[0] != "romy-wg0" || got[1] != "romy-wg1" {
+		t.Fatalf("outbound pool must contain only Romy-managed romy-wgN interfaces; got %v", got)
+	}
+	if IsManagedOutboundWireGuard("wg-admin") ||
+		IsManagedOutboundWireGuard("wg0") ||
+		IsManagedOutboundWireGuard("romy-wg-sync") ||
+		IsManagedOutboundWireGuard("romy-wg100") {
+		t.Fatal("non-pool or out-of-range interface was classified as an outbound route")
+	}
+}
+
 func TestWGPoolRouterRoundRobinAndFailover(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("wg-ok"))

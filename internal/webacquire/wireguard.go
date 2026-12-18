@@ -14,6 +14,25 @@ import (
 	"time"
 )
 
+// IsManagedOutboundWireGuard reports whether an interface belongs to
+// Romy's outbound split-tunnel pool. Inbound administration interfaces such as
+// wg-admin are deliberately excluded, even when they are active WireGuard links.
+func IsManagedOutboundWireGuard(name string) bool {
+	if !strings.HasPrefix(name, "romy-wg") {
+		return false
+	}
+	suffix := strings.TrimPrefix(name, "romy-wg")
+	if len(suffix) < 1 || len(suffix) > 2 {
+		return false
+	}
+	for _, r := range suffix {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // WireGuardInterface describes one host-level WireGuard or tunnel network
 // interface detected on the Linux workstation.
 type WireGuardInterface struct {
