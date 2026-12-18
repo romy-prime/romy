@@ -283,7 +283,7 @@ void MainWindow::buildUi()
     navList_->addItem(tr("Home"));
     navList_->addItem(tr("Create & Run"));
     navList_->addItem(tr("Knowledge"));
-        navList_->addItem(tr("System & Connections"));
+        navList_->addItem(tr("Manage Romy"));
     sideLayout->addWidget(navList_, 1);
 
     auto *openFaceBtn = new QPushButton(tr("Open Romy-Face ↗"), sidebar);
@@ -426,7 +426,7 @@ void MainWindow::setExpertMode(bool enabled)
 {
     if (pages_) {
         for (int tab = 0; tab < pages_->count(); ++tab) {
-            pages_->tabBar()->setTabVisible(tab, tab < 4 || enabled);
+            pages_->tabBar()->setTabVisible(tab, tab < 6 || enabled);
         }
         if (!enabled && pages_->currentIndex() >= 3) {
             pages_->setCurrentIndex(0);
