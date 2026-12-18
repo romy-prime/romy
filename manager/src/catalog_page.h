@@ -76,6 +76,7 @@ private:
     QProgressBar *detailProgress_ = nullptr;
     QComboBox *categoryCombo_ = nullptr;
     QLineEdit *filterEdit_ = nullptr;
+    QWidget *catalogFilterToolbar_ = nullptr;
     QTableWidget *catalogTable_ = nullptr;
     QTabBar *catalogTabs_ = nullptr;
     QStackedWidget *catalogViewStack_ = nullptr;
