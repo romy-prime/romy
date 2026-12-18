@@ -1000,6 +1000,13 @@ void CatalogPage::populateCatalog()
             QJsonObject existing = merged.at(matchingRow).toObject();
             existing.insert(QStringLiteral("catalog_item"), item);
             existing.insert(QStringLiteral("catalog_fit"), candidate);
+            existing.insert(QStringLiteral("tier_color"), candidate.value(QStringLiteral("tier_color")));
+            existing.insert(QStringLiteral("compatibility"), candidate.value(QStringLiteral("compatibility")));
+            existing.insert(QStringLiteral("compatible_pipes_count"), candidate.value(QStringLiteral("compatible_pipes_count")));
+            existing.insert(QStringLiteral("total_pipes_count"), candidate.value(QStringLiteral("total_pipes_count")));
+            existing.insert(QStringLiteral("compatible_pipe_labels"), candidate.value(QStringLiteral("compatible_pipe_labels")));
+            existing.insert(QStringLiteral("selectable"), candidate.value(QStringLiteral("selectable")));
+            existing.insert(QStringLiteral("reason"), candidate.value(QStringLiteral("reason")));
             merged.replace(matchingRow, existing);
             continue;
         }
@@ -1113,11 +1120,26 @@ void CatalogPage::populateCatalog()
         });
     }
 
+    int installedTabCount = 0;
+    int availableTabCount = 0;
+    for (const QJsonValue &value : merged) {
+        const QJsonObject entry = value.toObject();
+        const bool imported = entry.value(QStringLiteral("source")).toString() == QStringLiteral("import");
+        if (imported || entry.value(QStringLiteral("already_installed")).toBool()) ++installedTabCount;
+        else ++availableTabCount;
+    }
+    if (catalogTabs_) {
+        catalogTabs_->setTabText(0, tr("Installed (%1)").arg(installedTabCount));
+        catalogTabs_->setTabText(1, tr("Get Models (%1)").arg(availableTabCount));
+    }
+
     visibleItems_ = QJsonArray();
     catalogTable_->setRowCount(0);
     int restoreRow = -1;
     int highlightRow = -1;
     const QString highlight = pendingHighlightId_.trimmed().toLower();
+    const int activeView = catalogTabs_ ? catalogTabs_->currentIndex() : 0;
+    const bool hideIncompatible = hideIncompatibleCheck_ && hideIncompatibleCheck_->isChecked();
 
     for (const QJsonValue &value : merged) {
         const QJsonObject entry = value.toObject();
@@ -1125,6 +1147,15 @@ void CatalogPage::populateCatalog()
         const QString itemName = item.value(QStringLiteral("name")).toString();
         const QString provider = item.value(QStringLiteral("provider")).toString();
         const QString itemCategory = item.value(QStringLiteral("category")).toString();
+        const bool isImport = entry.value(QStringLiteral("source")).toString() == QStringLiteral("import");
+        const bool isInstalled = entry.value(QStringLiteral("already_installed")).toBool();
+        const bool belongsToInstalled = isInstalled || isImport;
+        const QString tierColor = entry.value(QStringLiteral("tier_color")).toString();
+        const bool selectable = entry.value(QStringLiteral("selectable")).toBool();
+        if (activeView == 0 && !belongsToInstalled) continue;
+        if (activeView == 1 && belongsToInstalled) continue;
+        if (activeView == 1 && hideIncompatible
+            && (tierColor == QStringLiteral("red") || !selectable)) continue;
         if (!category.isEmpty() && itemCategory != category) continue;
 
         const QJsonObject installed = entry.value(QStringLiteral("installed_model")).toObject();
@@ -1148,11 +1179,7 @@ void CatalogPage::populateCatalog()
         const int row = catalogTable_->rowCount();
         catalogTable_->insertRow(row);
 
-        const bool isImport = entry.value(QStringLiteral("source")).toString() == QStringLiteral("import");
-        const bool isInstalled = entry.value(QStringLiteral("already_installed")).toBool();
         const QString installState = entry.value(QStringLiteral("install_state")).toString();
-        const bool selectable = entry.value(QStringLiteral("selectable")).toBool();
-        const QString tierColor = entry.value(QStringLiteral("tier_color")).toString();
         const double bytes = item.value(QStringLiteral("weight_bytes")).toDouble(
             installed.value(QStringLiteral("size_bytes")).toDouble());
         const QString compatibility = isImport ? tr("Imported copy")
@@ -1202,10 +1229,21 @@ void CatalogPage::populateCatalog()
         const QString installationText = installed.value(QStringLiteral("consumer_pipes")).toString().isEmpty()
             ? installed.value(QStringLiteral("store_label")).toString()
             : installed.value(QStringLiteral("consumer_pipes")).toString();
+        const int compatibleCount = entry.value(QStringLiteral("compatible_pipes_count")).toInt();
+        const int totalCount = entry.value(QStringLiteral("total_pipes_count")).toInt();
+        QString pipeFit = tr("Unrated");
+        if (isInstalled) pipeFit = tr("Installed");
+        else if (isImport) pipeFit = tr("Imported");
+        else if (tierColor == QStringLiteral("green"))
+            pipeFit = totalCount > 1 ? tr("All %1/%2").arg(compatibleCount).arg(totalCount) : tr("Ready");
+        else if (tierColor == QStringLiteral("orange"))
+            pipeFit = totalCount > 1 ? tr("%1/%2 pipes").arg(compatibleCount).arg(totalCount) : tr("Tight fit");
+        else if (tierColor == QStringLiteral("red") || !selectable) pipeFit = tr("None");
         QList<QTableWidgetItem *> cells{
             roItem(itemName),
             roItem(capabilityText),
             roItem(fmtSize(bytes)),
+            roItem(pipeFit),
             roItem(status),
             roItem(assignedFunctions.isEmpty() ? tr("—") : assignedFunctions.join(QStringLiteral(", "))),
             roItem(provider),
@@ -1213,18 +1251,29 @@ void CatalogPage::populateCatalog()
             roItem(installationText)
         };
         for (int col = 0; col < cells.size(); ++col) {
-            if (!isInstalled && !isImport && !selectable) {
+            if (!isInstalled && !isImport && !selectable)
                 cells[col]->setForeground(QBrush(QColor(QStringLiteral("#64748b"))));
-            } else if (!isInstalled && tierColor == QStringLiteral("green") && col == 6) {
-                cells[col]->setForeground(QBrush(QColor(QStringLiteral("#34d399"))));
-            } else if (!isInstalled && tierColor == QStringLiteral("orange") && col == 6) {
-                cells[col]->setForeground(QBrush(QColor(QStringLiteral("#fb923c"))));
-            }
             if (col == 3) {
+                if (isInstalled || isImport)
+                    cells[col]->setForeground(QBrush(QColor(QStringLiteral("#38bdf8"))));
+                else if (tierColor == QStringLiteral("green"))
+                    cells[col]->setForeground(QBrush(QColor(QStringLiteral("#34d399"))));
+                else if (tierColor == QStringLiteral("orange"))
+                    cells[col]->setForeground(QBrush(QColor(QStringLiteral("#fbbf24"))));
+                else if (tierColor == QStringLiteral("red") || !selectable)
+                    cells[col]->setForeground(QBrush(QColor(QStringLiteral("#f87171"))));
+            } else if (col == 4) {
                 if (isInstalled) cells[col]->setForeground(QBrush(QColor(QStringLiteral("#38bdf8"))));
                 else if (installState == QStringLiteral("installing") || installState == QStringLiteral("cancelling"))
                     cells[col]->setForeground(QBrush(QColor(QStringLiteral("#fbbf24"))));
                 else if (installState == QStringLiteral("failed"))
+                    cells[col]->setForeground(QBrush(QColor(QStringLiteral("#f87171"))));
+            } else if (col == 7) {
+                if (!isInstalled && tierColor == QStringLiteral("green"))
+                    cells[col]->setForeground(QBrush(QColor(QStringLiteral("#34d399"))));
+                else if (!isInstalled && tierColor == QStringLiteral("orange"))
+                    cells[col]->setForeground(QBrush(QColor(QStringLiteral("#fbbf24"))));
+                else if (!isInstalled && tierColor == QStringLiteral("red"))
                     cells[col]->setForeground(QBrush(QColor(QStringLiteral("#f87171"))));
             }
             cells[col]->setToolTip(installMessage.isEmpty() ? detail : installMessage);
@@ -1239,7 +1288,7 @@ void CatalogPage::populateCatalog()
             progress->setTextVisible(true);
             progress->setFormat(pct > 0 ? tr("Downloading  %p%") : tr("Downloading…"));
             progress->setMaximumHeight(20);
-            catalogTable_->setCellWidget(row, 3, progress);
+            catalogTable_->setCellWidget(row, 4, progress);
         }
 
         const QString currentId = item.value(QStringLiteral("id")).toString();
