@@ -38,6 +38,7 @@ private:
     void connectInterface(const QString &name, QPushButton *button);
     void teardownInterface(const QString &name);
     void toggleDiagnostics();
+    void pollStagedRoutes(int remaining);
 
     CoreApiClient *api_ = nullptr;
 
