@@ -115,7 +115,7 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(homePage_, &HomePage::openCatalogRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(3);
-        if (pages_) pages_->setCurrentIndex(4);
+        if (pages_) pages_->setCurrentIndex(0);
     });
     connect(homePage_, &HomePage::openPipelinesRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(1);
@@ -128,7 +128,7 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(homePage_, &HomePage::openStorageRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(3);
-        if (pages_) pages_->setCurrentIndex(1);
+        if (pages_) pages_->setCurrentIndex(2);
     });
     connect(homePage_, &HomePage::openAdvancedRuntimeRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(3);
@@ -155,17 +155,17 @@ MainWindow::MainWindow(QWidget *parent)
         if (!coreConnected_ || !mainStack_ || mainStack_->currentIndex() != 3) return;
         if (modelsJobsPage_) modelsJobsPage_->setPollingActive(index == 5);
         switch (index) {
-        case 0: if (connectionsPage_) connectionsPage_->refresh(); break;
-        case 1: refreshStorage(); break;
-        case 2: refreshOverview(); break;
-        case 3:
+        case 0: if (catalogPage_) catalogPage_->refresh(); break;
+        case 1: if (connectionsPage_) connectionsPage_->refresh(); break;
+        case 2: refreshStorage(); break;
+        case 3: refreshOverview(); break;
+        case 4:
             apiClient_.getJson(QStringLiteral("providers"));
             apiClient_.getJson(QStringLiteral("connector-types"));
             apiClient_.getJson(QStringLiteral("backends"));
             apiClient_.getJson(QStringLiteral("connectors"));
             apiClient_.getJson(QStringLiteral("runtime"));
             break;
-        case 4: if (catalogPage_) catalogPage_->refresh(); break;
         case 5:
             if (modelsJobsPage_) modelsJobsPage_->refresh();
             break;
@@ -378,12 +378,12 @@ QWidget *MainWindow::buildAdvancedPage()
 
     pages_ = new QTabWidget(page);
     connectionsPage_ = new ConnectionsPage(&apiClient_, pages_);
+    catalogPage_ = new CatalogPage(&apiClient_, pages_);
+    pages_->addTab(catalogPage_, tr("Models & Tools"));
     pages_->addTab(connectionsPage_, tr("Connections"));
     pages_->addTab(buildStoragePage(), tr("Storage"));
     pages_->addTab(buildOverviewPage(), tr("Overview"));
     pages_->addTab(buildBackendsPage(), tr("Backends"));
-    catalogPage_ = new CatalogPage(&apiClient_, pages_);
-    pages_->addTab(catalogPage_, tr("Models & Tools"));
     modelsJobsPage_ = new ModelsJobsPage(&apiClient_, pages_);
     pages_->addTab(modelsJobsPage_, tr("Activity"));
     assignmentsPage_ = new AssignmentsPage(&apiClient_, pages_);
@@ -426,7 +426,7 @@ void MainWindow::setExpertMode(bool enabled)
 {
     if (pages_) {
         for (int tab = 0; tab < pages_->count(); ++tab) {
-            pages_->tabBar()->setTabVisible(tab, tab < 3 || enabled);
+            pages_->tabBar()->setTabVisible(tab, tab < 4 || enabled);
         }
         if (!enabled && pages_->currentIndex() >= 3) {
             pages_->setCurrentIndex(0);
@@ -479,17 +479,17 @@ void MainWindow::navigateTo(int sectionIndex)
     case 3:
         if (!pages_) break;
         switch (pages_->currentIndex()) {
-        case 0: if (connectionsPage_) connectionsPage_->refresh(); break;
-        case 1: refreshStorage(); break;
-        case 2: refreshOverview(); break;
-        case 3:
+        case 0: if (catalogPage_) catalogPage_->refresh(); break;
+        case 1: if (connectionsPage_) connectionsPage_->refresh(); break;
+        case 2: refreshStorage(); break;
+        case 3: refreshOverview(); break;
+        case 4:
             apiClient_.getJson(QStringLiteral("providers"));
             apiClient_.getJson(QStringLiteral("connector-types"));
             apiClient_.getJson(QStringLiteral("backends"));
             apiClient_.getJson(QStringLiteral("connectors"));
             apiClient_.getJson(QStringLiteral("runtime"));
             break;
-        case 4: if (catalogPage_) catalogPage_->refresh(); break;
         case 5:
             if (modelsJobsPage_) {
                 modelsJobsPage_->refresh();
