@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"romy/internal/advisor"
+	"romy/internal/capabilities"
 	"romy/internal/config"
 	"romy/internal/hardware"
 	"romy/internal/modelcatalog"
@@ -529,4 +530,93 @@ func (s *Service) RequireFreshArenaScorecard(ctx context.Context) error {
 		return fmt.Errorf("automatic configuration change refused: %s", reason)
 	}
 	return nil
+}
+
+func (s *Service) ApplyArenaScorecard(ctx context.Context, cardID string, selected map[string]string, approved bool) (map[string]config.Assignment, error) {
+	if !approved {
+		return nil, errors.New("approved=true is required before applying Arena recommendations")
+	}
+	if strings.TrimSpace(cardID) == "" || len(selected) == 0 {
+		return nil, errors.New("scorecard_id and at least one reviewed capability assignment are required")
+	}
+	status, err := s.ArenaReviewStatus(ctx)
+	if err != nil { return nil, err }
+	if status.State != "fresh" || status.LatestScorecard == nil {
+		return nil, fmt.Errorf("Arena apply refused: %s", status.Reason)
+	}
+	card := status.LatestScorecard
+	if card.ID != cardID {
+		return nil, fmt.Errorf("Arena apply refused: scorecard %q is not the latest accepted review", cardID)
+	}
+
+	candidateByID := make(map[string]ArenaCandidate, len(status.CurrentSnapshot.Candidates))
+	for _, candidate := range status.CurrentSnapshot.Candidates { candidateByID[candidate.ID] = candidate }
+
+	type pendingAssignment struct {
+		capabilityID string
+		candidate ArenaCandidate
+	}
+	pending := make([]pendingAssignment, 0, len(selected))
+	for capabilityID, candidateID := range selected {
+		recommended, exists := card.RecommendedAssignments[capabilityID]
+		if !exists || recommended != candidateID {
+			return nil, fmt.Errorf("Arena apply refused: %s is not the reviewed recommendation for %s", candidateID, capabilityID)
+		}
+		candidate, exists := candidateByID[candidateID]
+		if !exists {
+			return nil, fmt.Errorf("Arena apply refused: candidate %s is no longer installed in this hive snapshot", candidateID)
+		}
+		pending = append(pending, pendingAssignment{capabilityID: capabilityID, candidate: candidate})
+	}
+	sort.Slice(pending, func(i, j int) bool { return pending[i].capabilityID < pending[j].capabilityID })
+
+	// Validate every recommendation before writing any of them. The final
+	// config update is atomic, so a partial scorecard application cannot occur.
+	next := make(map[string]config.Assignment, len(pending))
+	now := time.Now().UTC()
+	for _, item := range pending {
+		capability, ok := capabilities.Get(item.capabilityID)
+		if !ok { return nil, fmt.Errorf("unknown Romy function %q", item.capabilityID) }
+		backend, ok := s.GetBackend(item.candidate.BackendID)
+		if !ok || !backend.Enabled || !s.IsManagedBackend(item.candidate.BackendID) {
+			return nil, fmt.Errorf("recommended pipe %q is no longer an enabled Romy-managed runtime", item.candidate.BackendID)
+		}
+		adapter, ok := s.providerAdapter(backend.Provider)
+		if !ok { return nil, fmt.Errorf("provider %q has no installed model adapter", backend.Provider) }
+		info := adapter.Info()
+		modalities := make(map[string]bool, len(info.Modalities))
+		for _, modality := range info.Modalities { modalities[strings.ToLower(modality)] = true }
+		for _, required := range capability.Modalities {
+			if !modalities[strings.ToLower(required)] {
+				return nil, fmt.Errorf("provider %q does not support %q required by %s", backend.Provider, required, item.capabilityID)
+			}
+		}
+		if err := adapter.ValidateModelID(item.candidate.ModelID); err != nil { return nil, err }
+		listCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		models, listErr := adapter.ListModels(listCtx, backend)
+		cancel()
+		if listErr != nil { return nil, fmt.Errorf("cannot re-verify model %q on %s: %w", item.candidate.ModelID, backend.Name, listErr) }
+		found := false
+		for _, model := range models {
+			if providerModelIDsEqual(adapter, model.Name, item.candidate.ModelID) || providerModelIDsEqual(adapter, model.Model, item.candidate.ModelID) {
+				found = true
+				break
+			}
+		}
+		if !found { return nil, fmt.Errorf("model %q is no longer installed on %s", item.candidate.ModelID, backend.Name) }
+		next[item.capabilityID] = config.Assignment{
+			BackendID: item.candidate.BackendID, Model: item.candidate.ModelID,
+			UpdatedAt: now, Source: "arena-scorecard:" + card.ID,
+		}
+	}
+
+	if err := s.Config.Update(func(cfg *config.Config) error {
+		for capabilityID, assignment := range next {
+			cfg.Assignments[capabilityID] = assignment
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("commit reviewed Arena assignments: %w", err)
+	}
+	return next, nil
 }
