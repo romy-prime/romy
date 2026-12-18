@@ -750,6 +750,16 @@ func (s *Service) installModelWithAutoAssign(id, model, autoAssignCap string, ap
 	if !approved {
 		return jobs.Job{}, errors.New("explicit user approval is required before downloading a model")
 	}
+	// An install may proceed on explicit approval, but an automatic capability
+	// assignment is a configuration change. Fail closed until an external Arena
+	// scorecard matches the current hive snapshot.
+	if strings.TrimSpace(autoAssignCap) != "" {
+		reviewCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if err := s.RequireFreshArenaScorecard(reviewCtx); err != nil {
+			return jobs.Job{}, err
+		}
+	}
 	b, ok := s.GetBackend(id)
 	if !ok {
 		return jobs.Job{}, fmt.Errorf("backend %q not found", id)
