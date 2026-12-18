@@ -208,7 +208,7 @@ func TestChatVideoPromptBuildsFluxFirstFrameForI2VOnly(t *testing.T) {
 		"prompt": "make me a short video of a golden-haired Viking placing a giant hammer beside an ancient ship's wheel and gripping it",
 	}
 	resp := requestJSON(t, handler, http.MethodPost, "/api/v1/pipelines/execute/stream", body)
-	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "Wan 2.1 I2V") {
+	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "Wan 2.1 image-to-video") {
 		t.Fatalf("I2V-only request did not create a Flux starting frame and route to Wan I2V: %d %s", resp.Code, resp.Body.String())
 	}
 	if promptCount.Load() < 2 {
