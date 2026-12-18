@@ -326,6 +326,7 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
 
     auto *detailGroup = new QGroupBox(tr("Selected model"), splitter);
     detailGroup_ = detailGroup;
+    if (initialView == 2) detailGroup_->hide();
     detailGroup->setMinimumWidth(360);
     auto *detailLayout = new QVBoxLayout(detailGroup);
     detailLayout->setSpacing(8);
@@ -479,6 +480,10 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
         }
     });
     setExpertMode(false);
+    if (initialView == 2) {
+        hideIncompatibleCheck_->hide();
+        refreshArenaReviewStatus();
+    }
 }
 
 void CatalogPage::setExpertMode(bool enabled)
@@ -1168,6 +1173,9 @@ void CatalogPage::populateCatalog()
             {QStringLiteral("installed_model"), installed},
             {QStringLiteral("compatibility"), result.value(QStringLiteral("compatibility")).toString()},
             {QStringLiteral("tier_color"), result.value(QStringLiteral("tier_color")).toString()},
+            {QStringLiteral("compatible_pipes_count"), result.value(QStringLiteral("compatible_pipes_count"))},
+            {QStringLiteral("total_pipes_count"), result.value(QStringLiteral("total_pipes_count"))},
+            {QStringLiteral("compatible_pipe_labels"), result.value(QStringLiteral("compatible_pipe_labels"))},
             {QStringLiteral("reason"), result.value(QStringLiteral("reason")).toString()},
             {QStringLiteral("library_result"), result}
         };
@@ -2262,7 +2270,7 @@ void CatalogPage::handleArenaResponse(const QString &endpoint, const QJsonObject
             .arg(usage.value(QStringLiteral("prompt_tokens")).toInt())
             .arg(usage.value(QStringLiteral("completion_tokens")).toInt()));
     arenaResultsView_->appendPlainText(answer.left(6000));
-    arenaResultsView_->appendPlainText(QString(72, QLatin1Char('—')));
+    arenaResultsView_->appendPlainText(QString(72, QLatin1Char('-')));
 
     ++arenaFinishedCalls_;
     arenaProgress_->setValue(arenaTotalCalls_ > 0 ? (arenaFinishedCalls_ * 100) / arenaTotalCalls_ : 0);
