@@ -122,14 +122,16 @@ MainWindow::MainWindow(QWidget *parent)
         if (createPages_) createPages_->setCurrentIndex(0);
     });
     connect(homePage_, &HomePage::openImportsRequested, this, [this]() {
+        if (expertModeCheck_ && !expertModeCheck_->isChecked()) expertModeCheck_->setChecked(true);
         if (navList_) navList_->setCurrentRow(3);
+        if (pages_) pages_->setCurrentIndex(7);
     });
     connect(homePage_, &HomePage::openStorageRequested, this, [this]() {
-        if (navList_) navList_->setCurrentRow(4);
+        if (navList_) navList_->setCurrentRow(3);
         if (pages_) pages_->setCurrentIndex(1);
     });
     connect(homePage_, &HomePage::openAdvancedRuntimeRequested, this, [this]() {
-        if (navList_) navList_->setCurrentRow(4);
+        if (navList_) navList_->setCurrentRow(3);
         if (pages_) pages_->setCurrentIndex(6);
     });
     connect(homePage_, &HomePage::setupWizardCompleted, this, [this]() {
@@ -140,8 +142,6 @@ MainWindow::MainWindow(QWidget *parent)
         if (navList_) navList_->setCurrentRow(1);
         if (createPages_) createPages_->setCurrentIndex(1);
     });
-    connect(catalogPage_, &CatalogPage::openInstalledModelsRequested,
-            this, &MainWindow::openInstalledModels);
     connect(modelsJobsPage_, &ModelsJobsPage::openCatalogRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(1);
         if (createPages_) createPages_->setCurrentIndex(1);
@@ -152,7 +152,7 @@ MainWindow::MainWindow(QWidget *parent)
             });
 
     connect(pages_, &QTabWidget::currentChanged, this, [this](int index) {
-        if (!coreConnected_ || !mainStack_ || mainStack_->currentIndex() != 4) return;
+        if (!coreConnected_ || !mainStack_ || mainStack_->currentIndex() != 3) return;
         if (modelsJobsPage_) modelsJobsPage_->setPollingActive(index == 4);
         switch (index) {
         case 0: if (connectionsPage_) connectionsPage_->refresh(); break;
@@ -170,6 +170,7 @@ MainWindow::MainWindow(QWidget *parent)
             break;
         case 5: if (assignmentsPage_) assignmentsPage_->refresh(); break;
         case 6: if (runtimePage_) runtimePage_->refresh(); break;
+        case 7: if (importsPage_) importsPage_->refresh(); break;
         default: break;
         }
     });
@@ -281,8 +282,7 @@ void MainWindow::buildUi()
     navList_->addItem(tr("Home"));
     navList_->addItem(tr("Create & Run"));
     navList_->addItem(tr("Knowledge"));
-    navList_->addItem(tr("Projects & Assets"));
-    navList_->addItem(tr("System & Connections"));
+        navList_->addItem(tr("System & Connections"));
     sideLayout->addWidget(navList_, 1);
 
     auto *openFaceBtn = new QPushButton(tr("Open Romy-Face ↗"), sidebar);
@@ -347,7 +347,6 @@ void MainWindow::buildUi()
     pipelinesPage_ = new PipelinesPage(&apiClient_, mainStack_);
     catalogPage_ = new CatalogPage(&apiClient_, mainStack_);
     memoryPage_ = new MemoryPage(&apiClient_, mainStack_);
-    importsPage_ = new ImportsPage(&apiClient_, mainStack_);
 
     mainStack_->addWidget(homePage_); // 0: Home
 
@@ -361,8 +360,7 @@ void MainWindow::buildUi()
         else if (index == 1 && catalogPage_) catalogPage_->refresh();
     });
     mainStack_->addWidget(memoryPage_); // 2: Knowledge
-    mainStack_->addWidget(importsPage_); // 3: Projects & Assets
-    mainStack_->addWidget(buildAdvancedPage()); // 4: System & Connections
+    mainStack_->addWidget(buildAdvancedPage()); // 3: System & Connections
 
     contentLayout->addWidget(mainStack_, 1);
 
@@ -386,34 +384,16 @@ QWidget *MainWindow::buildAdvancedPage()
     pages_->addTab(buildOverviewPage(), tr("Overview"));
     pages_->addTab(buildBackendsPage(), tr("Backends"));
     modelsJobsPage_ = new ModelsJobsPage(&apiClient_, pages_);
-    pages_->addTab(modelsJobsPage_, tr("Models & Jobs"));
+    pages_->addTab(modelsJobsPage_, tr("Jobs"));
     assignmentsPage_ = new AssignmentsPage(&apiClient_, pages_);
     pages_->addTab(assignmentsPage_, tr("Assignments"));
     runtimePage_ = new RuntimePage(&apiClient_, pages_);
     pages_->addTab(runtimePage_, tr("Runtimes"));
+    importsPage_ = new ImportsPage(&apiClient_, pages_);
+    pages_->addTab(importsPage_, tr("Imports & Ownership"));
     pages_->setCurrentIndex(0);
     layout->addWidget(pages_, 1);
     return page;
-}
-
-void MainWindow::openInstalledModels()
-{
-    if (expertModeCheck_ && !expertModeCheck_->isChecked()) {
-        expertModeCheck_->setChecked(true);
-    }
-    if (navList_) {
-        navList_->setCurrentRow(4);
-    }
-    if (pages_) {
-        pages_->setCurrentIndex(4);
-    }
-    if (modelsJobsPage_) {
-        modelsJobsPage_->showInstalledTab();
-        if (coreConnected_) {
-            modelsJobsPage_->refresh();
-            modelsJobsPage_->setPollingActive(true);
-        }
-    }
 }
 
 void MainWindow::openRomyFace()
@@ -497,9 +477,6 @@ void MainWindow::navigateTo(int sectionIndex)
         if (memoryPage_) memoryPage_->refresh();
         break;
     case 3:
-        if (importsPage_) importsPage_->refresh();
-        break;
-    case 4:
         if (!pages_) break;
         switch (pages_->currentIndex()) {
         case 0: if (connectionsPage_) connectionsPage_->refresh(); break;
@@ -520,6 +497,7 @@ void MainWindow::navigateTo(int sectionIndex)
             break;
         case 5: if (assignmentsPage_) assignmentsPage_->refresh(); break;
         case 6: if (runtimePage_) runtimePage_->refresh(); break;
+        case 7: if (importsPage_) importsPage_->refresh(); break;
         default: break;
         }
         break;

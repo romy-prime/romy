@@ -54,7 +54,6 @@ private:
     void checkCoreConnection();
     void refreshOverview();
     void refreshStorage();
-    void openInstalledModels();
 
     void refreshBackendTable();
     void refreshDiscoveredTable();

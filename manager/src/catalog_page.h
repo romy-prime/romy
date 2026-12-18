@@ -6,11 +6,12 @@
 #include <QJsonObject>
 #include <QWidget>
 
+#include <QStringList>
+
 class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
-class QSplitter;
 class QTableWidget;
 class QTimer;
 
@@ -23,9 +24,6 @@ public:
     void refresh();
     void setExpertMode(bool enabled);
 
-signals:
-    void openInstalledModelsRequested();
-
 private:
     void handleResponse(const QString &endpoint, const QJsonObject &response);
     void handleFailure(const QString &endpoint, const QString &message);
@@ -33,13 +31,14 @@ private:
     void populateCatalog();
     void populateTargetPipes();
     void updateActionButtons();
-    void updateLibraryButtons();
     void installSelectedItem();
     void cancelSelectedDownload();
     void requestCoachReview();
     void showCoachReviewDialog(const QJsonObject &review);
     void searchOllamaLibrary();
-    void installLibrarySelection();
+    void uninstallSelectedModel();
+    void refreshInstalledInventory();
+    void rebuildInstalledInventory();
     void dispatchNextReviewUninstall();
 
     struct PendingReviewUninstall
@@ -50,7 +49,6 @@ private:
     };
 
     QJsonObject selectedCatalogEntry() const;
-    QJsonObject selectedLibraryEntry() const;
 
     CoreApiClient *api_ = nullptr;
     QLabel *hardwareBanner_ = nullptr;
@@ -60,23 +58,25 @@ private:
     QLabel *targetPipeLabel_ = nullptr;
     QComboBox *targetPipeCombo_ = nullptr;
     QTableWidget *catalogTable_ = nullptr;
-    QSplitter *splitter_ = nullptr;
     QPushButton *installCatalogButton_ = nullptr;
     QPushButton *cancelDownloadButton_ = nullptr;
-    QPushButton *manageInstalledButton_ = nullptr;
+    QPushButton *uninstallCatalogButton_ = nullptr;
     QPushButton *coachReviewButton_ = nullptr;
 
-    QLineEdit *librarySearchEdit_ = nullptr;
-    QTableWidget *libraryTable_ = nullptr;
-    QPushButton *installLibraryButton_ = nullptr;
 
     QJsonObject hardwareProfile_;
     QJsonArray catalogItems_;
     QJsonArray visibleItems_;
     QJsonArray livePipes_;
     QJsonArray libraryResults_;
+    QJsonArray installedRows_;
+    QJsonArray modelInventoryBackends_;
+    QJsonArray backends_;
+    QJsonArray providers_;
     QTimer *installPollTimer_ = nullptr;
     QString pendingHighlightId_;
+    QString pendingDeleteBackendId_;
+    QString pendingDeleteModelId_;
     bool reopenReviewAfterUninstall_ = false;
     QList<PendingReviewUninstall> reviewUninstallQueue_;
     QStringList reviewUninstallErrors_;
