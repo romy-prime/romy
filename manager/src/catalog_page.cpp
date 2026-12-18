@@ -348,6 +348,33 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         }
         return;
     }
+
+    if (endpoint == QStringLiteral("models/catalog")) {
+        modelCatalogueEntries_ = response.value(QStringLiteral("catalogue")).toObject()
+            .value(QStringLiteral("entries")).toArray();
+        populateCatalog();
+        return;
+    }
+    if (endpoint == QStringLiteral("settings/model-storage")) {
+        modelStorageSettings_ = response.value(QStringLiteral("model_storage")).toObject();
+        const QString rootPath = modelStorageSettings_.value(QStringLiteral("root")).toObject()
+            .value(QStringLiteral("path")).toString(tr("not configured"));
+        const QJsonArray stores = modelStorageSettings_.value(QStringLiteral("stores")).toArray();
+        modelStoreSummaryLabel_->setText(tr("Managed model root: %1   ·   %2 provider store(s) configured")
+            .arg(rootPath).arg(stores.size()));
+        return;
+    }
+    if (endpoint == QStringLiteral("settings/model-storage/diagnostics")) {
+        const QJsonObject diagnostics = response.value(QStringLiteral("diagnostics")).toObject();
+        const QJsonObject root = diagnostics.value(QStringLiteral("root")).toObject();
+        const double available = root.value(QStringLiteral("available_bytes")).toDouble();
+        const double total = root.value(QStringLiteral("total_bytes")).toDouble();
+        if (available > 0.0 && total > 0.0) {
+            modelStoreSummaryLabel_->setText(modelStoreSummaryLabel_->text()
+                + tr("   ·   %1 free of %2").arg(fmtSize(available), fmtSize(total)));
+        }
+        return;
+    }
     if (endpoint == QStringLiteral("manage/imports/preview")) {
         localImportPreview_ = response.value(QStringLiteral("preview")).toObject();
         const bool safe = localImportPreview_.value(QStringLiteral("safe_to_import")).toBool();
@@ -539,99 +566,248 @@ void CatalogPage::populateCatalog()
         value = value.trimmed().toLower();
         if (value.startsWith(QStringLiteral("model:"))) value.remove(0, 6);
         if (value.startsWith(QStringLiteral("installed:"))) value.remove(0, 10);
+        if (value.endsWith(QStringLiteral(":latest"))) value.chop(7);
         return value;
     };
-    auto findInstalled = [&](const QStringList &ids) -> QJsonObject {
+    auto inferCategory = [](const QString &name, const QString &family) {
+        const QString value = (name + QLatin1Char(' ') + family).toLower();
+        if (value.contains(QStringLiteral("embed"))) return QStringLiteral("embeddings");
+        if (value.contains(QStringLiteral("vision")) || value.contains(QStringLiteral("-vl"))
+            || value.contains(QStringLiteral("image"))) return QStringLiteral("vision");
+        if (value.contains(QStringLiteral("coder")) || value.contains(QStringLiteral("code"))
+            || value.contains(QStringLiteral("devstral"))) return QStringLiteral("code");
+        if (value.contains(QStringLiteral("speech")) || value.contains(QStringLiteral("audio"))
+            || value.contains(QStringLiteral("whisper")) || value.contains(QStringLiteral("kokoro")))
+            return QStringLiteral("speech");
+        if (value.contains(QStringLiteral("stable-diffusion")) || value.contains(QStringLiteral("flux")))
+            return QStringLiteral("image");
+        return QStringLiteral("chat");
+    };
+    auto categoryLabel = [](const QString &value) {
+        if (value == QStringLiteral("code")) return QObject::tr("Coding");
+        if (value == QStringLiteral("image")) return QObject::tr("Image");
+        if (value == QStringLiteral("vision")) return QObject::tr("Vision");
+        if (value == QStringLiteral("speech")) return QObject::tr("Audio");
+        if (value == QStringLiteral("embeddings")) return QObject::tr("Knowledge");
+        return QObject::tr("Chat");
+    };
+    auto installedFor = [&](const QString &backendId, const QString &modelId) -> QJsonObject {
         for (const QJsonValue &value : installedRows_) {
             const QJsonObject installed = value.toObject();
+            const QString id = installed.value(QStringLiteral("model_id")).toString();
+            const QStringList consumers = [&]() {
+                QStringList out;
+                for (const QJsonValue &v : installed.value(QStringLiteral("consumer_backend_ids")).toArray())
+                    out.append(v.toString());
+                if (out.isEmpty() && !installed.value(QStringLiteral("delete_backend_id")).toString().isEmpty())
+                    out.append(installed.value(QStringLiteral("delete_backend_id")).toString());
+                return out;
+            }();
+            const bool backendMatches = backendId.isEmpty() || consumers.contains(backendId)
+                || installed.value(QStringLiteral("delete_backend_id")).toString() == backendId;
+            if (backendMatches && normalize(id) == normalize(modelId)) return installed;
+        }
+        return {};
+    };
+    auto findInstalled = [&](const QString &provider, const QStringList &ids) -> QJsonObject {
+        for (const QJsonValue &value : installedRows_) {
+            const QJsonObject installed = value.toObject();
+            if (!provider.isEmpty()
+                && installed.value(QStringLiteral("provider")).toString().compare(provider, Qt::CaseInsensitive) != 0)
+                continue;
             const QString modelId = normalize(installed.value(QStringLiteral("model_id")).toString());
             for (const QString &id : ids) {
                 const QString candidate = normalize(id);
                 if (!candidate.isEmpty() && (candidate == modelId
-                    || candidate == normalize(modelId + QStringLiteral(":latest"))
-                    || normalize(candidate + QStringLiteral(":latest")) == modelId)) {
-                    return installed;
-                }
+                    || candidate == normalize(modelId + QStringLiteral(":latest")))) return installed;
             }
         }
         return {};
     };
-    auto inferredCategory = [](const QString &name, const QString &family) {
-        const QString value = (name + QLatin1Char(' ') + family).toLower();
-        if (value.contains(QStringLiteral("embed"))) return QStringLiteral("embeddings");
-        if (value.contains(QStringLiteral("vision")) || value.contains(QStringLiteral("vl"))
-            || value.contains(QStringLiteral("image"))) return QStringLiteral("vision");
-        if (value.contains(QStringLiteral("coder")) || value.contains(QStringLiteral("code"))
-            || value.contains(QStringLiteral("devstral"))) return QStringLiteral("code");
-        if (value.contains(QStringLiteral("speech")) || value.contains(QStringLiteral("audio"))) return QStringLiteral("speech");
-        return QStringLiteral("chat");
+    auto candidateMatchesArtifact = [&](const QJsonObject &candidate, const QJsonObject &artifact) {
+        const QJsonObject item = candidate.value(QStringLiteral("item")).toObject();
+        const QString provider = item.value(QStringLiteral("provider")).toString().toLower();
+        const QStringList ids{
+            item.value(QStringLiteral("install_ref")).toString(),
+            item.value(QStringLiteral("name")).toString(),
+            item.value(QStringLiteral("id")).toString()
+        };
+        bool providerSeen = provider.isEmpty();
+        for (const QJsonValue &p : artifact.value(QStringLiteral("providers")).toArray()) {
+            if (p.toString().compare(provider, Qt::CaseInsensitive) == 0) providerSeen = true;
+        }
+        const QString singleProvider = artifact.value(QStringLiteral("provider")).toString();
+        if (!singleProvider.isEmpty() && singleProvider.compare(provider, Qt::CaseInsensitive) == 0)
+            providerSeen = true;
+        if (!providerSeen) return false;
+        for (const QJsonValue &installValue : artifact.value(QStringLiteral("installations")).toArray()) {
+            const QJsonObject install = installValue.toObject();
+            if (!provider.isEmpty() && install.value(QStringLiteral("provider")).toString()
+                    .compare(provider, Qt::CaseInsensitive) != 0) continue;
+            const QString modelId = normalize(install.value(QStringLiteral("model_id")).toString());
+            for (const QString &id : ids) {
+                if (!id.isEmpty() && normalize(id) == modelId) return true;
+            }
+        }
+        return false;
     };
 
     QJsonArray merged;
     QSet<QString> representedInstalled;
-    QSet<QString> seenIds;
 
+    // Core's provider-neutral catalogue is authoritative for installed artifact
+    // identity: exact digest + format, with all managed installations retained.
+    for (const QJsonValue &entryValue : modelCatalogueEntries_) {
+        const QJsonObject model = entryValue.toObject();
+        const QString modelName = model.value(QStringLiteral("name")).toString();
+        const QString family = model.value(QStringLiteral("family")).toString();
+        const QJsonArray artifacts = model.value(QStringLiteral("artifacts")).toArray();
+        for (int ai = 0; ai < artifacts.size(); ++ai) {
+            const QJsonObject artifact = artifacts.at(ai).toObject();
+            const QJsonArray installations = artifact.value(QStringLiteral("installations")).toArray();
+            if (installations.isEmpty()) continue;
+
+            QJsonObject selectedInstalled;
+            for (const QJsonValue &installValue : installations) {
+                const QJsonObject install = installValue.toObject();
+                const QJsonObject match = installedFor(
+                    install.value(QStringLiteral("backend_id")).toString(),
+                    install.value(QStringLiteral("model_id")).toString());
+                if (!match.isEmpty()) {
+                    selectedInstalled = match;
+                    representedInstalled.insert(match.value(QStringLiteral("key")).toString());
+                    break;
+                }
+            }
+
+            const QString provider = artifact.value(QStringLiteral("provider")).toString(
+                artifact.value(QStringLiteral("providers")).toArray().isEmpty()
+                    ? QString() : artifact.value(QStringLiteral("providers")).toArray().first().toString());
+            const QJsonObject firstInstall = installations.first().toObject();
+            const QString modelId = firstInstall.value(QStringLiteral("model_id")).toString();
+            const QString artifactId = model.value(QStringLiteral("id")).toString()
+                + QStringLiteral(":") + artifact.value(QStringLiteral("digest")).toString()
+                + QStringLiteral(":") + artifact.value(QStringLiteral("format")).toString()
+                + QStringLiteral(":") + QString::number(ai);
+            const QString description = QStringList{
+                family,
+                artifact.value(QStringLiteral("format")).toString(),
+                artifact.value(QStringLiteral("parameter_size")).toString(),
+                artifact.value(QStringLiteral("quantization")).toString()
+            }.filter([](const QString &v) { return !v.trimmed().isEmpty(); }).join(QStringLiteral(" · "));
+
+            QJsonObject item{
+                {QStringLiteral("id"), QStringLiteral("artifact:") + artifactId},
+                {QStringLiteral("name"), modelName.isEmpty() ? modelId : modelName},
+                {QStringLiteral("kind"), QStringLiteral("model")},
+                {QStringLiteral("category"), inferCategory(modelName, family)},
+                {QStringLiteral("provider"), provider},
+                {QStringLiteral("install_ref"), modelId},
+                {QStringLiteral("weight_bytes"), artifact.value(QStringLiteral("size_bytes")).toDouble()},
+                {QStringLiteral("description"), description}
+            };
+            merged.append(QJsonObject{
+                {QStringLiteral("item"), item},
+                {QStringLiteral("source"), QStringLiteral("installed")},
+                {QStringLiteral("selectable"), false},
+                {QStringLiteral("already_installed"), true},
+                {QStringLiteral("installed_model"), selectedInstalled},
+                {QStringLiteral("installations"), installations},
+                {QStringLiteral("artifact"), artifact},
+                {QStringLiteral("catalogue_model"), model},
+                {QStringLiteral("reason"), description}
+            });
+        }
+    }
+
+    // Add downloadable model definitions to the same catalogue. If the exact
+    // provider/model reference is already installed, attach its recommendation
+    // and compatibility information to that existing model row.
     for (const QJsonValue &value : catalogItems_) {
-        QJsonObject entry = value.toObject();
-        const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
+        QJsonObject candidate = value.toObject();
+        const QJsonObject item = candidate.value(QStringLiteral("item")).toObject();
+        if (item.value(QStringLiteral("kind")).toString() != QStringLiteral("model")) continue;
+        const QString provider = item.value(QStringLiteral("provider")).toString();
         const QStringList ids{
-            item.value(QStringLiteral("id")).toString(),
             item.value(QStringLiteral("install_ref")).toString(),
-            item.value(QStringLiteral("name")).toString()
+            item.value(QStringLiteral("name")).toString(),
+            item.value(QStringLiteral("id")).toString()
         };
-        const QJsonObject installed = findInstalled(ids);
+
+        int matchingRow = -1;
+        for (int i = 0; i < merged.size(); ++i) {
+            const QJsonObject existing = merged.at(i).toObject();
+            if (candidateMatchesArtifact(candidate, existing.value(QStringLiteral("artifact")).toObject())) {
+                matchingRow = i;
+                break;
+            }
+        }
+        if (matchingRow >= 0) {
+            QJsonObject existing = merged.at(matchingRow).toObject();
+            existing.insert(QStringLiteral("catalog_item"), item);
+            existing.insert(QStringLiteral("catalog_fit"), candidate);
+            merged.replace(matchingRow, existing);
+            continue;
+        }
+
+        const QJsonObject installed = findInstalled(provider, ids);
         if (!installed.isEmpty()) {
-            entry.insert(QStringLiteral("already_installed"), true);
-            entry.insert(QStringLiteral("installed_model"), installed);
+            candidate.insert(QStringLiteral("already_installed"), true);
+            candidate.insert(QStringLiteral("installed_model"), installed);
             representedInstalled.insert(installed.value(QStringLiteral("key")).toString());
         }
-        entry.insert(QStringLiteral("source"), QStringLiteral("curated"));
-        const QString normalizedId = normalize(item.value(QStringLiteral("id")).toString());
-        if (!normalizedId.isEmpty()) seenIds.insert(normalizedId);
-        merged.append(entry);
+        candidate.insert(QStringLiteral("source"), QStringLiteral("curated"));
+        merged.append(candidate);
     }
 
     for (const QJsonValue &value : libraryResults_) {
         const QJsonObject result = value.toObject();
         const QString name = result.value(QStringLiteral("name")).toString();
-        const QString normalizedId = normalize(name);
-        const QJsonObject installed = findInstalled({name});
-        if (installed.isEmpty() && seenIds.contains(normalizedId)) continue;
-
+        if (name.trimmed().isEmpty()) continue;
         const QJsonObject item{
             {QStringLiteral("id"), QStringLiteral("model:") + name},
             {QStringLiteral("install_ref"), QStringLiteral("model:") + name},
             {QStringLiteral("name"), name},
             {QStringLiteral("kind"), QStringLiteral("model")},
-            {QStringLiteral("category"), inferredCategory(name, QString())},
+            {QStringLiteral("category"), inferCategory(name, QString())},
             {QStringLiteral("provider"), QStringLiteral("ollama")},
             {QStringLiteral("description"), result.value(QStringLiteral("summary")).toString()},
-            {QStringLiteral("weight_bytes"), static_cast<double>(result.value(QStringLiteral("estimated_bytes")).toDouble())},
+            {QStringLiteral("weight_bytes"), result.value(QStringLiteral("estimated_bytes")).toDouble()},
             {QStringLiteral("auto_installable"), true}
         };
+        const QJsonObject installed = findInstalled(QStringLiteral("ollama"), {name, QStringLiteral("model:") + name});
+        bool exists = false;
+        for (const QJsonValue &entryValue : merged) {
+            const QJsonObject entry = entryValue.toObject();
+            const QJsonObject existingItem = entry.value(QStringLiteral("item")).toObject();
+            if (existingItem.value(QStringLiteral("provider")).toString() == QStringLiteral("ollama")
+                && normalize(existingItem.value(QStringLiteral("install_ref")).toString()) == normalize(name)) {
+                exists = true;
+                break;
+            }
+        }
+        if (exists) continue;
         QJsonObject entry{
             {QStringLiteral("item"), item},
             {QStringLiteral("source"), QStringLiteral("ollama_library")},
             {QStringLiteral("selectable"), result.value(QStringLiteral("supported")).toBool(true)},
-            {QStringLiteral("already_installed"), !installed.isEmpty() || result.value(QStringLiteral("already_installed")).toBool()},
+            {QStringLiteral("already_installed"), !installed.isEmpty()},
+            {QStringLiteral("installed_model"), installed},
             {QStringLiteral("compatibility"), result.value(QStringLiteral("compatibility")).toString()},
             {QStringLiteral("tier_color"), result.value(QStringLiteral("tier_color")).toString()},
             {QStringLiteral("reason"), result.value(QStringLiteral("reason")).toString()},
             {QStringLiteral("library_result"), result}
         };
-        if (!installed.isEmpty()) {
-            entry.insert(QStringLiteral("installed_model"), installed);
-            representedInstalled.insert(installed.value(QStringLiteral("key")).toString());
-        }
         merged.append(entry);
-        seenIds.insert(normalizedId);
+        if (!installed.isEmpty()) representedInstalled.insert(installed.value(QStringLiteral("key")).toString());
     }
 
+    // Fallback entries protect visibility if a backend inventory is available
+    // before the provider-neutral snapshot has finished loading.
     for (const QJsonValue &value : installedRows_) {
         const QJsonObject installed = value.toObject();
         const QString key = installed.value(QStringLiteral("key")).toString();
         if (representedInstalled.contains(key)) continue;
-
         const QString name = installed.value(QStringLiteral("name")).toString(
             installed.value(QStringLiteral("model_id")).toString());
         const QString family = installed.value(QStringLiteral("family")).toString();
@@ -639,10 +815,11 @@ void CatalogPage::populateCatalog()
             {QStringLiteral("id"), QStringLiteral("installed:") + installed.value(QStringLiteral("model_id")).toString()},
             {QStringLiteral("name"), name},
             {QStringLiteral("kind"), QStringLiteral("model")},
-            {QStringLiteral("category"), inferredCategory(name, family)},
+            {QStringLiteral("category"), inferCategory(name, family)},
             {QStringLiteral("provider"), installed.value(QStringLiteral("provider")).toString()},
+            {QStringLiteral("install_ref"), installed.value(QStringLiteral("model_id")).toString()},
             {QStringLiteral("weight_bytes"), installed.value(QStringLiteral("size_bytes")).toDouble()},
-            {QStringLiteral("description"), tr("Installed model · %1").arg(family)}
+            {QStringLiteral("description"), family}
         };
         merged.append(QJsonObject{
             {QStringLiteral("item"), item},
@@ -654,8 +831,7 @@ void CatalogPage::populateCatalog()
         });
     }
 
-    // Imported local resources stay in this list with their copy/verification
-    // state. A retained source can only be removed after Core verifies its copy.
+    // Imported per-model copies remain visible beside downloaded artifacts.
     for (const QJsonValue &importValue : importRecords_) {
         const QJsonObject imported = importValue.toObject();
         const QString importId = imported.value(QStringLiteral("id")).toString();
@@ -663,10 +839,10 @@ void CatalogPage::populateCatalog()
         const QString sourcePath = imported.value(QStringLiteral("source_path")).toString();
         const QString destinationPath = imported.value(QStringLiteral("destination_path")).toString();
         const QString name = sourcePath.section(QLatin1Char('/'), -1);
-        QJsonObject item{
+        const QJsonObject item{
             {QStringLiteral("id"), QStringLiteral("import:") + importId},
             {QStringLiteral("name"), name.isEmpty() ? importId : name},
-            {QStringLiteral("kind"), QStringLiteral("Local Import")},
+            {QStringLiteral("kind"), QStringLiteral("model")},
             {QStringLiteral("category"), QStringLiteral("import")},
             {QStringLiteral("provider"), imported.value(QStringLiteral("provider")).toString()},
             {QStringLiteral("weight_bytes"), imported.value(QStringLiteral("source_size_bytes")).toDouble()},
@@ -683,38 +859,6 @@ void CatalogPage::populateCatalog()
         });
     }
 
-    // Compute pipes are first-class rows in this same resource list. Their
-    // start/stop actions live in the same row context menu as model install,
-    // removal and function assignment.
-    for (const QJsonValue &pipeValue : livePipes_) {
-        const QJsonObject pipe = pipeValue.toObject();
-        const QString backendId = pipe.value(QStringLiteral("backend_id")).toString();
-        if (backendId.isEmpty()) continue;
-        const QString name = pipe.value(QStringLiteral("display_label")).toString(
-            pipe.value(QStringLiteral("name")).toString(backendId));
-        QJsonObject item{
-            {QStringLiteral("id"), QStringLiteral("runtime:") + backendId},
-            {QStringLiteral("name"), name},
-            {QStringLiteral("kind"), QStringLiteral("Compute Pipe")},
-            {QStringLiteral("category"), QStringLiteral("runtime")},
-            {QStringLiteral("provider"), pipe.value(QStringLiteral("provider")).toString()},
-            {QStringLiteral("backend_id"), backendId},
-            {QStringLiteral("compute_tag"), pipe.value(QStringLiteral("compute_tag")).toString()},
-            {QStringLiteral("pipelines"), pipe.value(QStringLiteral("supported_pipelines")).toArray()},
-            {QStringLiteral("description"), tr("%1 · %2").arg(
-                pipe.value(QStringLiteral("state")).toString(),
-                pipe.value(QStringLiteral("compute_tag")).toString())}
-        };
-        merged.append(QJsonObject{
-            {QStringLiteral("item"), item},
-            {QStringLiteral("source"), QStringLiteral("runtime")},
-            {QStringLiteral("selectable"), false},
-            {QStringLiteral("already_installed"), false},
-            {QStringLiteral("live_pipe"), pipe},
-            {QStringLiteral("reason"), pipe.value(QStringLiteral("state")).toString()}
-        });
-    }
-
     visibleItems_ = QJsonArray();
     catalogTable_->setRowCount(0);
     int restoreRow = -1;
@@ -727,22 +871,20 @@ void CatalogPage::populateCatalog()
         const QString itemName = item.value(QStringLiteral("name")).toString();
         const QString provider = item.value(QStringLiteral("provider")).toString();
         const QString itemCategory = item.value(QStringLiteral("category")).toString();
-        const QJsonObject installed = entry.value(QStringLiteral("installed_model")).toObject();
         if (!category.isEmpty() && itemCategory != category) continue;
 
+        const QJsonObject installed = entry.value(QStringLiteral("installed_model")).toObject();
+        const QString family = installed.value(QStringLiteral("family")).toString(
+            entry.value(QStringLiteral("catalogue_model")).toObject().value(QStringLiteral("family")).toString());
+        const QString description = item.value(QStringLiteral("description")).toString();
         const QString detail = entry.value(QStringLiteral("reason")).toString();
-        const QString installedDetail = installed.isEmpty() ? QString() :
-            installed.value(QStringLiteral("provider")).toString() + QStringLiteral(" · ")
-            + installed.value(QStringLiteral("consumer_pipes")).toString() + QStringLiteral(" · ")
-            + installed.value(QStringLiteral("store_path")).toString();
         const QString haystack = (itemName + QLatin1Char(' ') + provider + QLatin1Char(' ')
-            + item.value(QStringLiteral("description")).toString() + QLatin1Char(' ')
-            + itemCategory + QLatin1Char(' ') + detail + QLatin1Char(' ') + installedDetail
-            + QLatin1Char(' ') + installed.value(QStringLiteral("family")).toString()).toLower();
+            + description + QLatin1Char(' ') + family + QLatin1Char(' ')
+            + itemCategory + QLatin1Char(' ') + detail + QLatin1Char(' ')
+            + installed.value(QStringLiteral("store_path")).toString()).toLower();
         if (!needle.isEmpty()) {
             bool matches = true;
-            const QStringList tokens = needle.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-            for (const QString &token : tokens) {
+            for (const QString &token : needle.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
                 if (!haystack.contains(token)) { matches = false; break; }
             }
             if (!matches) continue;
@@ -752,191 +894,128 @@ void CatalogPage::populateCatalog()
         const int row = catalogTable_->rowCount();
         catalogTable_->insertRow(row);
 
-        const bool isRuntime = entry.value(QStringLiteral("source")).toString() == QStringLiteral("runtime");
         const bool isImport = entry.value(QStringLiteral("source")).toString() == QStringLiteral("import");
-        const QJsonObject livePipe = entry.value(QStringLiteral("live_pipe")).toObject();
         const bool isInstalled = entry.value(QStringLiteral("already_installed")).toBool();
         const QString installState = entry.value(QStringLiteral("install_state")).toString();
         const bool selectable = entry.value(QStringLiteral("selectable")).toBool();
         const QString tierColor = entry.value(QStringLiteral("tier_color")).toString();
         const double bytes = item.value(QStringLiteral("weight_bytes")).toDouble(
             installed.value(QStringLiteral("size_bytes")).toDouble());
-        const QString compatibility = isRuntime
-            ? (livePipe.value(QStringLiteral("managed")).toBool() ? tr("Romy-managed") : tr("External · read-only"))
-            : isImport ? tr("Local file copy")
+        const QString compatibility = isImport ? tr("Imported copy")
             : isInstalled ? tr("Installed") :
-                entry.value(QStringLiteral("compatibility")).toString(selectable ? tr("Compatible") : tr("Won't run here"));
-        QString bestPipe = isRuntime
-            ? item.value(QStringLiteral("compute_tag")).toString()
-            : entry.value(QStringLiteral("best_pipe_label")).toString();
-        if (isInstalled && !installed.value(QStringLiteral("consumer_pipes")).toString().isEmpty()) {
-            bestPipe = installed.value(QStringLiteral("consumer_pipes")).toString();
-        }
-
-        auto normalizeModel = [](QString value) {
-            value = value.trimmed().toLower();
-            if (value.startsWith(QStringLiteral("model:"))) value.remove(0, 6);
-            if (value.startsWith(QStringLiteral("installed:"))) value.remove(0, 10);
-            if (value.endsWith(QStringLiteral(":latest"))) value.chop(7);
-            return value;
-        };
-        const QString modelRef = !installed.value(QStringLiteral("model_id")).toString().isEmpty()
-            ? installed.value(QStringLiteral("model_id")).toString()
-            : item.value(QStringLiteral("install_ref")).toString(item.value(QStringLiteral("id")).toString());
-        QStringList readyPipelines;
-        for (const QJsonValue &pairValue : pipelinePairings_) {
-            const QJsonObject pair = pairValue.toObject();
-            if (!pair.value(QStringLiteral("suitable")).toBool()) continue;
-            if (normalizeModel(pair.value(QStringLiteral("model")).toString()) != normalizeModel(modelRef)) continue;
-            const QString pipelineName = pair.value(QStringLiteral("pipeline_name")).toString(
-                pair.value(QStringLiteral("pipeline_id")).toString());
-            if (!pipelineName.isEmpty() && !readyPipelines.contains(pipelineName)) readyPipelines.append(pipelineName);
-        }
-        QStringList declaredPipelines;
-        for (const QJsonValue &pipelineValue : item.value(QStringLiteral("pipelines")).toArray()) {
-            const QString pipelineId = pipelineValue.toString();
-            for (const QJsonValue &evalValue : pipelineEvaluations_) {
-                const QJsonObject eval = evalValue.toObject();
-                const QJsonObject definition = eval.value(QStringLiteral("pipeline")).toObject();
-                if (definition.value(QStringLiteral("id")).toString() == pipelineId) {
-                    const QString pipelineName = definition.value(QStringLiteral("name")).toString(pipelineId);
-                    if (!declaredPipelines.contains(pipelineName)) declaredPipelines.append(pipelineName);
-                    break;
-                }
-            }
-        }
-        if (isRuntime) {
-            declaredPipelines.clear();
-            for (const QJsonValue &pipelineValue : item.value(QStringLiteral("pipelines")).toArray()) {
-                const QString pipelineId = pipelineValue.toString();
-                for (const QJsonValue &evalValue : pipelineEvaluations_) {
-                    const QJsonObject definition = evalValue.toObject().value(QStringLiteral("pipeline")).toObject();
-                    if (definition.value(QStringLiteral("id")).toString() == pipelineId) {
-                        const QString pipelineName = definition.value(QStringLiteral("name")).toString(pipelineId);
-                        if (!declaredPipelines.contains(pipelineName)) declaredPipelines.append(pipelineName);
-                        break;
-                    }
-                }
-            }
-        }
-        const QString pipelineText = !readyPipelines.isEmpty()
-            ? tr("Ready: %1").arg(readyPipelines.join(QStringLiteral(", ")))
-            : !declaredPipelines.isEmpty()
-                ? tr("Supports: %1").arg(declaredPipelines.join(QStringLiteral(", ")))
-                : tr("No verified pipeline fit yet");
-
-        QStringList assignedFunctions;
-        const QString installedBackend = installed.value(QStringLiteral("delete_backend_id")).toString();
-        for (const QJsonValue &capValue : functionCapabilities_) {
-            const QJsonObject cap = capValue.toObject();
-            const QString capabilityId = cap.value(QStringLiteral("id")).toString();
-            const QJsonObject assignment = assignments_.value(capabilityId).toObject();
-            if (normalizeModel(assignment.value(QStringLiteral("model")).toString())
-                != normalizeModel(installed.value(QStringLiteral("model_id")).toString())) continue;
-            const QString assignedBackend = assignment.value(QStringLiteral("backend_id")).toString();
-            if (!installedBackend.isEmpty() && !assignedBackend.isEmpty()
-                && assignedBackend != installedBackend) continue;
-            assignedFunctions.append(cap.value(QStringLiteral("name")).toString(capabilityId));
-        }
+            entry.value(QStringLiteral("compatibility")).toString(selectable ? tr("Compatible") : tr("Unavailable"));
+        const QString installMessage = entry.value(QStringLiteral("install_message")).toString();
 
         QString status;
         if (isImport) {
             const QString importStatus = entry.value(QStringLiteral("import_record")).toObject()
                 .value(QStringLiteral("status")).toString();
             status = importStatus == QStringLiteral("verified_retained")
-                ? tr("Verified · source retained")
-                : importStatus == QStringLiteral("queued") || importStatus == QStringLiteral("copying")
-                    || importStatus == QStringLiteral("verifying")
-                    ? tr("Importing · %1").arg(importStatus)
+                ? tr("Verified · original retained")
+                : importStatus == QStringLiteral("source_removed")
+                    ? tr("Migrated · original removed")
                     : tr("Import · %1").arg(importStatus);
-        } else if (isRuntime) {
-            const QString runtimeState = livePipe.value(QStringLiteral("state")).toString();
-            status = !livePipe.value(QStringLiteral("enabled")).toBool()
-                ? tr("Disabled")
-                : runtimeState == QStringLiteral("running") ? tr("Running")
-                : runtimeState == QStringLiteral("external") ? tr("External")
-                : tr("Stopped");
         } else if (isInstalled) {
             status = installed.value(QStringLiteral("can_delete")).toBool()
-                ? tr("Installed · managed") : tr("Installed · protected");
+                ? tr("Installed") : tr("In use");
         } else if (installState == QStringLiteral("installing")) {
-            const int percent = qRound(entry.value(QStringLiteral("install_progress")).toDouble());
-            status = percent > 0 ? tr("Downloading · %1%").arg(percent) : tr("Downloading");
+            status = tr("Downloading");
         } else if (installState == QStringLiteral("cancelling")) {
             status = tr("Cancelling");
         } else if (installState == QStringLiteral("failed")) {
-            status = tr("Failed · retry available");
+            status = tr("Failed · retry");
         } else {
-            status = selectable ? tr("Available") : tr("Not compatible with detected hardware");
-        }
-        QString reason = isImport
-            ? item.value(QStringLiteral("description")).toString() + QStringLiteral(" · ")
-                + entry.value(QStringLiteral("reason")).toString()
-            : isRuntime ? item.value(QStringLiteral("description")).toString()
-            : detail;
-        if (isInstalled) {
-            reason = installed.value(QStringLiteral("family")).toString();
-            if (!installed.value(QStringLiteral("store_path")).toString().isEmpty()) {
-                reason += QStringLiteral(" · ") + installed.value(QStringLiteral("store_path")).toString();
-            }
-            const QString installMessage = entry.value(QStringLiteral("install_message")).toString();
-            if (!installMessage.isEmpty()) reason += QStringLiteral(" · ") + installMessage;
+            status = selectable ? tr("Available") : tr("Incompatible");
         }
 
+        QStringList assignedFunctions;
+        const QString installedModel = installed.value(QStringLiteral("model_id")).toString(
+            item.value(QStringLiteral("install_ref")).toString());
+        const QString installedBackend = installed.value(QStringLiteral("delete_backend_id")).toString();
+        for (const QJsonValue &capValue : functionCapabilities_) {
+            const QJsonObject cap = capValue.toObject();
+            const QString id = cap.value(QStringLiteral("id")).toString();
+            const QJsonObject assignment = assignments_.value(id).toObject();
+            if (normalize(assignment.value(QStringLiteral("model")).toString()) != normalize(installedModel))
+                continue;
+            if (!installedBackend.isEmpty()
+                && assignment.value(QStringLiteral("backend_id")).toString() != installedBackend)
+                continue;
+            assignedFunctions.append(cap.value(QStringLiteral("name")).toString(id));
+        }
+
+        const QString capabilityText = categoryLabel(itemCategory);
+        const QString installationText = installed.value(QStringLiteral("consumer_pipes")).toString().isEmpty()
+            ? installed.value(QStringLiteral("store_label")).toString()
+            : installed.value(QStringLiteral("consumer_pipes")).toString();
         QList<QTableWidgetItem *> cells{
             roItem(itemName),
-            roItem(pipelineText),
+            roItem(capabilityText),
+            roItem(fmtSize(bytes)),
+            roItem(status),
             roItem(assignedFunctions.isEmpty() ? tr("—") : assignedFunctions.join(QStringLiteral(", "))),
             roItem(provider),
-            roItem(fmtSize(bytes)),
-            roItem(compatibility),
-            roItem(bestPipe.isEmpty() ? tr("—") : bestPipe),
-            roItem(status),
-            roItem(reason)
+            roItem(compatibility + (detail.isEmpty() ? QString() : QStringLiteral(" · ") + detail)),
+            roItem(installationText)
         };
         for (int col = 0; col < cells.size(); ++col) {
-            if (!isRuntime && !isInstalled && (!selectable || tierColor == QStringLiteral("red"))) {
-                cells[col]->setForeground(QBrush(QColor(col == 5 ? QStringLiteral("#f87171") : QStringLiteral("#64748b"))));
-            } else if (!isRuntime && !isInstalled && tierColor == QStringLiteral("green") && col == 5) {
+            if (!isInstalled && !isImport && !selectable) {
+                cells[col]->setForeground(QBrush(QColor(QStringLiteral("#64748b"))));
+            } else if (!isInstalled && tierColor == QStringLiteral("green") && col == 6) {
                 cells[col]->setForeground(QBrush(QColor(QStringLiteral("#34d399"))));
-            } else if (!isRuntime && !isInstalled && tierColor == QStringLiteral("orange") && col == 5) {
+            } else if (!isInstalled && tierColor == QStringLiteral("orange") && col == 6) {
                 cells[col]->setForeground(QBrush(QColor(QStringLiteral("#fb923c"))));
             }
-            if (col == 7) {
-                if (isRuntime) {
-                    cells[col]->setForeground(QBrush(QColor(
-                        status == tr("Running") ? QStringLiteral("#34d399")
-                                                : QStringLiteral("#fbbf24"))));
-                }
+            if (col == 3) {
                 if (isInstalled) cells[col]->setForeground(QBrush(QColor(QStringLiteral("#38bdf8"))));
                 else if (installState == QStringLiteral("installing") || installState == QStringLiteral("cancelling"))
                     cells[col]->setForeground(QBrush(QColor(QStringLiteral("#fbbf24"))));
                 else if (installState == QStringLiteral("failed"))
                     cells[col]->setForeground(QBrush(QColor(QStringLiteral("#f87171"))));
             }
-            cells[col]->setToolTip(reason);
+            cells[col]->setToolTip(installMessage.isEmpty() ? detail : installMessage);
             catalogTable_->setItem(row, col, cells[col]);
         }
 
-        if (item.value(QStringLiteral("id")).toString() == previousId) restoreRow = row;
-        const QString id = item.value(QStringLiteral("id")).toString().toLower();
-        const QString installRef = item.value(QStringLiteral("install_ref")).toString().toLower();
-        if (!highlight.isEmpty() && (id == highlight || installRef == highlight
-            || id == highlight + QStringLiteral(":latest")
-            || QStringLiteral("model:") + installRef == highlight)) {
-            highlightRow = row;
+        if (installState == QStringLiteral("installing") || installState == QStringLiteral("cancelling")) {
+            auto *progress = new QProgressBar(catalogTable_);
+            progress->setRange(0, 100);
+            const int pct = qBound(0, qRound(entry.value(QStringLiteral("install_progress")).toDouble()), 100);
+            progress->setValue(pct);
+            progress->setTextVisible(true);
+            progress->setFormat(pct > 0 ? tr("Downloading  %p%") : tr("Downloading…"));
+            progress->setMaximumHeight(20);
+            catalogTable_->setCellWidget(row, 3, progress);
         }
+
+        const QString currentId = item.value(QStringLiteral("id")).toString();
+        if (currentId == previousId) restoreRow = row;
+        const QString idLower = currentId.toLower();
+        const QString installRef = item.value(QStringLiteral("install_ref")).toString().toLower();
+        if (!highlight.isEmpty() && (idLower == highlight || installRef == highlight
+            || idLower == highlight + QStringLiteral(":latest")
+            || (QStringLiteral("model:") + installRef) == highlight)) highlightRow = row;
     }
 
     if (highlightRow >= 0 && highlightRow < catalogTable_->rowCount()) {
         catalogTable_->selectRow(highlightRow);
-        if (auto *item = catalogTable_->item(highlightRow, 0))
-            catalogTable_->scrollToItem(item, QAbstractItemView::PositionAtCenter);
+        catalogTable_->scrollToItem(catalogTable_->item(highlightRow, 0), QAbstractItemView::PositionAtCenter);
         pendingHighlightId_.clear();
     } else if (restoreRow >= 0 && restoreRow < catalogTable_->rowCount()) {
         catalogTable_->selectRow(restoreRow);
+    } else if (catalogTable_->rowCount() > 0) {
+        catalogTable_->selectRow(0);
     }
-    updateActionButtons();
+
+    const int installedCount = [&]() {
+        int count = 0;
+        for (const QJsonValue &v : visibleItems_)
+            if (v.toObject().value(QStringLiteral("already_installed")).toBool()) ++count;
+        return count;
+    }();
+    statusLabel_->setText(tr("%1 models in view · %2 installed · %3 curated/downloadable · %4 imported copies")
+        .arg(visibleItems_.size()).arg(installedCount).arg(catalogItems_.size()).arg(importRecords_.size()));
+    updateDetailPanel();
 }
 
 QJsonObject CatalogPage::selectedCatalogEntry() const
