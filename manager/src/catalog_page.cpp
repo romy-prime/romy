@@ -92,16 +92,12 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     filterEdit_->setClearButtonEnabled(true);
     filterEdit_->setPlaceholderText(tr("Find models or tools… press Enter to search the live library"));
 
-    targetPipeLabel_ = new QLabel(tr("Install via:"), this);
-    targetPipeCombo_ = new QComboBox(this);
     auto *refreshBtn = new QPushButton(tr("Refresh"), this);
     auto *importLocalBtn = new QPushButton(tr("Import from disk…"), this);
     importLocalBtn->setToolTip(tr("Preview and safely copy a local GGUF or checkpoint into Romy's managed store."));
 
     controls->addWidget(categoryCombo_);
     controls->addWidget(filterEdit_, 1);
-    controls->addWidget(targetPipeLabel_);
-    controls->addWidget(targetPipeCombo_);
     controls->addWidget(importLocalBtn);
     controls->addWidget(refreshBtn);
     layout->addLayout(controls);
@@ -225,11 +221,43 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
             remove->setEnabled(installed.value(QStringLiteral("can_delete")).toBool());
             connect(remove, &QAction::triggered, this, &CatalogPage::uninstallSelectedModel);
         } else {
-            QAction *install = menu.addAction(tr("Install %1…").arg(name));
             const bool autoInstallable = item.value(QStringLiteral("auto_installable")).toBool()
                 || entry.value(QStringLiteral("source")).toString() == QStringLiteral("ollama_library");
-            install->setEnabled(entry.value(QStringLiteral("selectable")).toBool() && autoInstallable);
-            connect(install, &QAction::triggered, this, &CatalogPage::installSelectedItem);
+            QMenu *installMenu = menu.addMenu(tr("Install %1 via…").arg(name));
+            installMenu->setEnabled(entry.value(QStringLiteral("selectable")).toBool() && autoInstallable);
+
+            const QString bestPipeId = entry.value(QStringLiteral("best_pipe_id")).toString();
+            const QString bestPipeLabel = entry.value(QStringLiteral("best_pipe_label")).toString();
+            QAction *automatic = installMenu->addAction(bestPipeLabel.isEmpty()
+                ? tr("Automatic · let Romy choose the best fit")
+                : tr("Best fit · %1").arg(bestPipeLabel));
+            connect(automatic, &QAction::triggered, this, [this, bestPipeId]() {
+                installSelectedItem(bestPipeId);
+            });
+
+            bool hasProviderTarget = false;
+            for (const QJsonValue &pipeValue : livePipes_) {
+                const QJsonObject pipe = pipeValue.toObject();
+                if (!pipe.value(QStringLiteral("managed")).toBool()
+                    || !pipe.value(QStringLiteral("enabled")).toBool()
+                    || pipe.value(QStringLiteral("provider")).toString().compare(
+                        item.value(QStringLiteral("provider")).toString(), Qt::CaseInsensitive) != 0) {
+                    continue;
+                }
+                hasProviderTarget = true;
+                const QString backendId = pipe.value(QStringLiteral("backend_id")).toString();
+                if (backendId.isEmpty() || backendId == bestPipeId) continue;
+                const QString label = pipe.value(QStringLiteral("display_label")).toString(
+                    pipe.value(QStringLiteral("name")).toString(backendId));
+                QAction *via = installMenu->addAction(tr("%1").arg(label));
+                connect(via, &QAction::triggered, this, [this, backendId]() {
+                    installSelectedItem(backendId);
+                });
+            }
+            if (!hasProviderTarget && item.value(QStringLiteral("provider")).toString() == QStringLiteral("ollama")) {
+                QAction *noTarget = installMenu->addAction(tr("No enabled Romy-managed Ollama pipe"));
+                noTarget->setEnabled(false);
+            }
         }
 
         if (!isRuntime && !isImport) {
@@ -433,8 +461,7 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         pipelinePairings_ = matrix.value(QStringLiteral("pairings")).toArray();
         const QJsonArray pipes = matrix.value(QStringLiteral("live_pipes")).toArray();
         if (!pipes.isEmpty()) livePipes_ = pipes;
-        populateTargetPipes();
-        populateCatalog();
+            populateCatalog();
         return;
     }
     if (endpoint == QStringLiteral("models/assignments")) {
@@ -451,7 +478,6 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
     if (endpoint == QStringLiteral("advisor/setup")) {
         livePipes_ = response.value(QStringLiteral("setup")).toObject()
                          .value(QStringLiteral("live_pipes")).toArray();
-        populateTargetPipes();
         return;
     }
     if (endpoint == QStringLiteral("providers")) {
@@ -555,29 +581,6 @@ void CatalogPage::handleFailure(const QString &endpoint, const QString &message)
             QMessageBox::warning(this, tr("Model & Tool Catalog"), message);
         }
     }
-}
-
-void CatalogPage::populateTargetPipes()
-{
-    const QString prev = targetPipeCombo_->currentData().toString();
-    targetPipeCombo_->clear();
-    for (const QJsonValue &v : livePipes_) {
-        const QJsonObject p = v.toObject();
-        if (!p.value(QStringLiteral("managed")).toBool() || !p.value(QStringLiteral("enabled")).toBool()) {
-            continue;
-        }
-        if (p.value(QStringLiteral("provider")).toString() != QStringLiteral("ollama")) {
-            continue;
-        }
-        targetPipeCombo_->addItem(
-            p.value(QStringLiteral("display_label")).toString(p.value(QStringLiteral("name")).toString()),
-            p.value(QStringLiteral("backend_id")).toString());
-    }
-    const int idx = targetPipeCombo_->findData(prev);
-    if (idx >= 0) {
-        targetPipeCombo_->setCurrentIndex(idx);
-    }
-    updateActionButtons();
 }
 
 void CatalogPage::populateCatalog()
@@ -1245,7 +1248,7 @@ void CatalogPage::clearModelAssignment(const QString &capabilityId)
     statusLabel_->setText(tr("Removing the %1 assignment…").arg(capabilityName));
 }
 
-void CatalogPage::installSelectedItem()
+void CatalogPage::installSelectedItem(const QString &requestedBackendId)
 {
     if (!api_) return;
     const QJsonObject entry = selectedCatalogEntry();
@@ -1255,7 +1258,8 @@ void CatalogPage::installSelectedItem()
     const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
     const QString source = entry.value(QStringLiteral("source")).toString();
     const QString name = item.value(QStringLiteral("name")).toString().trimmed();
-    const QString backendId = targetPipeCombo_->currentData().toString();
+    QString backendId = requestedBackendId.trimmed();
+    if (backendId.isEmpty()) backendId = entry.value(QStringLiteral("best_pipe_id")).toString();
     if (name.isEmpty()) return;
 
     const auto answer = QMessageBox::question(
