@@ -416,18 +416,29 @@ func (s *Service) StartAgentJob(req AgentRunRequest) (jobs.Job, error) {
 	}
 	input, err := json.Marshal(req)
 	if err != nil { return jobs.Job{}, err }
+	s.pullsMu.Lock()
+	if s.closing {
+		s.pullsMu.Unlock()
+		return jobs.Job{}, errors.New("Romy Core is shutting down; agent execution was not started")
+	}
 	job, err := s.Jobs.Create(jobs.Job{
 		Type: "agent.run", Name: "Romy agent: " + goal,
 		Message: "Queued for Think / Know / Act / Verify / Learn",
 		Input: input,
 	})
-	if err != nil { return jobs.Job{}, err }
+	if err != nil {
+		s.pullsMu.Unlock()
+		return jobs.Job{}, err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-	s.pullsMu.Lock()
-	if s.pullCancels == nil { s.pullCancels = make(map[string]context.CancelFunc) }
+	if s.pullCancels == nil {
+		s.pullCancels = make(map[string]context.CancelFunc)
+	}
+	s.pullWG.Add(1)
 	s.pullCancels[job.ID] = cancel
 	s.pullsMu.Unlock()
 	go func() {
+		defer s.pullWG.Done()
 		defer func() {
 			cancel()
 			s.pullsMu.Lock()
