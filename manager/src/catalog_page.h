@@ -79,6 +79,7 @@ private:
 
 
     QJsonObject hardwareProfile_;
+    QJsonObject modelStorageSettings_;
     QJsonArray catalogItems_;
     QJsonArray modelCatalogueEntries_;
     QJsonArray visibleItems_;
