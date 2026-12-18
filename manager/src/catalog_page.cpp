@@ -421,11 +421,6 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         refreshInstalledInventory();
         return;
     }
-    if (endpoint.startsWith(QStringLiteral("ownership/runtimes/"))) {
-        statusLabel_->setText(tr("Ownership verification failed: %1").arg(message));
-        QMessageBox::warning(this, tr("Ownership verification failed"), message);
-        return;
-    }
     if (endpoint.startsWith(QStringLiteral("runtime/providers/"))) {
         statusLabel_->setText(tr("Compute pipe operation accepted. Refreshing live status…"));
         api_->getJson(QStringLiteral("advisor/setup"));
@@ -519,6 +514,11 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
 
 void CatalogPage::handleFailure(const QString &endpoint, const QString &message)
 {
+    if (endpoint.startsWith(QStringLiteral("ownership/runtimes/"))) {
+        statusLabel_->setText(tr("Ownership verification failed: %1").arg(message));
+        QMessageBox::warning(this, tr("Ownership verification failed"), message);
+        return;
+    }
     if (endpoint == QStringLiteral("manage/imports/preview")
         || endpoint == QStringLiteral("manage/imports")
         || endpoint.endsWith(QStringLiteral("/remove-source"))) {
