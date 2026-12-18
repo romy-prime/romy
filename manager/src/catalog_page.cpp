@@ -661,15 +661,21 @@ void CatalogPage::populateCatalog()
         const int row = catalogTable_->rowCount();
         catalogTable_->insertRow(row);
 
+        const bool isRuntime = entry.value(QStringLiteral("source")).toString() == QStringLiteral("runtime");
+        const QJsonObject livePipe = entry.value(QStringLiteral("live_pipe")).toObject();
         const bool isInstalled = entry.value(QStringLiteral("already_installed")).toBool();
         const QString installState = entry.value(QStringLiteral("install_state")).toString();
         const bool selectable = entry.value(QStringLiteral("selectable")).toBool();
         const QString tierColor = entry.value(QStringLiteral("tier_color")).toString();
         const double bytes = item.value(QStringLiteral("weight_bytes")).toDouble(
             installed.value(QStringLiteral("size_bytes")).toDouble());
-        const QString compatibility = isInstalled ? tr("Installed") :
-            entry.value(QStringLiteral("compatibility")).toString(selectable ? tr("Compatible") : tr("Won't run here"));
-        QString bestPipe = entry.value(QStringLiteral("best_pipe_label")).toString();
+        const QString compatibility = isRuntime
+            ? (livePipe.value(QStringLiteral("managed")).toBool() ? tr("Romy-managed") : tr("External · read-only"))
+            : isInstalled ? tr("Installed") :
+                entry.value(QStringLiteral("compatibility")).toString(selectable ? tr("Compatible") : tr("Won't run here"));
+        QString bestPipe = isRuntime
+            ? item.value(QStringLiteral("compute_tag")).toString()
+            : entry.value(QStringLiteral("best_pipe_label")).toString();
         if (isInstalled && !installed.value(QStringLiteral("consumer_pipes")).toString().isEmpty()) {
             bestPipe = installed.value(QStringLiteral("consumer_pipes")).toString();
         }
@@ -706,6 +712,20 @@ void CatalogPage::populateCatalog()
                 }
             }
         }
+        if (isRuntime) {
+            declaredPipelines.clear();
+            for (const QJsonValue &pipelineValue : item.value(QStringLiteral("pipelines")).toArray()) {
+                const QString pipelineId = pipelineValue.toString();
+                for (const QJsonValue &evalValue : pipelineEvaluations_) {
+                    const QJsonObject definition = evalValue.toObject().value(QStringLiteral("pipeline")).toObject();
+                    if (definition.value(QStringLiteral("id")).toString() == pipelineId) {
+                        const QString pipelineName = definition.value(QStringLiteral("name")).toString(pipelineId);
+                        if (!declaredPipelines.contains(pipelineName)) declaredPipelines.append(pipelineName);
+                        break;
+                    }
+                }
+            }
+        }
         const QString pipelineText = !readyPipelines.isEmpty()
             ? tr("Ready: %1").arg(readyPipelines.join(QStringLiteral(", ")))
             : !declaredPipelines.isEmpty()
@@ -727,7 +747,14 @@ void CatalogPage::populateCatalog()
         }
 
         QString status;
-        if (isInstalled) {
+        if (isRuntime) {
+            const QString runtimeState = livePipe.value(QStringLiteral("state")).toString();
+            status = !livePipe.value(QStringLiteral("enabled")).toBool()
+                ? tr("Disabled")
+                : runtimeState == QStringLiteral("running") ? tr("Running")
+                : runtimeState == QStringLiteral("external") ? tr("External")
+                : tr("Stopped");
+        } else if (isInstalled) {
             status = installed.value(QStringLiteral("can_delete")).toBool()
                 ? tr("Installed · managed") : tr("Installed · protected");
         } else if (installState == QStringLiteral("installing")) {
@@ -740,7 +767,9 @@ void CatalogPage::populateCatalog()
         } else {
             status = selectable ? tr("Available") : tr("Not compatible with detected hardware");
         }
-        QString reason = detail;
+        QString reason = isRuntime
+            ? item.value(QStringLiteral("description")).toString()
+            : detail;
         if (isInstalled) {
             reason = installed.value(QStringLiteral("family")).toString();
             if (!installed.value(QStringLiteral("store_path")).toString().isEmpty()) {
@@ -762,14 +791,19 @@ void CatalogPage::populateCatalog()
             roItem(reason)
         };
         for (int col = 0; col < cells.size(); ++col) {
-            if (!isInstalled && (!selectable || tierColor == QStringLiteral("red"))) {
+            if (!isRuntime && !isInstalled && (!selectable || tierColor == QStringLiteral("red"))) {
                 cells[col]->setForeground(QBrush(QColor(col == 5 ? QStringLiteral("#f87171") : QStringLiteral("#64748b"))));
-            } else if (!isInstalled && tierColor == QStringLiteral("green") && col == 5) {
+            } else if (!isRuntime && !isInstalled && tierColor == QStringLiteral("green") && col == 5) {
                 cells[col]->setForeground(QBrush(QColor(QStringLiteral("#34d399"))));
-            } else if (!isInstalled && tierColor == QStringLiteral("orange") && col == 5) {
+            } else if (!isRuntime && !isInstalled && tierColor == QStringLiteral("orange") && col == 5) {
                 cells[col]->setForeground(QBrush(QColor(QStringLiteral("#fb923c"))));
             }
             if (col == 7) {
+                if (isRuntime) {
+                    cells[col]->setForeground(QBrush(QColor(
+                        status == tr("Running") ? QStringLiteral("#34d399")
+                                                : QStringLiteral("#fbbf24"))));
+                }
                 if (isInstalled) cells[col]->setForeground(QBrush(QColor(QStringLiteral("#38bdf8"))));
                 else if (installState == QStringLiteral("installing") || installState == QStringLiteral("cancelling"))
                     cells[col]->setForeground(QBrush(QColor(QStringLiteral("#fbbf24"))));
@@ -817,8 +851,17 @@ void CatalogPage::updateActionButtons()
     }
     const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
     const QString name = item.value(QStringLiteral("name")).toString();
+    const QString source = entry.value(QStringLiteral("source")).toString();
     const QString state = entry.value(QStringLiteral("install_state")).toString();
-    if (state == QStringLiteral("installing") || state == QStringLiteral("cancelling")) {
+    if (source == QStringLiteral("runtime")) {
+        const QJsonObject pipe = entry.value(QStringLiteral("live_pipe")).toObject();
+        statusLabel_->setText(tr("%1 · %2. Right-click the row to start or stop this Romy-managed compute pipe.")
+            .arg(name, pipe.value(QStringLiteral("state")).toString()));
+        if (!pipe.value(QStringLiteral("managed")).toBool()) {
+            statusLabel_->setText(tr("%1 is externally managed and is read-only in Romy.")
+                .arg(name));
+        }
+    } else if (state == QStringLiteral("installing") || state == QStringLiteral("cancelling")) {
         statusLabel_->setText(tr("%1 · %2. Right-click to cancel or inspect available actions.")
                                   .arg(name, state));
     } else if (entry.value(QStringLiteral("already_installed")).toBool()) {
