@@ -741,7 +741,8 @@ func (s *Service) ImportArenaScorecard(ctx context.Context, card ArenaScorecard,
 	}
 	registeredRuns := make(map[string]ArenaStoredRun, len(runEvidence))
 	usedRuns := make(map[string]bool, len(runEvidence))
-	for _, reference := range runEvidence {
+	for i := range runEvidence {
+		reference := runEvidence[i]
 		if strings.TrimSpace(reference.RunID) == "" || strings.TrimSpace(reference.EvidenceDigest) == "" {
 			return ArenaScorecard{}, errors.New("each scorecard run_evidence entry requires run_id and evidence_digest")
 		}
@@ -755,6 +756,11 @@ func (s *Service) ImportArenaScorecard(ctx context.Context, card ArenaScorecard,
 		}
 		if registeredRun.EvidenceDigest != reference.EvidenceDigest {
 			return ArenaScorecard{}, fmt.Errorf("evidence digest for Arena run %q does not match the prompts and responses registered by Core", reference.RunID)
+		}
+		if reference.Role == "" && len(card.RunEvidence) == 0 {
+			// Populate the role for the single-run shorthand.
+			reference.Role = registeredRun.Role
+			runEvidence[i].Role = registeredRun.Role
 		}
 		if registeredRun.SnapshotID != reference.SnapshotID ||
 			registeredRun.SnapshotFingerprint != reference.SnapshotFingerprint ||
