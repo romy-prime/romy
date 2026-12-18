@@ -88,8 +88,8 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
     setWindowTitle(tr("Romy Manager"));
-    setMinimumSize(960, 640);
-    resize(1180, 760);
+    setMinimumSize(1280, 760);
+    resize(1500, 920);
 
     applyTheme();
     buildUi();
@@ -182,24 +182,52 @@ MainWindow::MainWindow(QWidget *parent)
 void MainWindow::applyTheme()
 {
     setStyleSheet(QStringLiteral(
-        "QMainWindow, QWidget { background-color: #17191e; color: #e7e9ee; font-size: 13px; }"
-        "QFrame#sidebar { background-color: #202329; border-right: 1px solid #3b414b; }"
-        "QFrame#connCard { background-color: #272c33; border: 1px solid #454c57; border-radius: 9px; }"
-        "QLabel#brandTitle { font-size: 16px; font-weight: 700; color: #f2f3f6; }"
-        "QLabel#brandSub { font-size: 11px; color: #a6adb8; }"
-        "QLabel#heroTitle { font-size: 15px; font-weight: 700; color: #b79aff; }"
-        "QLabel#pageSubtitle { color: #a6adb8; font-size: 12px; }"
-        "QLabel#inlineWarning { background-color: rgba(245, 158, 11, 0.12); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 7px; padding: 6px 10px; font-size: 12px; }"
+        "QMainWindow, QWidget { background-color: #0b1020; color: #e6edf8; font-size: 15px; }"
+        "QFrame#sidebar { background-color: #11182c; border-right: 1px solid #243150; }"
+        "QFrame#connCard { background-color: #151e35; border: 1px solid #33456e; border-radius: 12px; }"
+        "QFrame#surfaceCard, QFrame#routeCard, QFrame#profileCard, QFrame#emptyStateCard { background-color: #151e35; border: 1px solid #2a3b5c; border-radius: 12px; }"
+        "QFrame#routeCard { background-color: #111a2f; border-left: 3px solid #38bdf8; }"
+        "QFrame#profileCard { background-color: #111a2f; }"
+        "QFrame#poolHero { background-color: #142440; border: 1px solid #31517b; border-left: 5px solid #38bdf8; border-radius: 13px; }"
+        "QFrame#adminCard { background-color: #142238; border: 1px solid #2a4568; border-left: 4px solid #34d399; border-radius: 12px; }"
+        "QFrame#wireGuardDropZone { background-color: #101c33; border: 2px dashed #3978ad; border-radius: 11px; }"
+        "QFrame#wireGuardDropZone[dragActive='true'] { background-color: #183555; border-color: #38bdf8; }"
+        "QLabel#brandTitle { font-size: 17px; font-weight: 700; color: #f1f5fb; }"
+        "QLabel#brandSub { font-size: 13px; color: #93a4c3; }"
+        "QLabel#pageTitle { font-size: 25px; font-weight: 750; color: #f1f5fb; }"
+        "QLabel#heroTitle { font-size: 21px; font-weight: 750; color: #e8f4ff; }"
+        "QLabel#sectionTitle { font-size: 17px; font-weight: 700; color: #e6edf8; }"
+        "QLabel#profileTitle { font-size: 15px; font-weight: 700; color: #f1f5fb; }"
+        "QLabel#routeName { font-size: 17px; font-weight: 750; color: #f1f5fb; }"
+        "QLabel#eyebrow { color: #7dd3fc; font-size: 12px; font-weight: 800; letter-spacing: 1.2px; }"
+        "QLabel#dropTitle { color: #d7efff; font-size: 17px; font-weight: 700; }"
+        "QLabel#heroSummary { color: #c5d8ef; font-size: 15px; }"
+        "QLabel#routeDetail { color: #c5d8ef; font-size: 14px; }"
+        "QLabel#mutedText, QLabel#pageSubtitle { color: #a6b7d3; font-size: 14px; }"
+        "QLabel#adminSummary, QLabel#statusGoodText { color: #6ee7b7; font-size: 15px; font-weight: 650; }"
+        "QLabel#statusWarnText { color: #fcd34d; font-size: 15px; font-weight: 650; }"
+        "QLabel#inlineWarning { background-color: rgba(251, 191, 36, 0.12); color: #fcd34d; border: 1px solid rgba(251, 191, 36, 0.35); border-radius: 8px; padding: 9px 12px; font-size: 14px; }"
+        "QLabel#connectionStatus { background: #111a2f; color: #93c5fd; border: 1px solid #2a4568; border-radius: 8px; padding: 7px 12px; font-size: 14px; }"
+        "QLabel#connectionStatus[state='error'] { background: rgba(248, 113, 113, 0.12); color: #fca5a5; border-color: rgba(248, 113, 113, 0.42); }"
+        "QLabel#pillOk { background: rgba(52, 211, 153, 0.13); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.36); border-radius: 14px; font-size: 12px; font-weight: 800; }"
+        "QLabel#pillWarn { background: rgba(251, 191, 36, 0.13); color: #fcd34d; border: 1px solid rgba(251, 191, 36, 0.38); border-radius: 14px; font-size: 12px; font-weight: 800; }"
+        "QLabel#pillInfo { background: rgba(56, 189, 248, 0.12); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.36); border-radius: 14px; font-size: 12px; font-weight: 800; }"
+        "QLabel#pillPurple { background: rgba(167, 139, 250, 0.13); color: #c4b5fd; border: 1px solid rgba(167, 139, 250, 0.36); border-radius: 14px; font-size: 12px; font-weight: 800; }"
+        "QLabel#pillBlue { background: rgba(56, 189, 248, 0.12); color: #bae6fd; border: 1px solid rgba(56, 189, 248, 0.36); border-radius: 14px; font-size: 12px; font-weight: 800; }"
+        "QLabel#pillNeutral { background: #1b2942; color: #b3c3dc; border: 1px solid #344766; border-radius: 14px; font-size: 12px; font-weight: 800; }"
+        "QToolButton#disclosureButton { background: transparent; color: #9ecdf1; border: none; padding: 7px 2px; text-align: left; font-weight: 700; }"
         "QListWidget#navList { background: transparent; border: none; outline: none; padding: 3px; }"
-        "QListWidget#navList::item { padding: 10px 12px; margin: 2px 0; border-radius: 8px; color: #c4c9d1; font-weight: 600; }"
+        "QListWidget#navList::item { padding: 12px 14px; margin: 3px 0; border-radius: 9px; color: #c5d1e3; font-weight: 600; font-size: 14px; }"
         "QListWidget#navList::item:hover { background-color: #30353e; color: #f4f5f7; }"
         "QListWidget#navList::item:selected { background-color: rgba(139, 92, 246, 0.18); color: #d7c8ff; border: 1px solid rgba(167, 139, 250, 0.42); }"
         "QGroupBox { background-color: #24282f; border: 1px solid #3b414b; border-radius: 9px; margin-top: 10px; padding: 10px 10px 8px 10px; font-weight: 600; color: #f0f1f4; }"
         "QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 10px; padding: 0 6px; color: #aeb5c0; font-size: 12px; }"
-        "QPushButton { background-color: #30353e; color: #eef0f3; border: 1px solid #505864; border-radius: 7px; padding: 7px 12px; font-weight: 600; }"
+        "QPushButton { background-color: #1c2b45; color: #e6edf8; border: 1px solid #385278; border-radius: 8px; padding: 10px 15px; min-height: 38px; font-size: 14px; font-weight: 650; }"
         "QPushButton:hover:enabled { border-color: #a78bfa; background-color: #3a3d49; }"
         "QPushButton:disabled { color: #777f8b; background-color: #24282f; border-color: #3b414b; }"
-        "QPushButton#primaryBtn { background-color: #6d42c5; border-color: #9772e8; color: #ffffff; }"
+        "QPushButton#primaryBtn { background-color: #6d4bd1; border-color: #a78bfa; color: #ffffff; }"
+        "QPushButton#secondaryBtn { background-color: #1b3150; color: #d8eaff; border: 1px solid #42658f; }"
+        "QPushButton#dangerTextBtn { background: transparent; color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.35); }"
         "QPushButton#primaryBtn:hover:enabled { background-color: #7c52d7; }"
         "QPushButton#dangerBtn { background-color: rgba(239, 68, 68, 0.15); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.45); }"
         "QPushButton#dangerBtn:hover:enabled { background-color: rgba(239, 68, 68, 0.28); color: #fef2f2; border-color: #f87171; }"
@@ -208,9 +236,9 @@ void MainWindow::applyTheme()
         "QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus { border-color: #a78bfa; }"
         "QTableWidget { background-color: #1c2026; alternate-background-color: #242930; gridline-color: #3b414b; border: 1px solid #3b414b; border-radius: 7px; selection-background-color: rgba(139, 92, 246, 0.25); selection-color: #ffffff; }"
         "QTableWidget::item { padding: 4px 7px; }"
-        "QHeaderView::section { background-color: #30353e; color: #b8bec8; padding: 6px 8px; border: none; border-right: 1px solid #1c2026; font-weight: 600; font-size: 12px; }"
+        "QHeaderView::section { background-color: #1b2942; color: #c4d3e8; padding: 9px 11px; border: none; border-right: 1px solid #0b1020; font-weight: 650; font-size: 14px; }"
         "QTabWidget::pane { border: 1px solid #3b414b; border-radius: 8px; background-color: #1c2026; }"
-        "QTabBar::tab { background-color: #252a31; color: #aeb5c0; padding: 8px 13px; margin-right: 3px; border-top-left-radius: 7px; border-top-right-radius: 7px; font-weight: 600; }"
+        "QTabBar::tab { background-color: #111a2e; color: #b3c3dc; padding: 11px 18px; margin-right: 4px; border-top-left-radius: 8px; border-top-right-radius: 8px; font-size: 14px; font-weight: 650; }"
         "QTabBar::tab:selected { background-color: #35313f; color: #d7c8ff; border-bottom: 2px solid #9b7be8; }"
         "QSplitter::handle { background-color: #3b414b; border-radius: 3px; }"
         "QSplitter::handle:hover { background-color: #8b5cf6; }"
@@ -679,12 +707,28 @@ QWidget *MainWindow::buildBackendsPage()
 QWidget *MainWindow::buildStoragePage()
 {
     auto *page = new QWidget(pages_);
-    auto *layout = new QVBoxLayout(page);
-    auto *tabs = new QTabWidget(page);
-    tabs->addTab(buildStorageLocationsPage(), tr("Locations"));
-    tabs->addTab(buildModelStoragePage(), tr("Model storage"));
-    tabs->addTab(buildKnowledgeStoragePage(), tr("Knowledge Library"));
-    layout->addWidget(tabs);
+    auto *outer = new QVBoxLayout(page);
+    outer->setContentsMargins(0, 0, 0, 0);
+
+    auto *scroll = new QScrollArea(page);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    auto *content = new QWidget(scroll);
+    auto *layout = new QVBoxLayout(content);
+    layout->setContentsMargins(12, 12, 12, 18);
+    layout->setSpacing(18);
+
+    auto *intro = new QLabel(
+        tr("Choose where Romy keeps working files and model data. These settings change path references only; they never move or delete existing data."),
+        content);
+    intro->setObjectName(QStringLiteral("pageSubtitle"));
+    intro->setWordWrap(true);
+    layout->addWidget(intro);
+    layout->addWidget(buildStorageLocationsPage());
+    layout->addWidget(buildModelStoragePage());
+    layout->addStretch(1);
+    scroll->setWidget(content);
+    outer->addWidget(scroll);
     return page;
 }
 
