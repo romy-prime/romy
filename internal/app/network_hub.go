@@ -69,15 +69,15 @@ func (s *Service) NetworkHubStatus(ctx context.Context) NetworkHubStatus {
 			break
 		}
 	}
-	out.IPv4Routes = networkCommandLines(ctx, "ip", "-4", "route", "show", "table", "all", &out.Notes)
-	out.IPv4Rules = networkCommandLines(ctx, "ip", "-4", "rule", "show", &out.Notes)
+	out.IPv4Routes = networkCommandLines(ctx, "ip", "-4", "route", "show", "table", "all")
+	out.IPv4Rules = networkCommandLines(ctx, "ip", "-4", "rule", "show")
 	if out.AdminWireGuard.Present {
 		out.AdminWireGuard = inspectAdminWireGuard(ctx, out.AdminWireGuard)
 	}
 	return out
 }
 
-func networkCommandLines(ctx context.Context, name string, args ...any) []string {
+func networkCommandLines(ctx context.Context, name string, args ...string) []string {
 	path, err := exec.LookPath(name)
 	if err != nil {
 		return nil
@@ -90,7 +90,7 @@ func networkCommandLines(ctx context.Context, name string, args ...any) []string
 		return nil
 	}
 	var lines []string
-	for _, line := range strings.Split(string(raw), "\\n") {
+	for _, line := range strings.Split(string(raw), "\n") {
 		if line = strings.TrimSpace(line); line != "" {
 			lines = append(lines, line)
 		}
