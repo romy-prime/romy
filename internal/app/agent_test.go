@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"romy/internal/jobs"
 	"romy/internal/memory"
 	"testing"
 )
@@ -15,6 +16,50 @@ func TestRunAgentRejectsInvalidGoalBeforeServiceAccess(t *testing.T) {
 	}
 	if _, err := service.RunAgent(context.Background(), AgentRunRequest{Goal: strings.Repeat("x", 4001)}); err == nil {
 		t.Fatal("expected oversized goal to be rejected")
+	}
+}
+
+func TestAgentJobProgressUpdaterPersistsMonotonicProgress(t *testing.T) {
+	manager, err := jobs.NewManager("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := manager.Create(jobs.Job{Type: "agent.run", Name: "Romy agent: test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Update(job.ID, func(j *jobs.Job) {
+		j.Status = "running"
+		j.Progress = 1
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	update := agentJobProgressUpdater(manager, job.ID)
+	update(42, "ACT: source crawls in progress")
+	update(20, "THINK: delayed phase update")
+
+	got, ok := manager.Get(job.ID)
+	if !ok {
+		t.Fatal("agent job disappeared")
+	}
+	if got.Progress != 42 {
+		t.Fatalf("progress regressed to %v; want 42", got.Progress)
+	}
+	if got.Message != "THINK: delayed phase update" {
+		t.Fatalf("message = %q, want latest phase message", got.Message)
+	}
+
+	if err := manager.Update(job.ID, func(j *jobs.Job) { j.Status = "cancelling" }); err != nil {
+		t.Fatal(err)
+	}
+	update(65, "VERIFY: this must not overwrite cancellation")
+	got, _ = manager.Get(job.ID)
+	if got.Status != "cancelling" {
+		t.Fatalf("status = %q, want cancelling", got.Status)
+	}
+	if got.Progress != 42 {
+		t.Fatalf("progress changed after cancellation: %v", got.Progress)
 	}
 }
 
