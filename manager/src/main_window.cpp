@@ -1,6 +1,7 @@
 #include "main_window.h"
 #include "assignments_page.h"
 #include "catalog_page.h"
+#include "connections_page.h"
 #include "home_page.h"
 #include "imports_page.h"
 #include "installer_wizard.h"
@@ -126,7 +127,7 @@ MainWindow::MainWindow(QWidget *parent)
         if (navList_) navList_->setCurrentRow(4);
     });
     connect(homePage_, &HomePage::openAdvancedRuntimeRequested, this, [this]() {
-        if (navList_) navList_->setCurrentRow(5);
+        if (navList_) navList_->setCurrentRow(6);
         if (pages_) pages_->setCurrentIndex(4);
     });
     connect(homePage_, &HomePage::setupWizardCompleted, this, [this]() {
@@ -259,6 +260,7 @@ void MainWindow::buildUi()
     navList_->addItem(tr("Knowledge"));
     navList_->addItem(tr("Projects & Assets"));
     navList_->addItem(tr("Settings"));
+    navList_->addItem(tr("Connections"));
     navList_->addItem(tr("Advanced"));
     sideLayout->addWidget(navList_, 1);
 
@@ -340,7 +342,9 @@ void MainWindow::buildUi()
     mainStack_->addWidget(memoryPage_); // 2: Knowledge
     mainStack_->addWidget(importsPage_); // 3: Projects & Assets (existing import/ownership tools)
     mainStack_->addWidget(buildStoragePage()); // 4: Settings
-    mainStack_->addWidget(buildAdvancedPage()); // 5: Advanced
+    connectionsPage_ = new ConnectionsPage(&apiClient_, mainStack_);
+    mainStack_->addWidget(connectionsPage_); // 5: Connections
+    mainStack_->addWidget(buildAdvancedPage()); // 6: Advanced
 
     contentLayout->addWidget(mainStack_, 1);
 
@@ -376,7 +380,7 @@ void MainWindow::openInstalledModels()
         expertModeCheck_->setChecked(true);
     }
     if (navList_) {
-        navList_->setCurrentRow(5);
+        navList_->setCurrentRow(6);
     }
     if (pages_) {
         pages_->setCurrentIndex(2);
@@ -418,12 +422,12 @@ void MainWindow::openEnvironmentInstaller()
 void MainWindow::setExpertMode(bool enabled)
 {
     if (navList_) {
-        for (int row = 5; row < navList_->count(); ++row) {
+        for (int row = 6; row < navList_->count(); ++row) {
             if (auto *item = navList_->item(row)) {
                 item->setHidden(!enabled);
             }
         }
-        if (!enabled && navList_->currentRow() >= 5) {
+        if (!enabled && navList_->currentRow() >= 6) {
             navList_->setCurrentRow(0);
         }
     }
@@ -482,6 +486,9 @@ void MainWindow::navigateTo(int sectionIndex)
         refreshStorage();
         break;
     case 5:
+        if (connectionsPage_) connectionsPage_->refresh();
+        break;
+    case 6:
         if (pages_) {
             const int sub = pages_->currentIndex();
             if (sub == 0) refreshOverview();
