@@ -3161,12 +3161,7 @@ function renderKBWebJobs() {
             job.created_at ? `Started ${formatTime(job.created_at)}` : "",
             job.message ? ` · ${job.message}` : ""
           )
-        ),
-        active ? el("button", {
-          type: "button",
-          className: "btn btn-danger btn-sm",
-          "data-web-job-cancel": id,
-        }, "Stop") : null
+        )
       ),
       el("div", { className: "muted small", style: "margin-top:5px;" }, detail),
       active ? el("div", { className: "restore-progress-track", style: "margin-top:7px;" },
@@ -3174,6 +3169,13 @@ function renderKBWebJobs() {
       ) : null
     );
     const detailNodes = [];
+    if (active) {
+      detailNodes.push(el("button", {
+        type: "button",
+        className: "btn btn-danger btn-sm",
+        "data-web-job-cancel": id,
+      }, "Stop absorption"));
+    }
     if (progress.last_url) {
       detailNodes.push(el("div", { className: "muted small", style: "margin-top:8px;overflow-wrap:anywhere;" },
         el("strong", null, "Latest page: "), progress.last_url));
