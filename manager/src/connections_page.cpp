@@ -675,6 +675,12 @@ void ConnectionsPage::showWireGuard(const QJsonObject &response)
             ? tr("%1 route(s) staged; waiting for wg-sync to activate them…").arg(pending)
             : tr("Routes staged: %1").arg(syncNote));
     }
+
+    if (!credentials_.isEmpty() && !rebuildingCards_) {
+        rebuildingCards_ = true;
+        showCredentials(QJsonObject{{QStringLiteral("credentials"), credentials_}});
+        rebuildingCards_ = false;
+    }
 }
 
 void ConnectionsPage::showHub(const QJsonObject &response)
@@ -871,7 +877,11 @@ void ConnectionsPage::showCredentials(const QJsonObject &response)
     }
     // WireGuard and credential responses can arrive in either order. Repaint
     // route cards after profiles load so their names/providers are never stale.
-    if (!wireguardResponse_.isEmpty()) showWireGuard(wireguardResponse_);
+    if (!wireguardResponse_.isEmpty() && !rebuildingCards_) {
+        rebuildingCards_ = true;
+        showWireGuard(wireguardResponse_);
+        rebuildingCards_ = false;
+    }
     if (wireguardState_.value(QStringLiteral("pending_staged")).toInt() == 0) {
         statusLabel_->setText(tr("Connections and saved profiles are up to date."));
         statusLabel_->setProperty("state", QStringLiteral("info"));
