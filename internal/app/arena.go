@@ -651,12 +651,14 @@ func (s *Service) writeArenaScorecardsLocked(cards []ArenaScorecard) error {
 func arenaRoleForCapability(capabilityID string) string {
 	id := strings.ToLower(strings.TrimSpace(capabilityID))
 	switch {
-	case strings.HasPrefix(id, "coach."):
+	case strings.HasPrefix(id, "coach."), id == "text.proofread":
 		return "coach"
-	case strings.HasPrefix(id, "code."):
+	case strings.HasPrefix(id, "code."), strings.HasPrefix(id, "coder."):
 		return "coding"
 	case strings.HasPrefix(id, "context."), strings.HasPrefix(id, "research."):
 		return "reasoning"
+	case id == "conversation.respond", id == "image.intent.classify", strings.HasPrefix(id, "studio.prompt."):
+		return "general"
 	default:
 		return ""
 	}
