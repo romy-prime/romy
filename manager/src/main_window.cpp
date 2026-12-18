@@ -181,7 +181,7 @@ void MainWindow::applyTheme()
         "QLabel#adminSummary, QLabel#statusGoodText { color: #6ee7b7; font-size: 15px; font-weight: 650; }"
         "QLabel#statusWarnText { color: #fcd34d; font-size: 15px; font-weight: 650; }"
         "QLabel#inlineWarning { background-color: rgba(251, 191, 36, 0.12); color: #fcd34d; border: 1px solid rgba(251, 191, 36, 0.35); border-radius: 8px; padding: 9px 12px; font-size: 14px; }"
-        "QLabel#connectionStatus { background: #111a2f; color: #93c5fd; border: 1px solid #2a4568; border-radius: 8px; padding: 7px 12px; font-size: 14px; }"
+        "QLabel#connectionStatus { background: #111a2f; color: #c6e4ff; border: 1px solid #3b5a80; border-radius: 8px; padding: 5px 10px; font-size: 15px; }"
         "QLabel#connectionStatus[state='error'] { background: rgba(248, 113, 113, 0.12); color: #fca5a5; border-color: rgba(248, 113, 113, 0.42); }"
         "QLabel#pillOk { background: rgba(52, 211, 153, 0.13); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.36); border-radius: 14px; font-size: 12px; font-weight: 800; }"
         "QLabel#pillWarn { background: rgba(251, 191, 36, 0.13); color: #fcd34d; border: 1px solid rgba(251, 191, 36, 0.38); border-radius: 14px; font-size: 12px; font-weight: 800; }"
