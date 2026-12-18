@@ -350,7 +350,7 @@
                   <span class="pill pill-ok">robots.txt · jittered</span>
                 </div>
                 <p class="muted small" style="margin:0 0 12px 0;">
-                  Drop an open documentation link below. Romy honors <code>robots.txt</code>, keeps strict 1-at-a-time concurrency with randomized delays so it never hammers hosts, and skips auth or anti-bot gates cleanly.
+                  Drop an open documentation link below. Multiple jobs can absorb different hosts concurrently. Romy coordinates every host across all jobs so only one request at a time reaches that host, honors <code>robots.txt</code> and crawl-delay, and skips auth or anti-bot gates cleanly.
                 </p>
                 <form id="kbcc-web-form" novalidate>
                   <div class="field">
@@ -418,8 +418,12 @@
                   <h3>Web Absorption Status</h3>
                   <span class="muted small" id="kbcc-web-jobs-count">0 jobs</span>
                 </div>
+                <div style="margin-bottom:10px;">
+                  <button type="button" class="btn btn-primary btn-sm" id="kbcc-web-new-job-btn">＋ Start another absorption</button>
+                  <span class="muted small" style="margin-left:8px;">Jobs run independently; same-host requests remain serialized.</span>
+                </div>
                 <div id="kbcc-web-jobs-list">
-                  <div class="muted small">All active crawls, logs, and cancel controls are unified in <strong>⚙ Settings &amp; Jobs</strong>.</div>
+                  <div class="muted small">No web absorptions run yet.</div>
                 </div>
                 <div style="margin-top:12px;">
                   <button type="button" class="btn btn-secondary btn-sm" data-open-jobs-filter="web">⚙ Manage Web Absorb Jobs →</button>

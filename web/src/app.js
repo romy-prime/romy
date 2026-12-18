@@ -1962,6 +1962,29 @@ function bindEvents() {
   bindResearchBrowserEvents();
   initCoderWorkspace();
 
+  byId("kbcc-web-new-job-btn").addEventListener("click", () => {
+    const urlInput = byId("kbcc-web-url");
+    urlInput.scrollIntoView({ behavior: "smooth", block: "center" });
+    urlInput.focus({ preventScroll: true });
+  });
+
+  byId("kbcc-web-jobs-list").addEventListener("click", async (ev) => {
+    const target = /** @type {HTMLElement | null} */ (ev.target);
+    const btn = target?.closest("[data-web-job-cancel]");
+    if (!btn) return;
+    const id = btn.getAttribute("data-web-job-cancel") || "";
+    if (!id) return;
+    btn.setAttribute("disabled", "disabled");
+    try {
+      await api.cancelWebCrawlJob(id);
+      showToast("Web absorption cancellation requested.", "info");
+      await loadWebCrawlJobsQuiet();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not stop web absorption", "err");
+      btn.removeAttribute("disabled");
+    }
+  });
+
   byId("conn-refresh-btn").addEventListener("click", () => {
     void loadConnectionsData().then(() => showToast("Connections & WireGuard pool refreshed.", "ok"));
   });
@@ -2261,7 +2284,10 @@ function bindEvents() {
       /** @type {HTMLInputElement} */ (byId("kbcc-web-collection")).value = colName;
       /** @type {HTMLInputElement} */ (byId("kbcc-note-collection")).value = colName;
       showToast(`Created Topic Knowledge Base "${res.collection?.display_name || name}".`, "ok");
-      await loadKBControlCenterData();
+      // The job is already running in Core. Refresh status without holding
+      // the submit button through a full KB/document reload, so another crawl
+      // can be launched immediately in parallel.
+      void loadKBControlCenterData();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Could not create topic KB", "err");
     }
@@ -3123,6 +3149,7 @@ async function loadWebCrawlJobsQuiet() {
     const res = await api.listWebCrawlJobs();
     state.webCrawlJobs = res.jobs || [];
     updateTopbarCrawlPill();
+    if (state.view === "kb") renderKBWebJobs();
     scheduleWebCrawlPollIfNeeded();
   } catch {}
 }
@@ -3820,30 +3847,73 @@ function renderKBWebPreview() {
 
 function renderKBWebJobs() {
   const wrap = byId("kbcc-web-jobs-list");
-  byId("kbcc-web-jobs-count").textContent = `${state.webCrawlJobs.length} job(s)`;
+  const total = state.webCrawlJobs.length;
+  byId("kbcc-web-jobs-count").textContent = `${total} job(s)`;
   const subJobsEl = document.getElementById("kb-subtab-jobs-count");
+  const activeWeb = state.webCrawlJobs.filter(
+    (v) => v.job?.status === "queued" || v.job?.status === "running" || v.job?.status === "cancelling"
+  );
   if (subJobsEl) {
-    const activeCnt = state.webCrawlJobs.filter((v) => v.job?.status === "queued" || v.job?.status === "running").length;
-    subJobsEl.textContent = activeCnt > 0 ? `${activeCnt} running` : String(state.webCrawlJobs.length);
+    subJobsEl.textContent = activeWeb.length > 0 ? `${activeWeb.length} active` : String(total);
   }
-  if (state.webCrawlJobs.length === 0) {
-    replaceChildren(wrap, el("div", { className: "muted small" }, "No web absorptions run yet. Queue progress, logs, and cancel controls live in Settings & Jobs."));
+  if (total === 0) {
+    replaceChildren(wrap, el("div", { className: "muted small" }, "No web absorptions run yet. Start one above; launch additional jobs while earlier jobs continue."));
     return;
   }
-  const activeWeb = state.webCrawlJobs.filter((v) => v.job?.status === "queued" || v.job?.status === "running");
-  const latestW = state.webCrawlJobs[0]?.job || {};
-  replaceChildren(
-    wrap,
-    el(
-      "div",
-      { className: "muted small" },
-      activeWeb.length > 0
-        ? `${activeWeb.length} active web absorption(s) running · Latest: ${latestW.name || "Web absorption"} — ${latestW.message || latestW.status}`
-        : `${state.webCrawlJobs.length} web absorption(s) recorded · Latest: ${latestW.name || "Web absorption"} (${latestW.status || "done"})`
-    )
-  );
-}
 
+  const summary = el(
+    "div",
+    { className: "muted small", style: "margin-bottom:8px;" },
+    activeWeb.length > 0
+      ? `${activeWeb.length} active absorption(s) · ${total} recorded job(s). Different hosts run concurrently; each host is paced across all jobs.`
+      : `${total} web absorption(s) recorded · Start another absorption at any time.`
+  );
+
+  const cards = state.webCrawlJobs.slice(0, 12).map((view) => {
+    const job = view.job || {};
+    const progress = view.progress || {};
+    const active = job.status === "queued" || job.status === "running";
+    const pct = Math.max(0, Math.min(100, Number(job.progress) || 0));
+    const fetched = Number(progress.fetched) || 0;
+    const maximum = Number(progress.max_pages) || Number(job.input?.max_pages) || 0;
+    const detail = progress.max_pages
+      ? `${fetched}/${maximum} fetched · ${progress.ingested || 0} ingested · ${progress.unchanged || 0} unchanged · ${progress.skipped || 0} skipped`
+      : (job.message || job.status || "Waiting for progress");
+    const children = [
+      el("div", { className: "ujob-head" },
+        el("div", null,
+          el("div", { className: "ujob-title-row" },
+            pill(job.status || "unknown", active ? "info" : job.status === "succeeded" ? "ok" : job.status === "failed" ? "err" : "muted"),
+            el("span", { className: "ujob-title" }, job.name || "Web absorption")
+          ),
+          el("div", { className: "ujob-meta", style: "margin-top:4px;" },
+            job.created_at ? `Started ${formatTime(job.created_at)}` : "",
+            job.message ? ` · ${job.message}` : ""
+          )
+        ),
+        active ? el("button", {
+          type: "button",
+          className: "btn btn-danger btn-sm",
+          "data-web-job-cancel": job.id || "",
+        }, "Stop") : null
+      ),
+      el("div", { className: "muted small", style: "margin-top:5px;" }, detail)
+    ];
+    if (active) {
+      children.push(
+        el("div", { className: "restore-progress-track", style: "margin-top:7px;" },
+          el("div", { className: "restore-progress-fill", style: `width:${pct.toFixed(1)}%;` })
+        )
+      );
+    }
+    if (progress.last_url) {
+      children.push(el("div", { className: "muted small", style: "margin-top:5px;overflow-wrap:anywhere;" }, `Latest: ${progress.last_url}`));
+    }
+    return el("div", { className: `ujob-card ${active ? "ujob-running" : ""}` }, ...children);
+  });
+
+  replaceChildren(wrap, summary, ...cards);
+}
 function renderKBSearchResults() {
   const wrap = byId("kbcc-search-results");
   const clearBtn = byId("kbcc-search-clear-btn");
