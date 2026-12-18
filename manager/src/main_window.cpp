@@ -114,8 +114,8 @@ MainWindow::MainWindow(QWidget *parent)
         if (navList_) navList_->setCurrentRow(2);
     });
     connect(homePage_, &HomePage::openCatalogRequested, this, [this]() {
-        if (navList_) navList_->setCurrentRow(1);
-        if (createPages_) createPages_->setCurrentIndex(1);
+        if (navList_) navList_->setCurrentRow(3);
+        if (pages_) pages_->setCurrentIndex(4);
     });
     connect(homePage_, &HomePage::openPipelinesRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(1);
@@ -124,7 +124,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(homePage_, &HomePage::openImportsRequested, this, [this]() {
         if (expertModeCheck_ && !expertModeCheck_->isChecked()) expertModeCheck_->setChecked(true);
         if (navList_) navList_->setCurrentRow(3);
-        if (pages_) pages_->setCurrentIndex(7);
+        if (pages_) pages_->setCurrentIndex(8);
     });
     connect(homePage_, &HomePage::openStorageRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(3);
@@ -132,19 +132,19 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(homePage_, &HomePage::openAdvancedRuntimeRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(3);
-        if (pages_) pages_->setCurrentIndex(6);
+        if (pages_) pages_->setCurrentIndex(7);
     });
     connect(homePage_, &HomePage::setupWizardCompleted, this, [this]() {
         refreshOverview();
         refreshStorage();
     });
     connect(pipelinesPage_, &PipelinesPage::openCatalogRequested, this, [this]() {
-        if (navList_) navList_->setCurrentRow(1);
-        if (createPages_) createPages_->setCurrentIndex(1);
+        if (navList_) navList_->setCurrentRow(3);
+        if (pages_) pages_->setCurrentIndex(4);
     });
     connect(modelsJobsPage_, &ModelsJobsPage::openCatalogRequested, this, [this]() {
-        if (navList_) navList_->setCurrentRow(1);
-        if (createPages_) createPages_->setCurrentIndex(1);
+        if (navList_) navList_->setCurrentRow(3);
+        if (pages_) pages_->setCurrentIndex(4);
     });
     connect(modelsJobsPage_, &ModelsJobsPage::statusMessage, this,
             [this](const QString &msg, int timeoutMs) {
@@ -153,7 +153,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     connect(pages_, &QTabWidget::currentChanged, this, [this](int index) {
         if (!coreConnected_ || !mainStack_ || mainStack_->currentIndex() != 3) return;
-        if (modelsJobsPage_) modelsJobsPage_->setPollingActive(index == 4);
+        if (modelsJobsPage_) modelsJobsPage_->setPollingActive(index == 5);
         switch (index) {
         case 0: if (connectionsPage_) connectionsPage_->refresh(); break;
         case 1: refreshStorage(); break;
@@ -165,12 +165,13 @@ MainWindow::MainWindow(QWidget *parent)
             apiClient_.getJson(QStringLiteral("connectors"));
             apiClient_.getJson(QStringLiteral("runtime"));
             break;
-        case 4:
+        case 4: if (catalogPage_) catalogPage_->refresh(); break;
+        case 5:
             if (modelsJobsPage_) modelsJobsPage_->refresh();
             break;
-        case 5: if (assignmentsPage_) assignmentsPage_->refresh(); break;
-        case 6: if (runtimePage_) runtimePage_->refresh(); break;
-        case 7: if (importsPage_) importsPage_->refresh(); break;
+        case 6: if (assignmentsPage_) assignmentsPage_->refresh(); break;
+        case 7: if (runtimePage_) runtimePage_->refresh(); break;
+        case 8: if (importsPage_) importsPage_->refresh(); break;
         default: break;
         }
     });
@@ -345,19 +346,17 @@ void MainWindow::buildUi()
     mainStack_ = new QStackedWidget(contentWrap);
     homePage_ = new HomePage(&apiClient_, mainStack_);
     pipelinesPage_ = new PipelinesPage(&apiClient_, mainStack_);
-    catalogPage_ = new CatalogPage(&apiClient_, mainStack_);
+    catalogPage_ = nullptr;
     memoryPage_ = new MemoryPage(&apiClient_, mainStack_);
 
     mainStack_->addWidget(homePage_); // 0: Home
 
     createPages_ = new QTabWidget(mainStack_);
     createPages_->addTab(pipelinesPage_, tr("Create & Run"));
-    createPages_->addTab(catalogPage_, tr("Discover Models & Tools"));
     mainStack_->addWidget(createPages_); // 1: Create & Run
     connect(createPages_, &QTabWidget::currentChanged, this, [this](int index) {
         if (!coreConnected_) return;
         if (index == 0 && pipelinesPage_) pipelinesPage_->refresh();
-        else if (index == 1 && catalogPage_) catalogPage_->refresh();
     });
     mainStack_->addWidget(memoryPage_); // 2: Knowledge
     mainStack_->addWidget(buildAdvancedPage()); // 3: System & Connections
@@ -383,8 +382,10 @@ QWidget *MainWindow::buildAdvancedPage()
     pages_->addTab(buildStoragePage(), tr("Storage"));
     pages_->addTab(buildOverviewPage(), tr("Overview"));
     pages_->addTab(buildBackendsPage(), tr("Backends"));
+    catalogPage_ = new CatalogPage(&apiClient_, pages_);
+    pages_->addTab(catalogPage_, tr("Models & Tools"));
     modelsJobsPage_ = new ModelsJobsPage(&apiClient_, pages_);
-    pages_->addTab(modelsJobsPage_, tr("Jobs"));
+    pages_->addTab(modelsJobsPage_, tr("Activity"));
     assignmentsPage_ = new AssignmentsPage(&apiClient_, pages_);
     pages_->addTab(assignmentsPage_, tr("Assignments"));
     runtimePage_ = new RuntimePage(&apiClient_, pages_);
@@ -470,8 +471,7 @@ void MainWindow::navigateTo(int sectionIndex)
         if (homePage_) homePage_->refresh();
         break;
     case 1:
-        if (createPages_ && createPages_->currentIndex() == 0 && pipelinesPage_) pipelinesPage_->refresh();
-        else if (catalogPage_) catalogPage_->refresh();
+        if (pipelinesPage_) pipelinesPage_->refresh();
         break;
     case 2:
         if (memoryPage_) memoryPage_->refresh();
@@ -489,15 +489,16 @@ void MainWindow::navigateTo(int sectionIndex)
             apiClient_.getJson(QStringLiteral("connectors"));
             apiClient_.getJson(QStringLiteral("runtime"));
             break;
-        case 4:
+        case 4: if (catalogPage_) catalogPage_->refresh(); break;
+        case 5:
             if (modelsJobsPage_) {
                 modelsJobsPage_->refresh();
                 modelsJobsPage_->setPollingActive(true);
             }
             break;
-        case 5: if (assignmentsPage_) assignmentsPage_->refresh(); break;
-        case 6: if (runtimePage_) runtimePage_->refresh(); break;
-        case 7: if (importsPage_) importsPage_->refresh(); break;
+        case 6: if (assignmentsPage_) assignmentsPage_->refresh(); break;
+        case 7: if (runtimePage_) runtimePage_->refresh(); break;
+        case 8: if (importsPage_) importsPage_->refresh(); break;
         default: break;
         }
         break;
