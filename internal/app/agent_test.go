@@ -79,3 +79,34 @@ func TestResearchCrawlsVerifiedRequiresEverySuccessfulAudit(t *testing.T) {
 		t.Fatal("crawl without its progress audit was accepted")
 	}
 }
+
+func TestResearchCrawlsUsableKeepsAuditedPartialResults(t *testing.T) {
+	crawls := []ResearchCrawlReport{
+		{JobID: "ok", Status: "succeeded", AuditAvailable: true, Fetched: 2, Ingested: 2},
+		{JobID: "failed", Status: "failed", AuditAvailable: true, Fetched: 1, Ingested: 1},
+		{JobID: "cancelled", Status: "cancelled"},
+	}
+	usable, terminal := researchCrawlsUsable(crawls, 3)
+	if !terminal || usable != 1 {
+		t.Fatalf("researchCrawlsUsable() = (%d, %v), want (1, true)", usable, true)
+	}
+}
+
+func TestResearchCrawlsUsableRejectsNoSuccessAndUnfinishedJobs(t *testing.T) {
+	failed := []ResearchCrawlReport{
+		{JobID: "a", Status: "failed", AuditAvailable: true},
+		{JobID: "b", Status: "cancelled"},
+	}
+	usable, terminal := researchCrawlsUsable(failed, 2)
+	if !terminal || usable != 0 {
+		t.Fatalf("failed-only summary = (%d, %v), want (0, true)", usable, true)
+	}
+	unfinished := []ResearchCrawlReport{
+		{JobID: "a", Status: "succeeded", AuditAvailable: true},
+		{JobID: "b", Status: "running", AuditAvailable: true},
+	}
+	usable, terminal = researchCrawlsUsable(unfinished, 2)
+	if terminal || usable != 1 {
+		t.Fatalf("unfinished summary = (%d, %v), want (1, false)", usable, false)
+	}
+}

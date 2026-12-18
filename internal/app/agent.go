@@ -63,6 +63,28 @@ func researchCrawlsVerified(crawls []ResearchCrawlReport, expected int) bool {
 	return true
 }
 
+
+// researchCrawlsUsable distinguishes terminal completion from source success.
+// Successful crawls with audit records are usable even when another host fails;
+// unfinished jobs or a run with no audited success cannot be synthesized.
+func researchCrawlsUsable(crawls []ResearchCrawlReport, expected int) (usable int, allTerminal bool) {
+	if expected <= 0 || len(crawls) != expected {
+		return 0, false
+	}
+	for _, crawl := range crawls {
+		switch crawl.Status {
+		case "succeeded":
+			if crawl.AuditAvailable {
+				usable++
+			}
+		case "failed", "cancelled":
+			// A terminal failure is surfaced as a warning by the caller.
+		default:
+			return usable, false
+		}
+	}
+	return usable, true
+}
 var researchCitationRE = regexp.MustCompile(`\[(\d+(?:\s*,\s*\d+)*)\]`)
 
 func validateResearchCitations(output string, evidence []memory.KnowledgeSearchHit) error {
@@ -159,14 +181,25 @@ func (s *Service) RunAgent(ctx context.Context, req AgentRunRequest) (AgentRunRe
 			}
 		}
 
-		// VERIFY: require a terminal audit record and evidence of acquired pages.
-		if !researchCrawlsVerified(result.Crawls, len(research.Jobs)) {
+		// VERIFY: every queued crawl must be terminal, but one failed host must not
+		// discard source-backed material collected successfully from other hosts.
+		successfulCrawls, allTerminal := researchCrawlsUsable(result.Crawls, len(research.Jobs))
+		if !allTerminal {
 			result.Status = "incomplete"
-			result.Warnings = append(result.Warnings, "At least one required source crawl failed or lacked a terminal audit record; no synthesis was attempted.")
+			result.Warnings = append(result.Warnings, "At least one source crawl did not reach a terminal state; no synthesis was attempted.")
 			return result, nil
+		}
+		if successfulCrawls == 0 {
+			result.Status = "incomplete"
+			result.Warnings = append(result.Warnings, "No source crawl completed with an acquisition audit; no synthesis was attempted.")
+			return result, nil
+		}
+		if successfulCrawls < len(research.Jobs) {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("Only %d of %d source crawls completed successfully; synthesis will use the source material that was actually collected.", successfulCrawls, len(research.Jobs)))
 		}
 		totalFetched, totalIngested, totalUnchanged := 0, 0, 0
 		for _, crawl := range result.Crawls {
+			if crawl.Status != "succeeded" || !crawl.AuditAvailable { continue }
 			totalFetched += crawl.Fetched
 			totalIngested += crawl.Ingested
 			totalUnchanged += crawl.Unchanged
