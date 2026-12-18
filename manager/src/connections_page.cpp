@@ -495,6 +495,7 @@ ConnectionsPage::ConnectionsPage(CoreApiClient *api, QWidget *parent)
                 const QString message = response.value(QStringLiteral("message")).toString();
                 statusLabel_->setText(message.isEmpty() ? tr("Network operation accepted.") : message);
                 if (endpoint.endsWith(QStringLiteral("split-tunnel-batch"))) clearQueuedFiles();
+                pollStagedRoutes(5);
                 QTimer::singleShot(900, this, &ConnectionsPage::refresh);
             }
         });
@@ -668,10 +669,11 @@ void ConnectionsPage::showWireGuard(const QJsonObject &response)
         routeGrid_->addWidget(emptyCard, 0, 0, 1, 2);
     }
 
-    if (wireguardState_.value(QStringLiteral("last_sync_note")).isString()
-        && !wireguardState_.value(QStringLiteral("last_sync_note")).toString().isEmpty()) {
-        const QString note = wireguardState_.value(QStringLiteral("last_sync_note")).toString();
-        if (pending > 0) statusLabel_->setText(tr("Routes staged: %1").arg(note));
+    const QString syncNote = wireguardState_.value(QStringLiteral("last_sync_note")).toString();
+    if (pending > 0) {
+        statusLabel_->setText(syncNote.isEmpty()
+            ? tr("%1 route(s) staged; waiting for wg-sync to activate them…").arg(pending)
+            : tr("Routes staged: %1").arg(syncNote));
     }
 }
 
@@ -770,6 +772,10 @@ void ConnectionsPage::showCredentials(const QJsonObject &response)
         empty->setObjectName(QStringLiteral("mutedText"));
         empty->setWordWrap(true);
         credentialsLayout_->addWidget(empty);
+        statusLabel_->setText(tr("Network status refreshed. No saved profiles yet."));
+        statusLabel_->setProperty("state", QStringLiteral("info"));
+        statusLabel_->style()->unpolish(statusLabel_);
+        statusLabel_->style()->polish(statusLabel_);
         return;
     }
 
@@ -866,6 +872,12 @@ void ConnectionsPage::showCredentials(const QJsonObject &response)
     // WireGuard and credential responses can arrive in either order. Repaint
     // route cards after profiles load so their names/providers are never stale.
     if (!wireguardResponse_.isEmpty()) showWireGuard(wireguardResponse_);
+    if (wireguardState_.value(QStringLiteral("pending_staged")).toInt() == 0) {
+        statusLabel_->setText(tr("Connections and saved profiles are up to date."));
+        statusLabel_->setProperty("state", QStringLiteral("info"));
+        statusLabel_->style()->unpolish(statusLabel_);
+        statusLabel_->style()->polish(statusLabel_);
+    }
 }
 
 void ConnectionsPage::showFailure(const QString &endpoint, const QString &message)
@@ -960,6 +972,7 @@ void ConnectionsPage::connectOutboundPool()
     if (answer != QMessageBox::Yes) return;
     connectAllButton_->setEnabled(false);
     connectAllButton_->setText(tr("Connecting routes…"));
+    statusLabel_->setText(tr("Reconnecting the Romy outbound pool…"));
     api_->postJson(QStringLiteral("network/wireguard/connect"),
                    QJsonObject{{QStringLiteral("all"), true}});
     QTimer::singleShot(15000, this, [this]() {
@@ -977,6 +990,7 @@ void ConnectionsPage::connectInterface(const QString &name, QPushButton *button)
         button->setEnabled(false);
         button->setText(tr("Connecting…"));
     }
+    statusLabel_->setText(tr("Connecting %1…").arg(name));
     api_->postJson(QStringLiteral("network/wireguard/connect"),
                    QJsonObject{{QStringLiteral("interface"), name}});
     const QPointer<QPushButton> safeButton(button);
@@ -993,6 +1007,7 @@ void ConnectionsPage::teardownInterface(const QString &name)
         tr("Take down %1? This affects only that Romy-managed outbound route. wg-admin is separate and will not be touched.").arg(name),
         QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
     if (answer != QMessageBox::Yes) return;
+    statusLabel_->setText(tr("Taking down %1…").arg(name));
     api_->postJson(QStringLiteral("network/wireguard/teardown"),
                    QJsonObject{{QStringLiteral("interface"), name}});
 }
@@ -1142,5 +1157,19 @@ void ConnectionsPage::toggleDiagnostics()
     const bool expanded = diagnosticsToggle_->isChecked();
     diagnosticsPanel_->setVisible(expanded);
     diagnosticsToggle_->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
+}
+
+void ConnectionsPage::pollStagedRoutes(int remaining)
+{
+    if (remaining <= 0 || !api_) return;
+    QTimer::singleShot(1200, this, [this, remaining]() {
+        if (!api_) return;
+        api_->getJson(QStringLiteral("network/wireguard"));
+        QTimer::singleShot(1200, this, [this, remaining]() {
+            if (wireguardState_.value(QStringLiteral("pending_staged")).toInt() > 0) {
+                pollStagedRoutes(remaining - 1);
+            }
+        });
+    });
 }
 
