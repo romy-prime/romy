@@ -21,6 +21,7 @@
 #include <QPushButton>
 #include <QProgressBar>
 #include <QSignalBlocker>
+#include <QSettings>
 #include <QSplitter>
 #include <QFrame>
 #include <QTableWidget>
@@ -131,14 +132,37 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     catalogTable_->setSelectionMode(QAbstractItemView::SingleSelection);
     catalogTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
     catalogTable_->setSortingEnabled(false);
-    catalogTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    catalogTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    catalogTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    catalogTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    catalogTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-    catalogTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
-    catalogTable_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
-    catalogTable_->horizontalHeader()->setSectionResizeMode(7, QHeaderView::Stretch);
+
+    // Let users size the columns themselves. Long model names are the primary
+    // identifier in this catalogue, so give that column meaningful initial
+    // width instead of allowing ResizeToContents to collapse it.
+    auto *catalogHeader = catalogTable_->horizontalHeader();
+    catalogHeader->setSectionResizeMode(QHeaderView::Interactive);
+    catalogHeader->setStretchLastSection(false);
+    catalogHeader->setMinimumSectionSize(56);
+    catalogHeader->setToolTip(tr("Drag the dividers between column headings to resize. Your widths are saved."));
+
+    const int initialWidths[] = {300, 118, 88, 132, 176, 110, 220, 260};
+    for (int column = 0; column < catalogTable_->columnCount(); ++column) {
+        catalogHeader->resizeSection(column, initialWidths[column]);
+    }
+
+    // Restore the user's preferred widths and column layout across launches.
+    QSettings catalogSettings;
+    catalogSettings.beginGroup(QStringLiteral("ui/modelStore"));
+    const QByteArray savedHeaderState =
+        catalogSettings.value(QStringLiteral("catalogHeaderState")).toByteArray();
+    if (!savedHeaderState.isEmpty()) catalogHeader->restoreState(savedHeaderState);
+    catalogSettings.endGroup();
+
+    connect(catalogHeader, &QHeaderView::sectionResized, this,
+            [catalogHeader](int, int, int) {
+        QSettings settings;
+        settings.beginGroup(QStringLiteral("ui/modelStore"));
+        settings.setValue(QStringLiteral("catalogHeaderState"), catalogHeader->saveState());
+        settings.endGroup();
+    });
+
     catalogLayout->addWidget(catalogTable_, 1);
 
     auto *detailGroup = new QGroupBox(tr("Selected model"), splitter);
