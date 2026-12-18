@@ -723,14 +723,26 @@ void ConnectionsPage::showHub(const QJsonObject &response)
             : tr("%1 configured peer(s) · detailed status unavailable").arg(peers.size()));
     adminDetailsToggle_->setEnabled(detailsAvailable);
     if (!detailsAvailable) {
-        const QString note = admin.value(QStringLiteral("details_note")).toString();
-        adminWarningLabel_->setText(note.isEmpty()
-            ? tr("The tunnel status is visible, but Core cannot read peer configuration details.")
-            : tr("The tunnel can be up while peer diagnostics are unavailable to the Romy Core service account. %1").arg(note));
-        adminWarningLabel_->show();
+        adminDetailsToggle_->setChecked(false);
+        adminDetailsHost_->hide();
+        adminDetailsToggle_->setArrowType(Qt::RightArrow);
         adminDetailsToggle_->setText(tr("Peer details unavailable"));
+        adminWarningLabel_->setText(
+            up
+                ? tr("The administration tunnel is connected. Romy Core cannot read peer details with its current service permissions; the tunnel itself is still UP.")
+                : tr("The administration tunnel status is visible, but Romy Core cannot read peer details with its current service permissions."));
+        adminWarningLabel_->show();
+        const QString note = admin.value(QStringLiteral("details_note")).toString();
+        if (!note.isEmpty()) {
+            const QString existing = routeDetails_->toPlainText();
+            routeDetails_->setPlainText(existing + QStringLiteral("\\n\\n") + tr("wg-admin detail note: ") + note);
+        }
     } else {
         adminWarningLabel_->hide();
+        adminDetailsToggle_->setText(adminDetailsToggle_->isChecked()
+            ? tr("Hide peer details") : tr("Show peer details"));
+        adminDetailsToggle_->setArrowType(adminDetailsToggle_->isChecked()
+            ? Qt::DownArrow : Qt::RightArrow);
         QStringList lines;
         for (const QJsonValue &value : peers) {
             const QJsonObject peer = value.toObject();
