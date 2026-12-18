@@ -541,6 +541,26 @@ func (s *Service) writeArenaRunsLocked(runs []ArenaStoredRun) error {
 // RegisterArenaRun stores the exact prompts and responses that will be reviewed
 // externally. The run is accepted only when its full hive snapshot still matches
 // Core's live state at registration time.
+func sameArenaHiveStatus(a, b ArenaHiveStatus) bool {
+	if a.GPUCount != b.GPUCount ||
+		a.DiscreteGPUCount != b.DiscreteGPUCount ||
+		a.WorkingPipeCount != b.WorkingPipeCount ||
+		a.ManagedPipeCount != b.ManagedPipeCount ||
+		a.EnabledPipeCount != b.EnabledPipeCount ||
+		a.StoppedPipeCount != b.StoppedPipeCount ||
+		a.FailedPipeCount != b.FailedPipeCount ||
+		a.InstalledModelCopies != b.InstalledModelCopies ||
+		a.InventoryErrors != b.InventoryErrors ||
+		a.CanBenchmark != b.CanBenchmark ||
+		len(a.Blockers) != len(b.Blockers) {
+		return false
+	}
+	for i := range a.Blockers {
+		if a.Blockers[i] != b.Blockers[i] { return false }
+	}
+	return true
+}
+
 func (s *Service) RegisterArenaRun(ctx context.Context, report ArenaRunReport) (ArenaStoredRun, error) {
 	if report.SchemaVersion != arenaSnapshotSchemaVersion {
 		return ArenaStoredRun{}, fmt.Errorf("unsupported Arena evidence schema %d", report.SchemaVersion)
@@ -563,9 +583,7 @@ func (s *Service) RegisterArenaRun(ctx context.Context, report ArenaRunReport) (
 		report.Snapshot.SnapshotID != "hive-"+strings.TrimPrefix(fingerprint, "sha256:")[:16] {
 		return ArenaStoredRun{}, errors.New("Arena evidence snapshot fingerprint is invalid")
 	}
-	if report.HiveStatus.GPUCount != report.Snapshot.HiveStatus.GPUCount ||
-		report.HiveStatus.WorkingPipeCount != report.Snapshot.HiveStatus.WorkingPipeCount ||
-		report.HiveStatus.InstalledModelCopies != report.Snapshot.HiveStatus.InstalledModelCopies {
+	if !sameArenaHiveStatus(report.HiveStatus, report.Snapshot.HiveStatus) {
 		return ArenaStoredRun{}, errors.New("top-level hive status does not match the captured snapshot")
 	}
 	if len(report.Run.Candidates) < 2 || len(report.Run.Prompts) == 0 {
@@ -613,8 +631,9 @@ func (s *Service) RegisterArenaRun(ctx context.Context, report ArenaRunReport) (
 
 	current, err := s.CaptureArenaSnapshot(ctx)
 	if err != nil { return ArenaStoredRun{}, err }
-	if current.Fingerprint != report.Snapshot.Fingerprint {
-		return ArenaStoredRun{}, fmt.Errorf("hive changed during the Arena run: evidence is %s but current hive is %s; rerun before review", report.Snapshot.SnapshotID, current.SnapshotID)
+	if current.Fingerprint != report.Snapshot.Fingerprint ||
+		!sameArenaHiveStatus(current.HiveStatus, report.Snapshot.HiveStatus) {
+		return ArenaStoredRun{}, fmt.Errorf("hive changed during the Arena run or its status summary is inconsistent: evidence is %s but current hive is %s; rerun before review", report.Snapshot.SnapshotID, current.SnapshotID)
 	}
 	digest, err := arenaRunDigest(report)
 	if err != nil { return ArenaStoredRun{}, err }
