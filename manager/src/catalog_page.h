@@ -143,6 +143,8 @@ private:
     QString arenaRole_;
     QDateTime arenaRunStartedAt_;
     QJsonObject arenaLatestScorecard_;
+    QJsonObject arenaPendingExport_;
+    QString arenaPendingExportPath_;
     bool arenaRunActive_ = false;
     bool arenaSnapshotPending_ = false;
 };
