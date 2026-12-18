@@ -211,7 +211,6 @@ void CatalogPage::refresh()
     api_->getJson(QStringLiteral("advisor/setup"));
     api_->getJson(QStringLiteral("providers"));
     api_->getJson(QStringLiteral("backends"));
-    api_->getJson(QStringLiteral("runtime"));
     refreshInstalledInventory();
     searchOllamaLibrary();
 }
@@ -290,11 +289,6 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         backends_ = response.value(QStringLiteral("backends")).toArray();
         populateTargetPipes();
         if (!modelInventoryBackends_.isEmpty()) rebuildInstalledInventory();
-        return;
-    }
-    if (endpoint == QStringLiteral("runtime")) {
-        runtimeProviders_ = response.value(QStringLiteral("runtime")).toObject()
-                                .value(QStringLiteral("providers")).toArray();
         return;
     }
     if (endpoint == QStringLiteral("models")) {
