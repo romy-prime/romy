@@ -3194,7 +3194,7 @@ function renderKBWebJobs() {
       "data-web-job-id": id,
       open: state.kbExpandedWebJobs.has(id),
     }, summaryNode, el("div", { className: "kb-absorb-detail" },
-      ...detailNodes.length ? detailNodes : [el("div", { className: "muted small" }, "No additional crawl trace was returned for this job.")]
+      ...(detailNodes.length ? detailNodes : [el("div", { className: "muted small" }, "No additional crawl trace was returned for this job.")])
     ));
     const detailPane = details.querySelector(".kb-absorb-detail");
     if (detailPane) detailPane.scrollTop = state.kbExpandedWebJobScroll.get(id) || 0;
