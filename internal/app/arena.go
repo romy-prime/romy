@@ -70,12 +70,12 @@ type ArenaCandidate struct {
 
 type ArenaSnapshot struct {
 	SchemaVersion     int                      `json:"schema_version"`
+	// HiveStatus is deliberately the first substantive field: reviewers see
+	// GPUs and working pipes before model runs, rankings, or detailed inventory.
+	HiveStatus        ArenaHiveStatus          `json:"hive_status"`
 	SnapshotID        string                   `json:"snapshot_id"`
 	Fingerprint       string                   `json:"fingerprint"`
 	CapturedAt        time.Time                `json:"captured_at"`
-	// HiveStatus is deliberately first: reviewers see the live hive before
-	// model results or rankings.
-	HiveStatus        ArenaHiveStatus          `json:"hive_status"`
 	Hardware          hardware.Report          `json:"hardware"`
 	HardwareProfile   advisor.HardwareProfile  `json:"hardware_profile"`
 	Pipes             []advisor.LivePipe       `json:"pipes"`
