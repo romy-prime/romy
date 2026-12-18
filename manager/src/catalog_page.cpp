@@ -410,6 +410,17 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
     if (endpoint == QStringLiteral("manage/imports")) {
         if (response.contains(QStringLiteral("imports"))) {
             importRecords_ = response.value(QStringLiteral("imports")).toArray();
+            bool importActive = false;
+            for (const QJsonValue &value : importRecords_) {
+                const QString state = value.toObject().value(QStringLiteral("status")).toString();
+                if (state == QStringLiteral("queued") || state == QStringLiteral("copying")
+                    || state == QStringLiteral("verifying")) {
+                    importActive = true;
+                    break;
+                }
+            }
+            if (installPollTimer_ && importActive && !installPollTimer_->isActive())
+                installPollTimer_->start();
             populateCatalog();
             return;
         }
@@ -562,13 +573,18 @@ void CatalogPage::handleFailure(const QString &endpoint, const QString &message)
     }
     if (endpoint == QStringLiteral("advisor/catalog")
         || endpoint == QStringLiteral("advisor/catalog/install")
+        || endpoint == QStringLiteral("models/catalog")
+        || endpoint == QStringLiteral("settings/model-storage")
+        || endpoint == QStringLiteral("settings/model-storage/diagnostics")
         || endpoint == QStringLiteral("catalog/ollama/search")
         || endpoint.endsWith(QStringLiteral("/cancel"))
         || endpoint.endsWith(QStringLiteral("/models/install"))) {
         statusLabel_->setText(tr("Error (%1): %2").arg(endpoint, message));
         if (endpoint == QStringLiteral("advisor/catalog/install")) {
-            QMessageBox::warning(this, tr("Model & Tool Catalog"), message);
+            QMessageBox::warning(this, tr("Model Store"), message);
         }
+        if (endpoint == QStringLiteral("settings/model-storage"))
+            modelStoreSummaryLabel_->setText(tr("Model storage settings unavailable: %1").arg(message));
     }
 }
 
@@ -1187,7 +1203,7 @@ void CatalogPage::updateDetailPanel()
     const QString previousCapability = assignmentCombo_->currentData().toString();
     targetCombo_->blockSignals(true);
     targetCombo_->clear();
-    targetCombo_->addItem(tr("Romy chooses the best fit"), QString());
+    targetCombo_->addItem(isInstalled ? tr("Select an installation…") : tr("Romy chooses the best fit"), QString());
     if (isInstalled && !installations.isEmpty()) {
         for (const QJsonValue &value : installations) {
             const QJsonObject installation = value.toObject();
