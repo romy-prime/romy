@@ -94,7 +94,7 @@ func (s *Service) HostWireGuardStatus(ctx context.Context) webacquire.HostWireGu
 	return st
 }
 
-// ConvertWireGuardSplitTunnel transforms a standard hide.me / WireGuard .conf
+// ConvertWireGuardSplitTunnel transforms a standard WireGuard .conf
 // into a strict Romy-only split-tunnel-always wg-quick config strictly in memory
 // (never persisting or logging the private key).
 func (s *Service) ConvertWireGuardSplitTunnel(req webacquire.SplitTunnelConvertRequest) (webacquire.SplitTunnelConvertResult, error) {
@@ -221,7 +221,7 @@ func (s *Service) StageWireGuardSplitTunnelBatch(ctx context.Context, req webacq
 			_, _ = s.Credentials.Put(credentials.ProfileInput{
 				ID:        item.entry.InterfaceName,
 				Name:      item.entry.ProfileName,
-				Provider:  "hide.me",
+				Provider:  "WireGuard",
 				Kind:      credentials.KindWireGuardIface,
 				Endpoint:  item.entry.InterfaceName,
 				TunnelDNS: item.entry.PrimaryDNS,
