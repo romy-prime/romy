@@ -125,6 +125,8 @@ private:
     QString pendingDeleteBackendId_;
     QString pendingDeleteModelId_;
 
+    QJsonObject arenaSnapshot_;
+    QJsonArray arenaPrompts_;
     QJsonArray arenaQueue_;
     QJsonArray arenaRunResults_;
     QElapsedTimer arenaRequestTimer_;
@@ -136,4 +138,5 @@ private:
     QString arenaRunId_;
     QString arenaRole_;
     bool arenaRunActive_ = false;
+    bool arenaSnapshotPending_ = false;
 };
