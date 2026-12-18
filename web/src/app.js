@@ -135,6 +135,8 @@ const state = {
   webCrawlJobs: [],
   /** @type {Set<string>} Keep expanded absorption inspectors open across live progress refreshes. */
   kbExpandedWebJobs: new Set(),
+  /** @type {Map<string, number>} Preserve the reader position inside expanded crawl traces. */
+  kbExpandedWebJobScroll: new Map(),
   /** @type {any} */
   webPreview: null,
   /** @type {any} */
@@ -3108,6 +3110,12 @@ function renderKBWebPreview() {
 
 function renderKBWebJobs() {
   const wrap = byId("kbcc-web-jobs-list");
+  // Polling replaces the card DOM; snapshot open panels and their scroll offsets first.
+  wrap.querySelectorAll("details[data-web-job-id]").forEach((card) => {
+    const id = card.getAttribute("data-web-job-id") || "";
+    const pane = card.querySelector(".kb-absorb-detail");
+    if (id && pane) state.kbExpandedWebJobScroll.set(id, pane.scrollTop);
+  });
   const total = state.webCrawlJobs.length;
   byId("kbcc-web-jobs-count").textContent = `${total} job(s)`;
   const subJobsEl = document.getElementById("kb-subtab-jobs-count");
@@ -3183,15 +3191,24 @@ function renderKBWebJobs() {
     }
     const details = el("details", {
       className: `ujob-card kb-absorb-card ${active ? "ujob-running" : ""}`,
+      "data-web-job-id": id,
       open: state.kbExpandedWebJobs.has(id),
     }, summaryNode, el("div", { className: "kb-absorb-detail" },
       ...detailNodes.length ? detailNodes : [el("div", { className: "muted small" }, "No additional crawl trace was returned for this job.")]
     ));
+    const detailPane = details.querySelector(".kb-absorb-detail");
+    if (detailPane) detailPane.scrollTop = state.kbExpandedWebJobScroll.get(id) || 0;
     details.addEventListener("toggle", () => {
       if (!id) return;
       if (details.open) state.kbExpandedWebJobs.add(id);
-      else state.kbExpandedWebJobs.delete(id);
+      else {
+        state.kbExpandedWebJobs.delete(id);
+        state.kbExpandedWebJobScroll.delete(id);
+      }
     });
+    detailPane?.addEventListener("scroll", () => {
+      if (id && detailPane) state.kbExpandedWebJobScroll.set(id, detailPane.scrollTop);
+    }, { passive: true });
     const stop = details.querySelector("[data-web-job-cancel]");
     stop?.addEventListener("click", (event) => event.stopPropagation());
     return details;
