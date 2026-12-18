@@ -61,6 +61,8 @@ type Service struct {
 
 	pullsMu     sync.Mutex
 	pullCancels map[string]context.CancelFunc
+	pullWG      sync.WaitGroup
+	closing     bool
 
 	coachMu             sync.Mutex
 	coachInFlight       map[string]int
@@ -313,6 +315,33 @@ func (s *Service) AutoStartRuntimes(ctx context.Context) []error {
 }
 
 func (s *Service) Close(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	// Stop every registered background operation before closing the stores and
+	// memory engine it may still be using. New work is rejected once closing
+	// begins, and the WaitGroup is fully registered before Close can wait.
+	s.pullsMu.Lock()
+	s.closing = true
+	for _, cancel := range s.pullCancels {
+		if cancel != nil {
+			cancel()
+		}
+	}
+	s.pullsMu.Unlock()
+
+	workersDone := make(chan struct{})
+	go func() {
+		s.pullWG.Wait()
+		close(workersDone)
+	}()
+	select {
+	case <-workersDone:
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for Romy background jobs to stop: %w", ctx.Err())
+	}
+
 	var firstErr error
 	if s.RuntimeManager != nil {
 		if err := s.RuntimeManager.Close(ctx); err != nil {
@@ -754,19 +783,25 @@ func (s *Service) installModelWithAutoAssign(id, model, autoAssignCap string, ap
 	for _, consumer := range binding.Consumers {
 		consumerIDs = append(consumerIDs, consumer.ID)
 	}
+	s.pullsMu.Lock()
+	if s.closing {
+		s.pullsMu.Unlock()
+		return jobs.Job{}, errors.New("Romy Core is shutting down; model installation was not started")
+	}
 	job, err := s.Jobs.CreateModelPull(jobs.Job{
 		Type: "model.install", Name: "Download " + model, BackendID: id, Model: model,
 		StoreID: binding.ID, StorePath: binding.Path, StoreConsumers: consumerIDs,
 		Message: fmt.Sprintf("Queued for coordinated installation in model store %s", binding.ID),
 	})
 	if err != nil {
+		s.pullsMu.Unlock()
 		return jobs.Job{}, err
 	}
 	pullCtx, pullCancel := context.WithTimeout(context.Background(), 24*time.Hour)
-	s.pullsMu.Lock()
 	if s.pullCancels == nil {
 		s.pullCancels = make(map[string]context.CancelFunc)
 	}
+	s.pullWG.Add(1)
 	s.pullCancels[job.ID] = pullCancel
 	s.pullsMu.Unlock()
 	go s.runModelPull(pullCtx, job.ID, b, model, adapter, binding, autoAssignCap, pullCancel)
@@ -848,6 +883,7 @@ func (s *Service) verifyModelAbsentFromStore(ctx context.Context, adapter provid
 }
 
 func (s *Service) runModelPull(ctx context.Context, jobID string, b config.Backend, model string, adapter providers.Adapter, binding modelStoreBinding, autoAssignCap string, cancel context.CancelFunc) {
+	defer s.pullWG.Done()
 	defer cancel()
 	defer func() {
 		s.pullsMu.Lock()
