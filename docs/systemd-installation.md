@@ -18,6 +18,12 @@ Install the binaries as `/usr/bin/romy-core` and `/usr/bin/romyctl`. Install the
 ```sh
 sudo install -Dm0644 packaging/systemd/romy.service \
   /usr/lib/systemd/system/romy.service
+sudo install -Dm0644 packaging/systemd/romy-wg-pool.service \
+  /usr/lib/systemd/system/romy-wg-pool.service
+sudo install -Dm0644 packaging/systemd/romy-wg-sync.service \
+  /usr/lib/systemd/system/romy-wg-sync.service
+sudo install -Dm0644 packaging/systemd/romy-wg-sync.path \
+  /usr/lib/systemd/system/romy-wg-sync.path
 sudo install -Dm0644 packaging/systemd/sysusers.d/romycore.conf \
   /usr/lib/sysusers.d/romycore.conf
 sudo install -Dm0644 packaging/systemd/tmpfiles.d/romycore.conf \
@@ -33,10 +39,32 @@ Before enabling the service, ensure the intended SSD paths exist and their owner
 
 The machine's existing backend IDs and capability assignments must be migrated into `/etc/romycore/config.json`; do not create duplicate backends. Preserve the current configuration as a dated backup before installing the copy. The new service must not start with an empty/default configuration if the existing Core configuration is available. After Core starts, select system runtime mode with `romyctl runtime mode system`, set the model-storage root to `/srv/models`, and verify storage paths before enabling provider auto-start.
 
+## Outbound WireGuard pool lifecycle
+
+Romy's outbound pool consists only of the explicitly managed
+`/etc/wireguard/romy-wgN.conf` interfaces. The inbound `wg-admin` interface
+is a separate administration path and is never included in pool reconciliation.
+
+`romy.service` orders startup behind `romy-wg-sync.service` and
+`romy-wg-pool.service`. The latter runs as root before Core and invokes
+`romy-provision wg-sync --connect-all`: staged changes are applied first,
+then every installed `romy-wgN.conf` is brought up if it is not already
+active. An already-up route is left untouched. The path unit continues to
+apply later staged imports, connect requests and removals.
+
+The loopback-only HTTP/CONNECT WGPool proxy is part of the Go Core process.
+It starts before managed child runtimes and is closed with Core. Its router
+rediscovers active `romy-wgN` links dynamically, so a Core restart recreates
+the proxy while retaining healthy kernel tunnels. External traffic remains
+fail-closed when no outbound pool route is available; loopback/private-LAN
+traffic remains direct. Nothing in this lifecycle starts, stops or rewrites
+`wg-admin` or any unrelated host WireGuard interface.
+
 ## Enable Core
 
 ```sh
 sudo systemctl daemon-reload
+sudo systemctl enable --now romy-wg-sync.path
 sudo systemctl enable --now romy.service
 systemctl status romy.service --no-pager
 ```

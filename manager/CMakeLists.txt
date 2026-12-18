@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(RomyManager
-    VERSION 0.1.0
+    VERSION 0.2.2
     DESCRIPTION "Native desktop manager for Romy Core"
     LANGUAGES CXX
 )
@@ -20,6 +20,8 @@ add_executable(romy-manager
     src/main.cpp
     src/main_window.cpp
     src/main_window.h
+    src/connections_page.cpp
+    src/connections_page.h
     src/assignments_page.cpp
     src/assignments_page.h
     src/catalog_page.cpp

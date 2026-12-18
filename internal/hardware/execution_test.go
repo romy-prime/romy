@@ -1,6 +1,7 @@
 package hardware
 
 import (
+	"context"
 	"net"
 	"os"
 	"path/filepath"
@@ -238,5 +239,34 @@ func TestVisibilityOverridesAndEngineCountersAloneCannotVerifyTarget(t *testing.
 	got = AssessExecutionTarget("igpu", observation)
 	if !got.Verified || got.Status != "verified" {
 		t.Fatalf("device-specific allocation assessment = %#v, want verified", got)
+	}
+}
+
+
+func TestObserveBackendExecutionSkipsLiveProbesWhenRequested(t *testing.T) {
+	root := t.TempDir()
+	probeLog := filepath.Join(root, "probes.log")
+	for _, name := range []string{"vulkaninfo", "nvidia-smi"} {
+		script := "#!/bin/sh\nprintf '%s\\n' \"" + name + "\" >> \"$ROMY_HARDWARE_PROBE_TEST_LOG\"\n"
+		if err := os.WriteFile(filepath.Join(root, name), []byte(script), 0o755); err != nil {
+			t.Fatalf("write fake %s: %v", name, err)
+		}
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("create loopback listener: %v", err)
+	}
+	defer listener.Close()
+
+	t.Setenv("PATH", root)
+	t.Setenv("ROMY_HARDWARE_PROBE_TEST_LOG", probeLog)
+	t.Setenv("ROMY_SKIP_HARDWARE_RUNTIME_PROBES", "1")
+	endpoint := "http://" + listener.Addr().String()
+	observation := ObserveBackendExecution(context.Background(), endpoint)
+	if observation.Status != "not-checked" {
+		t.Fatalf("status = %q, want not-checked; observation=%#v", observation.Status, observation)
+	}
+	if _, err := os.Stat(probeLog); !os.IsNotExist(err) {
+		t.Fatalf("a live hardware probe was executed; probe log stat error = %v", err)
 	}
 }

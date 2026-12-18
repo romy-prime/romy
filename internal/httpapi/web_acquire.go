@@ -255,3 +255,13 @@ func (s *Server) browseResearchPage(w http.ResponseWriter, r *http.Request) {
 		"page": result,
 	})
 }
+
+
+func (s *Server) networkHubStatus(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":  true,
+		"hub": s.app.NetworkHubStatus(ctx),
+	})
+}

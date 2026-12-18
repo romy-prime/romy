@@ -2,17 +2,22 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QStringList>
 #include <QWidget>
 
 class CoreApiClient;
+class QCheckBox;
 class QComboBox;
+class QDoubleSpinBox;
 class QGroupBox;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
+class QSpinBox;
 class QTabWidget;
 class QTableWidget;
+class QTimer;
 
 class MemoryPage final : public QWidget
 {
@@ -27,6 +32,9 @@ public:
 private:
     void buildUi();
     QWidget *buildKnowledgeBuilderTab(QWidget *parent);
+    QWidget *buildVisualGalleryTab(QWidget *parent);
+    QWidget *buildWebAbsorptionTab(QWidget *parent);
+    QWidget *buildIntakeTab(QWidget *parent);
     QWidget *buildMemoryTiersTab(QWidget *parent);
 
     void handleResponse(const QString &endpoint, const QJsonObject &response);
@@ -38,6 +46,19 @@ private:
     void populateKnowledge();
     void populateQueue();
     void refreshSelectedCollectionDocs();
+    void populateAssets();
+    void populateWebJobs();
+    void populateVisionJobs();
+    void refreshWebJobs();
+    void refreshVisionJobs();
+    void previewWebAbsorption();
+    void startWebAbsorption();
+    void cancelSelectedWebAbsorption();
+    void showSelectedWebAbsorptionDetails();
+    void addIntakeFiles();
+    void removeSelectedIntakeFiles();
+    void processIntakeFiles();
+    void queueIntakeFiles(const QStringList &paths);
 
     // Knowledge Base Builder actions
     void openCreateOrEditCollectionDialog(bool editing);
@@ -101,7 +122,40 @@ private:
     QPushButton *topicSearchBtn_ = nullptr;
     QPlainTextEdit *topicRecallPreview_ = nullptr;
 
-    // Tab 2: Memory & Tiers
+    // Tab 2: Visual & Media Gallery
+    QComboBox *galleryCategoryCombo_ = nullptr;
+    QLineEdit *gallerySearchEdit_ = nullptr;
+    QTableWidget *assetsTable_ = nullptr;
+
+    // Tab 3: Polite Web Absorption
+    QLineEdit *webSeedEdit_ = nullptr;
+    QComboBox *webCollectionCombo_ = nullptr;
+    QComboBox *webScopeCombo_ = nullptr;
+    QSpinBox *webMaxPagesSpin_ = nullptr;
+    QDoubleSpinBox *webMinDelaySpin_ = nullptr;
+    QDoubleSpinBox *webMaxDelaySpin_ = nullptr;
+    QComboBox *webRouteCombo_ = nullptr;
+    QLabel *webRouteSummaryLabel_ = nullptr;
+    QLabel *webFeedbackLabel_ = nullptr;
+    QPlainTextEdit *webPreviewEdit_ = nullptr;
+    QTableWidget *webJobsTable_ = nullptr;
+    QPlainTextEdit *webJobDetailsEdit_ = nullptr;
+    QPushButton *webCancelBtn_ = nullptr;
+    QTimer *webPollTimer_ = nullptr;
+
+    // Tab 4: Vivid Drop Files, Archives, Notes & Vision
+    QLabel *intakeCapabilitiesLabel_ = nullptr;
+    QTableWidget *intakeQueueTable_ = nullptr;
+    QComboBox *intakeCollectionCombo_ = nullptr;
+    QComboBox *intakeStoragePolicyCombo_ = nullptr;
+    QCheckBox *intakeVisionCheck_ = nullptr;
+    QPushButton *intakeProcessBtn_ = nullptr;
+    QPlainTextEdit *intakeResultsEdit_ = nullptr;
+    QTableWidget *visionJobsTable_ = nullptr;
+    QTimer *visionPollTimer_ = nullptr;
+    QStringList intakePaths_;
+
+    // Tab 5: Memory & Tiers
     QPushButton *consolidateBtn_ = nullptr;
     QPushButton *lifecycleBtn_ = nullptr;
     QLineEdit *searchEdit_ = nullptr;
@@ -122,5 +176,8 @@ private:
     QJsonArray collections_;
     QJsonArray records_;
     QJsonArray kbDocs_;
+    QJsonArray assets_;
+    QJsonArray webJobs_;
+    QJsonArray visionJobs_;
     QJsonArray queue_;
 };

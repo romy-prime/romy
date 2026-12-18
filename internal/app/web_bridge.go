@@ -16,7 +16,8 @@ func (s *Service) WebBridgeStatus(ctx context.Context) webacquire.WebBridgeStatu
 	st := webacquire.DetectHostWireGuard(ctx)
 	var active []string
 	for _, item := range st.Interfaces {
-		if item.Up && !item.IsDefaultRoute && len(item.Addresses) > 0 {
+		if webacquire.IsManagedOutboundWireGuard(item.Name) && item.IsWireGuard &&
+			item.Up && !item.IsDefaultRoute && len(item.Addresses) > 0 {
 			active = append(active, item.Name)
 		}
 	}

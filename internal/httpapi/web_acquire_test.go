@@ -41,13 +41,13 @@ func TestCredentialsAndWebAcquireHTTPAPI(t *testing.T) {
 		return rec
 	}
 
-	// 1. Store a hide.me SOCKS5 proxy profile in the encrypted vault.
+	// 1. Store a Custom SOCKS5 proxy profile in the encrypted vault.
 	const rawSecret = "super-secret-hideme-pass-98765"
 	putRes := doJSON(http.MethodPost, "/api/v1/credentials", map[string]any{
-		"name":     "hide.me SOCKS5",
-		"provider": "hide.me",
+		"name":     "Custom SOCKS5",
+		"provider": "custom",
 		"kind":     "socks5_proxy",
-		"endpoint": "socks.hide.me:1080",
+		"endpoint": "proxy.example.invalid:1080",
 		"username": "h3x_user",
 		"secret":   rawSecret,
 	})
@@ -150,8 +150,9 @@ func TestCredentialsAndWebAcquireHTTPAPI(t *testing.T) {
 		t.Fatalf("unexpected crawl start body: %s", crawlRes.Body.String())
 	}
 
-	// Poll until job completes (max 8 seconds for 2 pages at ~1.05s jitter).
-	deadline := time.Now().Add(8 * time.Second)
+	// Poll with enough headroom for slower shared CI runners; each fetch may
+	// spend its configured politeness delay before the job can finish.
+	deadline := time.Now().Add(25 * time.Second)
 	var finalStatus string
 	for time.Now().Before(deadline) {
 		jobRes := doJSON(http.MethodGet, "/api/v1/knowledge/web/jobs/"+started.Job.ID, nil)
@@ -195,14 +196,14 @@ func TestCredentialsAndWebAcquireHTTPAPI(t *testing.T) {
 		t.Fatalf("expected absorbed Gentoo Portage page in search results, got: %d %s", searchRes.Code, searchRes.Body.String())
 	}
 
-	// 8. Check host WireGuard status endpoint and saving a hide.me WireGuard interface profile.
+	// 8. Check host WireGuard status endpoint and saving a Imported WireGuard interface profile.
 	wgStatusRes := doJSON(http.MethodGet, "/api/v1/network/wireguard", nil)
 	if wgStatusRes.Code != http.StatusOK || !strings.Contains(wgStatusRes.Body.String(), `"wireguard"`) {
 		t.Fatalf("GET /api/v1/network/wireguard failed: %d %s", wgStatusRes.Code, wgStatusRes.Body.String())
 	}
 	wgPutRes := doJSON(http.MethodPost, "/api/v1/credentials", map[string]any{
-		"name":       "hide.me WireGuard",
-		"provider":   "hide.me",
+		"name":       "Imported WireGuard",
+		"provider":   "WireGuard",
 		"kind":       "wireguard_iface",
 		"endpoint":   "romy-wg0",
 		"tunnel_dns": "10.130.0.1",
@@ -213,7 +214,7 @@ func TestCredentialsAndWebAcquireHTTPAPI(t *testing.T) {
 
 	convRes := doJSON(http.MethodPost, "/api/v1/network/wireguard/split-tunnel-convert", map[string]any{
 		"interface_name": "romy-wg0",
-		"raw_config": "[Interface]\nPrivateKey = SAMPLEKEY=\nAddress = 10.130.0.5/32\nDNS = 10.130.0.1\n\n[Peer]\nPublicKey = PUBKEY=\nAllowedIPs = 0.0.0.0/0\nEndpoint = nl.hideservers.net:51820\n",
+		"raw_config": "[Interface]\nPrivateKey = SAMPLEKEY=\nAddress = 10.130.0.5/32\nDNS = 10.130.0.1\n\n[Peer]\nPublicKey = PUBKEY=\nAllowedIPs = 0.0.0.0/0\nEndpoint = nl.example.invalid:51820\n",
 	})
 	if convRes.Code != http.StatusOK || !strings.Contains(convRes.Body.String(), "Table = 51820") || !strings.Contains(convRes.Body.String(), `"primary_dns":"10.130.0.1"`) {
 		t.Fatalf("POST split-tunnel-convert failed: %d %s", convRes.Code, convRes.Body.String())
@@ -225,11 +226,11 @@ func TestCredentialsAndWebAcquireHTTPAPI(t *testing.T) {
 		"files": []map[string]any{
 			{
 				"filename":   "nl-amsterdam.conf",
-				"raw_config": "[Interface]\nPrivateKey = KEY1=\nAddress = 10.130.0.5/32\nDNS = 10.130.0.1\n\n[Peer]\nPublicKey = PUB1=\nAllowedIPs = 0.0.0.0/0\nEndpoint = nl.hideservers.net:51820\n",
+				"raw_config": "[Interface]\nPrivateKey = KEY1=\nAddress = 10.130.0.5/32\nDNS = 10.130.0.1\n\n[Peer]\nPublicKey = PUB1=\nAllowedIPs = 0.0.0.0/0\nEndpoint = nl.example.invalid:51820\n",
 			},
 			{
 				"filename":   "de-frankfurt.conf",
-				"raw_config": "[Interface]\nPrivateKey = KEY2=\nAddress = 10.130.1.5/32\nDNS = 10.130.1.1\n\n[Peer]\nPublicKey = PUB2=\nAllowedIPs = 0.0.0.0/0\nEndpoint = de.hideservers.net:51820\n",
+				"raw_config": "[Interface]\nPrivateKey = KEY2=\nAddress = 10.130.1.5/32\nDNS = 10.130.1.1\n\n[Peer]\nPublicKey = PUB2=\nAllowedIPs = 0.0.0.0/0\nEndpoint = de.example.invalid:51820\n",
 			},
 		},
 	})

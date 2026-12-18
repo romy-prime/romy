@@ -157,6 +157,27 @@ func (m *Manager) refreshSheetMeta(sh *Sheet) {
 	sh.ImageURL = ""
 }
 
+func isMP4Header(header []byte) bool {
+	if len(header) < 12 || string(header[4:8]) != "ftyp" {
+		return false
+	}
+	boxSize := uint32(header[0])<<24 | uint32(header[1])<<16 | uint32(header[2])<<8 | uint32(header[3])
+	return boxSize >= 8
+}
+
+func isMP4File(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	header := make([]byte, 12)
+	if _, err := io.ReadFull(f, header); err != nil {
+		return false
+	}
+	return isMP4Header(header)
+}
+
 func (m *Manager) refreshJobURLs(j *Job) {
 	if j == nil {
 		return
@@ -167,11 +188,12 @@ func (m *Manager) refreshJobURLs(j *Job) {
 			j.FinalVideoPath = cand
 		}
 	}
-	if j.FinalVideoPath != "" {
-		if st, err := os.Stat(j.FinalVideoPath); err == nil && st.Size() > 0 {
-			j.HasFinalVideo = true
-			j.FinalVideoURL = fmt.Sprintf("/api/v1/videogen/jobs/%s/final.mp4", j.ID)
-		}
+	if j.FinalVideoPath != "" && isMP4File(j.FinalVideoPath) {
+		j.HasFinalVideo = true
+		j.FinalVideoURL = fmt.Sprintf("/api/v1/videogen/jobs/%s/final.mp4", j.ID)
+	} else {
+		j.HasFinalVideo = false
+		j.FinalVideoURL = ""
 	}
 	for i := range j.Shots {
 		sh := &j.Shots[i]
@@ -793,8 +815,8 @@ func (m *Manager) ShotFilePath(jobID string, shotIndex int, kind string) (string
 		return "", errors.New("job not found")
 	}
 	if kind == "final" {
-		if j.FinalVideoPath == "" {
-			return "", errors.New("final assembled video not ready")
+		if j.FinalVideoPath == "" || !j.HasFinalVideo || !isMP4File(j.FinalVideoPath) {
+			return "", errors.New("verified final MP4 is not ready")
 		}
 		return j.FinalVideoPath, nil
 	}
@@ -1004,6 +1026,19 @@ func (m *Manager) runJob(ctx context.Context, jobID string, onProgress ProgressC
 			return
 		}
 
+		if !isMP4Header(vidBytes) {
+			m.updateJob(jobID, onProgress, func(j *Job) {
+				now := time.Now().UTC()
+				j.Shots[i].Status = "failed"
+				j.Shots[i].Error = "ComfyUI returned an artifact without an MP4 container header"
+				j.Status = "failed"
+				j.Error = fmt.Sprintf("shot %d output is not an MP4 video artifact", i+1)
+				j.Message = j.Error
+				j.FinishedAt = &now
+			})
+			return
+		}
+
 		shotPath := filepath.Join(jobDir, fmt.Sprintf("shot_%02d.mp4", i))
 		if err := os.WriteFile(shotPath, vidBytes, 0o644); err != nil {
 			m.updateJob(jobID, onProgress, func(j *Job) {
@@ -1043,14 +1078,35 @@ func (m *Manager) runJob(ctx context.Context, jobID string, onProgress ProgressC
 	})
 
 	if len(shotVideos) == 1 {
-		if raw, err := os.ReadFile(shotVideos[0]); err == nil {
-			_ = os.WriteFile(finalPath, raw, 0o644)
+		raw, err := os.ReadFile(shotVideos[0])
+		if err == nil {
+			err = os.WriteFile(finalPath, raw, 0o644)
+		}
+		if err != nil {
+			m.updateJob(jobID, onProgress, func(j *Job) {
+				now := time.Now().UTC()
+				j.Status = "failed"
+				j.Error = "could not save final MP4: " + err.Error()
+				j.Message = j.Error
+				j.FinishedAt = &now
+			})
+			return
 		}
 	} else if err := concatVideosFFmpeg(ctx, shotVideos, finalPath); err != nil {
 		m.updateJob(jobID, onProgress, func(j *Job) {
 			now := time.Now().UTC()
 			j.Status = "failed"
 			j.Error = "ffmpeg final assembly failed: " + err.Error()
+			j.Message = j.Error
+			j.FinishedAt = &now
+		})
+		return
+	}
+	if !isMP4File(finalPath) {
+		m.updateJob(jobID, onProgress, func(j *Job) {
+			now := time.Now().UTC()
+			j.Status = "failed"
+			j.Error = "final output is missing or does not contain an MP4 container header"
 			j.Message = j.Error
 			j.FinishedAt = &now
 		})

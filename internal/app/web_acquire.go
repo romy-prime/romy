@@ -19,6 +19,8 @@ import (
 
 var managedWGIfaceRe = regexp.MustCompile(`^romy-wg[0-9]{1,2}$`)
 
+const maxConcurrentWebCrawls = 4
+
 // WebCrawlJobView combines Romy's durable Job metadata with live acquisition
 // progress and the transparent URL audit log.
 type WebCrawlJobView struct {
@@ -92,7 +94,7 @@ func (s *Service) HostWireGuardStatus(ctx context.Context) webacquire.HostWireGu
 	return st
 }
 
-// ConvertWireGuardSplitTunnel transforms a standard hide.me / WireGuard .conf
+// ConvertWireGuardSplitTunnel transforms a standard WireGuard .conf
 // into a strict Romy-only split-tunnel-always wg-quick config strictly in memory
 // (never persisting or logging the private key).
 func (s *Service) ConvertWireGuardSplitTunnel(req webacquire.SplitTunnelConvertRequest) (webacquire.SplitTunnelConvertResult, error) {
@@ -219,7 +221,7 @@ func (s *Service) StageWireGuardSplitTunnelBatch(ctx context.Context, req webacq
 			_, _ = s.Credentials.Put(credentials.ProfileInput{
 				ID:        item.entry.InterfaceName,
 				Name:      item.entry.ProfileName,
-				Provider:  "hide.me",
+				Provider:  "WireGuard",
 				Kind:      credentials.KindWireGuardIface,
 				Endpoint:  item.entry.InterfaceName,
 				TunnelDNS: item.entry.PrimaryDNS,
@@ -364,7 +366,8 @@ func (s *Service) resolveWebRoute(req webacquire.CrawlRequest) (*credentials.Res
 		var ifaces []string
 		var dnsList []string
 		for _, item := range st.Interfaces {
-			if item.Up && !item.IsDefaultRoute && len(item.Addresses) > 0 {
+			if webacquire.IsManagedOutboundWireGuard(item.Name) && item.IsWireGuard &&
+				item.Up && !item.IsDefaultRoute && len(item.Addresses) > 0 {
 				ifaces = append(ifaces, item.Name)
 				dnsList = append(dnsList, savedDNS[item.Name])
 			}
@@ -476,11 +479,21 @@ func (s *Service) StartWebCrawl(req webacquire.CrawlRequest) (jobs.Job, error) {
 		return jobs.Job{}, err
 	}
 
+	s.pullsMu.Lock()
+	if s.webCrawlSlots == nil {
+		s.webCrawlSlots = make(chan struct{}, maxConcurrentWebCrawls)
+	}
+	slots := s.webCrawlSlots
+	s.pullsMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	s.pullsMu.Lock()
+	if s.pullCancels == nil {
+		s.pullCancels = make(map[string]context.CancelFunc)
+	}
+	s.pullCancels[job.ID] = cancel
+	s.pullsMu.Unlock()
+
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-		s.pullsMu.Lock()
-		s.pullCancels[job.ID] = cancel
-		s.pullsMu.Unlock()
 		defer func() {
 			cancel()
 			s.pullsMu.Lock()
@@ -489,8 +502,38 @@ func (s *Service) StartWebCrawl(req webacquire.CrawlRequest) (jobs.Job, error) {
 		}()
 
 		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+			j.Message = fmt.Sprintf("Queued for one of %d concurrent web absorption slots", maxConcurrentWebCrawls)
+		})
+
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		case <-ctx.Done():
+			_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+				if errors.Is(ctx.Err(), context.Canceled) {
+					j.Status = "cancelled"
+					j.Message = "Web absorption cancelled while queued"
+				} else {
+					j.Status = "failed"
+					j.Error = ctx.Err().Error()
+					j.Message = "Web absorption expired while waiting for a worker slot"
+				}
+				j.FinishedAt = time.Now().UTC()
+			})
+			return
+		}
+		if ctx.Err() != nil {
+			_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+				j.Status = "cancelled"
+				j.Message = "Web absorption cancelled before crawling began"
+				j.FinishedAt = time.Now().UTC()
+			})
+			return
+		}
+		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
 			j.Status = "running"
 			j.StartedAt = time.Now().UTC()
+			j.Message = "Started polite absorption"
 		})
 
 		saveProgress := func(p webacquire.CrawlProgress) {

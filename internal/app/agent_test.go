@@ -3,9 +3,10 @@ package app
 import (
 	"context"
 	"strings"
-
-	"romy/internal/memory"
 	"testing"
+
+	"romy/internal/jobs"
+	"romy/internal/memory"
 )
 
 func TestRunAgentRejectsInvalidGoalBeforeServiceAccess(t *testing.T) {
@@ -15,6 +16,50 @@ func TestRunAgentRejectsInvalidGoalBeforeServiceAccess(t *testing.T) {
 	}
 	if _, err := service.RunAgent(context.Background(), AgentRunRequest{Goal: strings.Repeat("x", 4001)}); err == nil {
 		t.Fatal("expected oversized goal to be rejected")
+	}
+}
+
+func TestAgentJobProgressUpdaterPersistsMonotonicProgress(t *testing.T) {
+	manager, err := jobs.NewManager("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := manager.Create(jobs.Job{Type: "agent.run", Name: "Romy agent: test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Update(job.ID, func(j *jobs.Job) {
+		j.Status = "running"
+		j.Progress = 1
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	update := agentJobProgressUpdater(manager, job.ID)
+	update(42, "ACT: source crawls in progress")
+	update(20, "THINK: delayed phase update")
+
+	got, ok := manager.Get(job.ID)
+	if !ok {
+		t.Fatal("agent job disappeared")
+	}
+	if got.Progress != 42 {
+		t.Fatalf("progress regressed to %v; want 42", got.Progress)
+	}
+	if got.Message != "THINK: delayed phase update" {
+		t.Fatalf("message = %q, want latest phase message", got.Message)
+	}
+
+	if err := manager.Update(job.ID, func(j *jobs.Job) { j.Status = "cancelling" }); err != nil {
+		t.Fatal(err)
+	}
+	update(65, "VERIFY: this must not overwrite cancellation")
+	got, _ = manager.Get(job.ID)
+	if got.Status != "cancelling" {
+		t.Fatalf("status = %q, want cancelling", got.Status)
+	}
+	if got.Progress != 42 {
+		t.Fatalf("progress changed after cancellation: %v", got.Progress)
 	}
 }
 
@@ -77,5 +122,36 @@ func TestResearchCrawlsVerifiedRequiresEverySuccessfulAudit(t *testing.T) {
 	missingAudit[0].AuditAvailable = false
 	if researchCrawlsVerified(missingAudit, 2) {
 		t.Fatal("crawl without its progress audit was accepted")
+	}
+}
+
+func TestResearchCrawlsUsableKeepsAuditedPartialResults(t *testing.T) {
+	crawls := []ResearchCrawlReport{
+		{JobID: "ok", Status: "succeeded", AuditAvailable: true, Fetched: 2, Ingested: 2},
+		{JobID: "failed", Status: "failed", AuditAvailable: true, Fetched: 1, Ingested: 1},
+		{JobID: "cancelled", Status: "cancelled"},
+	}
+	usable, terminal := researchCrawlsUsable(crawls, 3)
+	if !terminal || usable != 1 {
+		t.Fatalf("researchCrawlsUsable() = (%d, %v), want (1, true)", usable, true)
+	}
+}
+
+func TestResearchCrawlsUsableRejectsNoSuccessAndUnfinishedJobs(t *testing.T) {
+	failed := []ResearchCrawlReport{
+		{JobID: "a", Status: "failed", AuditAvailable: true},
+		{JobID: "b", Status: "cancelled"},
+	}
+	usable, terminal := researchCrawlsUsable(failed, 2)
+	if !terminal || usable != 0 {
+		t.Fatalf("failed-only summary = (%d, %v), want (0, true)", usable, true)
+	}
+	unfinished := []ResearchCrawlReport{
+		{JobID: "a", Status: "succeeded", AuditAvailable: true},
+		{JobID: "b", Status: "running", AuditAvailable: true},
+	}
+	usable, terminal = researchCrawlsUsable(unfinished, 2)
+	if terminal || usable != 1 {
+		t.Fatalf("unfinished summary = (%d, %v), want (1, false)", usable, false)
 	}
 }

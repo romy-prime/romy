@@ -42,6 +42,7 @@ type SyncWireGuardOptions struct {
 	StagingDir  string
 	TargetDir   string
 	StatusFile  string
+	ConnectAll  bool // ensure every installed Romy pool config is active (service startup)
 	SkipWGQuick bool // true in unit tests that do not invoke real wg-quick
 }
 
@@ -74,23 +75,23 @@ func SyncWireGuard(ctx context.Context, opts SyncWireGuardOptions) WireGuardSync
 	entries, err := os.ReadDir(stagingDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			rep.Message = "No staged WireGuard updates pending."
+			entries = nil
+		} else {
+			rep.OK = false
+			rep.Errors = append(rep.Errors, fmt.Sprintf("read staging dir %s: %v", stagingDir, err))
+			rep.Message = "Failed to read WireGuard staging directory."
 			return rep
 		}
-		rep.OK = false
-		rep.Errors = append(rep.Errors, fmt.Sprintf("read staging dir %s: %v", stagingDir, err))
-		rep.Message = "Failed to read WireGuard staging directory."
-		return rep
 	}
 
-	if len(entries) == 0 {
+	if len(entries) == 0 && !opts.ConnectAll {
 		rep.Message = "No staged WireGuard updates pending."
 		return rep
 	}
 
 	replaceAll := false
 	removeAll := false
-	connectAll := false
+	connectAll := opts.ConnectAll
 	toRemove := map[string]bool{}
 	toConnect := map[string]bool{}
 	stagedConfs := map[string]string{} // iface -> path
@@ -265,6 +266,13 @@ func SyncWireGuard(ctx context.Context, opts SyncWireGuardOptions) WireGuardSync
 			continue
 		}
 		if !opts.SkipWGQuick {
+			// Core's ExecStartPre uses ConnectAll on every service start. Leave
+			// already-active pool interfaces untouched so restarting Romy never
+			// interrupts a healthy tunnel.
+			if opts.ConnectAll && wireGuardInterfaceUp(ctx, iface) {
+				rep.Skipped = append(rep.Skipped, iface+" (already up)")
+				continue
+			}
 			teardownManagedInterface(ctx, iface)
 			if err := runWGQuick(ctx, "up", iface); err != nil {
 				rep.Errors = append(rep.Errors, fmt.Sprintf("wg-quick up %s: %v", iface, err))
@@ -292,6 +300,16 @@ func SyncWireGuard(ctx context.Context, opts SyncWireGuardOptions) WireGuardSync
 
 	writeSyncReceipt(statusFile, rep)
 	return rep
+}
+
+func wireGuardInterfaceUp(ctx context.Context, iface string) bool {
+	wgPath, err := exec.LookPath("wg")
+	if err != nil {
+		return false
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return exec.CommandContext(cctx, wgPath, "show", iface).Run() == nil
 }
 
 func teardownManagedInterface(ctx context.Context, iface string) {

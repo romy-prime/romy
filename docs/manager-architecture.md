@@ -50,6 +50,16 @@ The API is the boundary between these clients and RomyCore's service layer.
 - The application uses the desktop's configured Qt style and palette. It does
   not embed a browser UI or impose a custom widget toolkit.
 
+## Connections and network administration
+
+WireGuard and hub administration belong in RomyCore's native Manager, not Romy-Face.
+The inbound `wg-admin` interface is a separate administration path and is never
+an outbound pool member. The Core's outbound proxy selects only Romy-owned
+`romy-wgN` interfaces and fails closed when none are active. The Manager's
+Connections page consumes the versioned read-only network status APIs and the
+existing staged operations for imported outbound pool configurations. The hub
+status endpoint reports forwarding, routes, and rules without mutating them.
+
 ## Core API integration
 
 The default API base URL is

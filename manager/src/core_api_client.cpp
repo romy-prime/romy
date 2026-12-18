@@ -2,6 +2,10 @@
 
 #include <QJsonDocument>
 #include <QJsonParseError>
+#include <QFile>
+#include <QFileInfo>
+#include <QHttpMultiPart>
+#include <QHttpPart>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QTimer>
@@ -80,6 +84,126 @@ void CoreApiClient::patchJson(const QString &endpoint, const QJsonObject &body)
 void CoreApiClient::deleteJson(const QString &endpoint)
 {
     sendJsonRequest(QByteArrayLiteral("DELETE"), endpoint);
+}
+
+void CoreApiClient::uploadKnowledgeFiles(const QStringList &paths,
+                                            const QString &collection,
+                                            const QString &storagePolicy,
+                                            bool visionPass)
+{
+    const QString endpoint = QStringLiteral("knowledge/intake/upload");
+    if (paths.isEmpty() || paths.size() > 20) {
+        emit requestFailed(endpoint, tr("Select between 1 and 20 files for ingestion."));
+        return;
+    }
+    const QString scheme = baseUrl_.scheme().toLower();
+    if (!baseUrl_.isValid() || baseUrl_.host().isEmpty()
+        || (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))) {
+        emit requestFailed(endpoint, tr("The Core API URL must be a valid HTTP or HTTPS URL."));
+        return;
+    }
+
+    constexpr qint64 maxFileBytes = 128LL * 1024 * 1024;
+    constexpr qint64 maxBatchBytes = 256LL * 1024 * 1024;
+    qint64 batchBytes = 0;
+    auto *multiPart = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+    const auto appendField = [multiPart](const QByteArray &name, const QByteArray &value) {
+        QHttpPart part;
+        part.setHeader(QNetworkRequest::ContentDispositionHeader,
+                       QVariant(QStringLiteral("form-data; name=\"%1\"").arg(QString::fromLatin1(name))));
+        part.setBody(value);
+        multiPart->append(part);
+    };
+    appendField(QByteArrayLiteral("collection"), collection.toUtf8());
+    appendField(QByteArrayLiteral("storage_policy"), storagePolicy.toUtf8());
+    appendField(QByteArrayLiteral("vision_pass"),
+                visionPass ? QByteArrayLiteral("true") : QByteArrayLiteral("false"));
+
+    for (const QString &path : paths) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            multiPart->deleteLater();
+            emit requestFailed(endpoint, tr("Could not read %1: %2").arg(path, file.errorString()));
+            return;
+        }
+        const qint64 size = file.size();
+        if (size < 0 || size > maxFileBytes || batchBytes + size > maxBatchBytes) {
+            multiPart->deleteLater();
+            emit requestFailed(endpoint,
+                               tr("%1 exceeds the 128 MiB per-file or 256 MiB batch upload limit.")
+                                   .arg(QFileInfo(path).fileName()));
+            return;
+        }
+        batchBytes += size;
+        const QByteArray data = file.readAll();
+        if (file.error() != QFileDevice::NoError) {
+            multiPart->deleteLater();
+            emit requestFailed(endpoint, tr("Could not read %1: %2").arg(path, file.errorString()));
+            return;
+        }
+
+        QHttpPart part;
+        const QString disposition = QStringLiteral("form-data; name=\"files\"; filename=\"%1\"")
+                                        .arg(QFileInfo(path).fileName().replace(QLatin1Char('"'), QLatin1Char('_')));
+        part.setHeader(QNetworkRequest::ContentDispositionHeader, disposition);
+        part.setHeader(QNetworkRequest::ContentTypeHeader,
+                       QStringLiteral("application/octet-stream"));
+        part.setBody(data);
+        multiPart->append(part);
+    }
+
+    QNetworkRequest request(endpointUrl(baseUrl_, endpoint));
+    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("RomyManager"));
+    request.setRawHeader(QByteArrayLiteral("Accept"), QByteArrayLiteral("application/json"));
+    QNetworkReply *reply = network_.post(request, multiPart);
+    multiPart->setParent(reply);
+
+    auto *timeout = new QTimer(reply);
+    timeout->setSingleShot(true);
+    connect(timeout, &QTimer::timeout, reply, [reply]() {
+        reply->setProperty("romyRequestTimedOut", true);
+        reply->abort();
+    });
+    timeout->start(180000);
+
+    connect(reply, &QNetworkReply::finished, this, [this, reply, timeout, endpoint]() {
+        timeout->stop();
+        const QByteArray payload = reply->readAll();
+        if (reply->property("romyRequestTimedOut").toBool()) {
+            emit requestFailed(endpoint, tr("Knowledge intake upload timed out."));
+            reply->deleteLater();
+            return;
+        }
+        QJsonParseError parseError;
+        const QJsonDocument document = QJsonDocument::fromJson(payload, &parseError);
+        if (reply->error() != QNetworkReply::NoError) {
+            QString detail = reply->errorString();
+            if (document.isObject()) {
+                const QString serverError = document.object().value(QStringLiteral("error")).toString();
+                if (!serverError.isEmpty()) detail = serverError;
+            }
+            const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            emit requestFailed(endpoint, statusCode > 0
+                ? tr("Core returned HTTP %1: %2").arg(statusCode).arg(detail)
+                : detail);
+            reply->deleteLater();
+            return;
+        }
+        if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+            emit requestFailed(endpoint, tr("Core returned an invalid JSON intake response."));
+            reply->deleteLater();
+            return;
+        }
+        const QJsonObject response = document.object();
+        if (!response.value(QStringLiteral("ok")).toBool()) {
+            emit requestFailed(endpoint, response.value(QStringLiteral("error")).toString(
+                tr("Core reported that the intake upload failed.")));
+            reply->deleteLater();
+            return;
+        }
+        emit requestSucceeded(endpoint, response);
+        reply->deleteLater();
+    });
 }
 
 void CoreApiClient::sendJsonRequest(const QByteArray &method, const QString &endpoint,

@@ -56,11 +56,9 @@
 
       <div class="sidebar-footer">
         <nav class="nav sidebar-core-nav" aria-label="Core Functions">
-          <button class="nav-btn" data-view="connections" type="button">
-            <span class="nav-icon" aria-hidden="true">☍</span>
-            <span>Connections</span>
-            <span class="nav-count" id="sidebar-conn-count">0</span>
-          </button>
+          <div class="muted small" style="padding:8px 10px;">
+            Network administration and routing are managed in Romy Manager.
+          </div>
           <button class="nav-btn" data-view="system" type="button">
             <span class="nav-icon" aria-hidden="true">⚙</span>
             <span>Settings &amp; Jobs</span>
@@ -262,9 +260,7 @@
             🌐 Absorb from Web
             <span class="ws-tab-count" id="kb-subtab-jobs-count">0</span>
           </button>
-          <button type="button" class="kb-subtab" data-kb-tab="research" role="tab" aria-selected="false">
-            🔍 Research Browser
-          </button>
+          
           <button type="button" class="kb-subtab" data-kb-tab="add" role="tab" aria-selected="false">
             ✎ Drop Files / Add Note
             <span class="ws-tab-count hidden" id="kb-subtab-vision-count">0</span>
@@ -351,7 +347,7 @@
                   <span class="pill pill-ok">robots.txt · jittered</span>
                 </div>
                 <p class="muted small" style="margin:0 0 12px 0;">
-                  Drop an open documentation link below. Romy honors <code>robots.txt</code>, keeps strict 1-at-a-time concurrency with randomized delays so it never hammers hosts, and skips auth or anti-bot gates cleanly.
+                  Drop an open documentation link below. Multiple jobs can absorb different hosts concurrently. Romy coordinates every host across all jobs so only one request at a time reaches that host, honors <code>robots.txt</code> and crawl-delay, and skips auth or anti-bot gates cleanly.
                 </p>
                 <form id="kbcc-web-form" novalidate>
                   <div class="field">
@@ -393,14 +389,11 @@
                     </div>
                   </div>
                   <div class="field">
-                    <div class="status-row">
-                      <label for="kbcc-web-cred" style="margin:0;">Outbound Route (WireGuard / VPN / Direct)</label>
-                      <button type="button" class="btn-link small" id="kbcc-manage-routes-btn">Manage Connections →</button>
+                    <label>Outbound Network Route</label>
+                    <div class="muted small">
+                      Internet absorption uses the configured outbound WireGuard pool (fail-closed), including provider routes such as your paid hide.me service.
+                      Local and private-LAN targets remain direct. Manage hide.me profiles and pool routes in Romy Manager → Connections.
                     </div>
-                    <select id="kbcc-web-cred">
-                      <option value="">Direct (local host network)</option>
-                    </select>
-                    <div class="muted small" id="kbcc-wg-status-hint">Checking host WireGuard interfaces…</div>
                   </div>
                   <div class="form-actions">
                     <button type="button" class="btn btn-secondary btn-sm" id="kbcc-web-preview-btn">Preview Scope</button>
@@ -419,83 +412,16 @@
                   <h3>Web Absorption Status</h3>
                   <span class="muted small" id="kbcc-web-jobs-count">0 jobs</span>
                 </div>
+                <div style="margin-bottom:10px;">
+                  <button type="button" class="btn btn-primary btn-sm" id="kbcc-web-new-job-btn">＋ Start another absorption</button>
+                  <span class="muted small" style="margin-left:8px;">Jobs run independently; same-host requests remain serialized.</span>
+                </div>
                 <div id="kbcc-web-jobs-list">
-                  <div class="muted small">All active crawls, logs, and cancel controls are unified in <strong>⚙ Settings &amp; Jobs</strong>.</div>
+                  <div class="muted small">No web absorptions run yet.</div>
                 </div>
                 <div style="margin-top:12px;">
                   <button type="button" class="btn btn-secondary btn-sm" data-open-jobs-filter="web">⚙ Manage Web Absorb Jobs →</button>
                 </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- KB SUB-PAGE 2B: WIRE-GUARD RESEARCH & TRANSLATION BROWSER -->
-        <div class="kb-tab-panel" id="kb-panel-research">
-          <div class="card" style="margin-bottom: 12px;">
-            <form id="rb-nav-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-              <button type="button" class="btn btn-sm" id="rb-back-btn" title="Back" disabled>◀</button>
-              <button type="button" class="btn btn-sm" id="rb-fwd-btn" title="Forward" disabled>▶</button>
-              <button type="button" class="btn btn-sm" id="rb-reload-btn" title="Reload">↻</button>
-              <button
-                type="button"
-                id="rb-absorb-dot"
-                title="Page absorbability indicator (green = absorbable; click to send to Absorb from Web)"
-                style="width:18px;height:18px;border-radius:50%;border:2px solid rgba(255,255,255,0.28);background:#64748b;cursor:pointer;flex-shrink:0;padding:0;transition:transform 0.15s,box-shadow 0.2s;"
-              ></button>
-              <input
-                id="rb-url-input"
-                type="text"
-                placeholder="Enter any URL or search query (routed strictly over your WireGuard pool)…"
-                style="flex:1;min-width:240px;"
-                required
-              />
-              <select id="rb-target-lang" title="Translate foreign pages into this language (defaults to your OS/browser language)" style="max-width:165px;">
-                <option value="English" selected>Translate → English</option>
-                <option value="French">Translate → French</option>
-                <option value="German">Translate → German</option>
-                <option value="Spanish">Translate → Spanish</option>
-                <option value="Italian">Translate → Italian</option>
-                <option value="Portuguese">Translate → Portuguese</option>
-                <option value="Chinese">Translate → Chinese</option>
-                <option value="Japanese">Translate → Japanese</option>
-                <option value="Korean">Translate → Korean</option>
-                <option value="Russian">Translate → Russian</option>
-              </select>
-              <label class="muted small" style="display:flex;align-items:center;gap:4px;white-space:nowrap;">
-                <input type="checkbox" id="rb-auto-translate" checked />
-                Auto-Translate
-              </label>
-              <button type="submit" class="btn btn-primary btn-sm" id="rb-go-btn">Browse</button>
-            </form>
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px;">
-              <span class="muted small" id="rb-status-line">Enter a URL (e.g. a Chinese, Japanese, or German page) or search term to browse privately through your WireGuard pool.</span>
-              <div id="rb-view-controls" class="hidden" style="display:flex;gap:6px;align-items:center;">
-                <button type="button" class="btn btn-sm btn-primary" id="rb-mode-translated">🌐 Translated</button>
-                <button type="button" class="btn btn-sm" id="rb-mode-original">📄 Original</button>
-                <button type="button" class="btn btn-sm" id="rb-mode-split">◫ Side-by-Side</button>
-                <button type="button" class="btn btn-sm btn-primary hidden" id="rb-send-absorb-btn">+ Absorb into KB</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="kb-browse-grid" style="grid-template-columns: minmax(0, 1fr) 290px;">
-            <div class="card" style="min-height: 420px;">
-              <div class="card-header">
-                <h3 id="rb-page-title">Research Browser</h3>
-                <span class="muted small" id="rb-page-meta">Fail-closed via wg-pool:auto</span>
-              </div>
-              <div id="rb-page-body" class="md-body" style="max-height: 600px; overflow-y: auto;">
-                <p class="muted small">Ready. Every page and search query stays inside your split-tunnel WireGuard pool. A <strong>green dot</strong> means the page is cleanly absorbable (robots.txt OK &amp; no CAPTCHA gate) — click the dot to send it straight to <strong>Absorb from Web</strong> and pick or type your Knowledge Base name.</p>
-              </div>
-            </div>
-            <div class="card" style="min-height: 420px;">
-              <div class="card-header">
-                <h3>Page Links</h3>
-                <span class="muted small" id="rb-links-count">0 links</span>
-              </div>
-              <div id="rb-links-list" style="display:flex;flex-direction:column;gap:6px;max-height:600px;overflow-y:auto;">
-                <span class="muted small">Links extracted from the active page will appear here for click-through browsing.</span>
               </div>
             </div>
           </div>
@@ -621,148 +547,6 @@
                 </form>
                 <div id="kbcc-folder-result" class="kb-preview-box hidden"></div>
               </details>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- CONNECTIONS & OUTBOUND ROUTING VIEW (EVERYDAY WORKSPACE) -->
-      <section class="view" id="view-connections">
-        <header class="view-header">
-          <div>
-            <h1>Connections &amp; Outbound Routing</h1>
-            <p class="muted">Manage Romy's split-tunnel WireGuard routes (up to 10+ simultaneous hide.me tunnels), encrypted proxy credentials, and shared outbound routing pool. Your workstation stays 100% off VPN.</p>
-          </div>
-          <div class="header-actions">
-            <button type="button" class="btn btn-secondary" id="conn-refresh-btn">Refresh</button>
-          </div>
-        </header>
-
-        <div class="conn-grid">
-          <!-- LEFT COLUMN: Live WireGuard Pool + Multi-File Drag & Drop Batch Importer -->
-          <div class="kb-cc-col">
-            <!-- 1. Live Host Split-Tunnel WireGuard Interfaces -->
-            <div class="card">
-              <div class="card-header">
-                <h3>Active Split-Tunnel WireGuard Pool</h3>
-                <div class="connector-pills">
-                  <span class="pill pill-unknown" id="conn-wg-autosync-badge">auto-sync: off</span>
-                  <span class="pill pill-ok" id="conn-wg-pool-badge">0 UP</span>
-                  <button type="button" class="btn btn-primary btn-sm" id="conn-wg-connect-all-btn" title="Bring up / reconnect all installed /etc/wireguard/romy-wg*.conf split-tunnel routes">⚡ Connect All</button>
-                  <button type="button" class="btn btn-danger btn-sm" id="conn-wg-reset-all-btn" title="Tear down and clean up all romy-wg* routes">Reset All romy-wg*</button>
-                </div>
-              </div>
-              <p class="muted small" id="conn-wg-summary" style="margin:0 0 10px 0;">Scanning host WireGuard interfaces…</p>
-              <div id="conn-wg-sync-note" class="muted small hidden" style="margin-bottom:8px;"></div>
-              <div id="conn-wg-live-list"></div>
-            </div>
-
-            <!-- 2. Multi-File Drag & Drop hide.me WireGuard Batch Importer -->
-            <div class="card">
-              <div class="card-header">
-                <h3>Drop hide.me WireGuard <code>.conf</code> Files (Batch)</h3>
-                <span class="pill pill-purple">split-tunnel always</span>
-              </div>
-              <p class="muted small" style="margin:0 0 10px 0;">
-                Drag &amp; drop (or select) all your downloaded hide.me Static WireGuard <code>.conf</code> files at once (up to 16). Romy converts every file to strict isolated split-tunnel tables (<code>51820+</code>), strips host <code>DNS =</code>, saves routes + tunnel DNS, and stages them for automatic activation via <code>romy-wg-sync.path</code> (or <code>sudo romy-provision wg-sync</code>).
-              </p>
-
-              <div id="wg-dropzone" class="wg-dropzone" tabindex="0" role="button" aria-label="Drop WireGuard .conf files here or click to select">
-                <strong>Drop 1–16 hide.me <code>.conf</code> files here</strong>
-                <span class="muted small">or click to browse and multi-select your downloaded configs</span>
-                <input id="kbcc-wg-files" type="file" accept=".conf,.txt" multiple class="hidden" />
-              </div>
-
-              <div id="wg-queued-files" class="wg-queued-list hidden"></div>
-
-              <label class="checkbox-label" style="margin:10px 0;">
-                <input type="checkbox" id="wg-replace-existing" checked />
-                <span>Start fresh from <code>romy-wg0</code> (replace any previous <code>romy-wg*</code> layout)</span>
-              </label>
-
-              <div class="form-actions">
-                <button type="button" class="btn btn-secondary btn-sm hidden" id="wg-clear-queue-btn">Clear Selection</button>
-                <button type="button" class="btn btn-primary btn-sm" id="kbcc-wg-batch-btn" disabled>Convert, Save &amp; Stage All</button>
-              </div>
-
-              <div id="kbcc-wg-conv-result" class="kb-preview-box hidden"></div>
-
-              <details class="kb-subsection">
-                <summary style="cursor:pointer;color:var(--text-muted);font-size:12px;">Or paste a single WireGuard <code>.conf</code> manually</summary>
-                <div class="field" style="margin-top:8px;">
-                  <label for="kbcc-wg-ifname">Interface Name</label>
-                  <input id="kbcc-wg-ifname" type="text" value="romy-wg0" maxlength="15" placeholder="romy-wg0" />
-                </div>
-                <div class="field">
-                  <label for="kbcc-wg-raw">WireGuard .conf text</label>
-                  <textarea id="kbcc-wg-raw" rows="4" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.x.y.z/32&#10;DNS = 10.x.y.1&#10;&#10;[Peer]&#10;..."></textarea>
-                </div>
-                <div class="form-actions">
-                  <span class="muted small">Stages &amp; saves route automatically.</span>
-                  <button type="button" class="btn btn-secondary btn-sm" id="kbcc-wg-convert-btn">Stage Pasted Config</button>
-                </div>
-              </details>
-            </div>
-          </div>
-
-          <!-- RIGHT COLUMN: Saved Routes & Encrypted Credential Vault -->
-          <div class="kb-cc-col">
-            <div class="card">
-              <div class="card-header">
-                <h3>Saved Outbound Routes &amp; Credential Vault</h3>
-                <span class="pill pill-info" id="conn-routes-count">0 saved</span>
-              </div>
-              <div id="kbcc-cred-list"></div>
-            </div>
-
-            <div class="card">
-              <div class="card-header">
-                <h3>Add Route or Encrypted Proxy Credential</h3>
-                <span class="pill pill-purple">AES-256-GCM · 0600</span>
-              </div>
-              <form id="kbcc-cred-form">
-                <div class="inline-field">
-                  <div class="field">
-                    <label for="kbcc-cred-preset">Route / Provider Preset</label>
-                    <select id="kbcc-cred-preset">
-                      <option value="hideme_wg" selected>hide.me WireGuard Interface (fail-closed)</option>
-                      <option value="custom_wg">Custom WireGuard Interface</option>
-                      <option value="hideme_socks5">hide.me SOCKS5 Proxy (inside VPN)</option>
-                      <option value="hideme_http">hide.me HTTP Proxy</option>
-                      <option value="custom_socks5">Custom SOCKS5 Proxy</option>
-                      <option value="custom_http">Custom HTTP Proxy</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="kbcc-cred-name">Profile Name</label>
-                    <input id="kbcc-cred-name" type="text" value="hide.me WireGuard" placeholder="e.g. hide.me NL (romy-wg1)" required />
-                  </div>
-                </div>
-                <div class="inline-field">
-                  <div class="field">
-                    <label for="kbcc-cred-endpoint" id="kbcc-cred-endpoint-label">WireGuard Interface Name</label>
-                    <input id="kbcc-cred-endpoint" type="text" value="romy-wg0" placeholder="romy-wg0" required />
-                  </div>
-                  <div class="field" id="kbcc-cred-dns-wrap">
-                    <label for="kbcc-cred-dns">In-Tunnel DNS <span class="muted">(optional)</span></label>
-                    <input id="kbcc-cred-dns" type="text" placeholder="e.g. 10.130.0.1 (from .conf)" />
-                  </div>
-                </div>
-                <div class="inline-field hidden" id="kbcc-cred-auth-row">
-                  <div class="field">
-                    <label for="kbcc-cred-user">Account Username</label>
-                    <input id="kbcc-cred-user" type="text" autocomplete="off" placeholder="hide.me username" />
-                  </div>
-                  <div class="field">
-                    <label for="kbcc-cred-secret">Password / Token</label>
-                    <input id="kbcc-cred-secret" type="password" autocomplete="new-password" placeholder="Encrypted at rest" />
-                  </div>
-                </div>
-                <div class="form-actions">
-                  <span class="muted small" id="kbcc-cred-hint">Fail-closed split-tunnel: refuses to fall back to direct network if tunnel is down.</span>
-                  <button type="submit" class="btn btn-primary btn-sm" id="kbcc-cred-save-btn">Save Route</button>
-                </div>
-              </form>
             </div>
           </div>
         </div>

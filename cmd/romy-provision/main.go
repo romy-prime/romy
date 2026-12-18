@@ -121,11 +121,13 @@ func main() {
 		fs := flag.NewFlagSet("wg-sync", flag.ExitOnError)
 		stagingDir := fs.String("staging-dir", provision.DefaultWireGuardStagingDir, "staging directory for split-tunnel WireGuard configs")
 		targetDir := fs.String("target-dir", provision.DefaultWireGuardTargetDir, "target /etc/wireguard directory")
+		connectAll := fs.Bool("connect-all", false, "ensure every installed Romy-managed romy-wgN config is up")
 		asJSON := fs.Bool("json", false, "output JSON")
 		_ = fs.Parse(os.Args[2:])
 		rep := provision.SyncWireGuard(ctx, provision.SyncWireGuardOptions{
 			StagingDir: *stagingDir,
 			TargetDir:  *targetDir,
+			ConnectAll: *connectAll,
 		})
 		if *asJSON {
 			printJSON(rep)
@@ -168,5 +170,5 @@ func usage() {
   romy-provision inspect [--json]
   romy-provision validate --plan <file.json> [--json]
   romy-provision apply --plan <file.json> --approved [--json]
-  romy-provision wg-sync [--staging-dir <dir>] [--target-dir <dir>] [--json]`)
+  romy-provision wg-sync [--staging-dir <dir>] [--target-dir <dir>] [--connect-all] [--json]`)
 }

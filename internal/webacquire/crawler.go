@@ -25,6 +25,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"romy/internal/credentials"
@@ -184,7 +185,7 @@ func Preview(ctx context.Context, rawReq CrawlRequest, proxyProfile *credentials
 		return res, nil
 	}
 
-	status, ct, body, antiBotHint, err := fetchPage(ctx, client, req.SeedURL)
+	status, ct, body, antiBotHint, err := fetchPolitePage(ctx, client, req.SeedURL, minMS, maxMS)
 	if err != nil {
 		return res, fmt.Errorf("fetch seed page: %w", err)
 	}
@@ -292,7 +293,6 @@ func Crawl(
 		}
 	}
 
-	firstFetch := true
 	for len(queue) > 0 && prog.Fetched < req.MaxPages {
 		if ctx.Err() != nil {
 			return prog, ctx.Err()
@@ -317,18 +317,7 @@ func Crawl(
 			continue
 		}
 
-		// Variable polite jittered pause between every request (strictly >= robots Crawl-delay).
-		if !firstFetch {
-			waitDur := randomDelay(minMS, maxMS)
-			select {
-			case <-ctx.Done():
-				return prog, ctx.Err()
-			case <-time.After(waitDur):
-			}
-		}
-		firstFetch = false
-
-		status, ct, body, antiBotHint, fErr := fetchPage(ctx, client, item.url)
+		status, ct, body, antiBotHint, fErr := fetchPolitePage(ctx, client, item.url, minMS, maxMS)
 		if fErr != nil {
 			if ctx.Err() != nil {
 				return prog, ctx.Err()
@@ -442,6 +431,76 @@ func Crawl(
 	return prog, nil
 }
 
+// crawlHostGate coordinates every crawler/preview in this Core process for
+// one remote host. This preserves strict single-request-per-host behavior even
+// when several independent absorption jobs run concurrently.
+type crawlHostGate struct {
+	semaphore   chan struct{}
+	nextAllowed time.Time
+}
+
+var crawlHostGates = struct {
+	sync.Mutex
+	byHost map[string]*crawlHostGate
+}{byHost: make(map[string]*crawlHostGate)}
+
+func acquireCrawlHost(ctx context.Context, host string, minMS, maxMS int) (func(), error) {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return nil, errors.New("crawl request host is empty")
+	}
+	crawlHostGates.Lock()
+	gate := crawlHostGates.byHost[host]
+	if gate == nil {
+		gate = &crawlHostGate{semaphore: make(chan struct{}, 1)}
+		crawlHostGates.byHost[host] = gate
+	}
+	crawlHostGates.Unlock()
+
+	select {
+	case gate.semaphore <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+
+	if wait := time.Until(gate.nextAllowed); wait > 0 {
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
+			<-gate.semaphore
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			// Start the next host request only after this response completed and
+			// another randomized polite interval has elapsed.
+			gate.nextAllowed = time.Now().Add(randomDelay(minMS, maxMS))
+			<-gate.semaphore
+		})
+	}
+	return release, nil
+}
+
+func fetchPolitePage(ctx context.Context, client *http.Client, targetURL string, minMS, maxMS int) (int, string, []byte, string, error) {
+	u, err := url.Parse(targetURL)
+	if err != nil || u.Host == "" {
+		return 0, "", nil, "", fmt.Errorf("invalid crawl URL %q", targetURL)
+	}
+	release, err := acquireCrawlHost(ctx, u.Host, minMS, maxMS)
+	if err != nil {
+		return 0, "", nil, "", err
+	}
+	defer release()
+	return fetchPage(ctx, client, targetURL)
+}
+
 func fetchPage(ctx context.Context, client *http.Client, targetURL string) (int, string, []byte, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
@@ -498,7 +557,7 @@ func fetchRobots(ctx context.Context, client *http.Client, seed *url.URL) robots
 	rURL := &url.URL{Scheme: seed.Scheme, Host: seed.Host, Path: "/robots.txt"}
 	rCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	status, _, body, _, err := fetchPage(rCtx, client, rURL.String())
+	status, _, body, _, err := fetchPolitePage(rCtx, client, rURL.String(), HardMinDelayMS, HardMinDelayMS+2500)
 	if err != nil || status < 200 || status >= 300 {
 		return robotsRules{}
 	}

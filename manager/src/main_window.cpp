@@ -1,6 +1,7 @@
 #include "main_window.h"
 #include "assignments_page.h"
 #include "catalog_page.h"
+#include "connections_page.h"
 #include "home_page.h"
 #include "imports_page.h"
 #include "installer_wizard.h"
@@ -42,6 +43,7 @@
 #include <QSettings>
 #include <QStatusBar>
 #include <QTabWidget>
+#include <QTabBar>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTimer>
@@ -86,8 +88,8 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
     setWindowTitle(tr("Romy Manager"));
-    setMinimumSize(1020, 680);
-    resize(1260, 820);
+    setMinimumSize(1280, 760);
+    resize(1500, 920);
 
     applyTheme();
     buildUi();
@@ -124,10 +126,11 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(homePage_, &HomePage::openStorageRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(4);
+        if (pages_) pages_->setCurrentIndex(1);
     });
     connect(homePage_, &HomePage::openAdvancedRuntimeRequested, this, [this]() {
-        if (navList_) navList_->setCurrentRow(5);
-        if (pages_) pages_->setCurrentIndex(4);
+        if (navList_) navList_->setCurrentRow(4);
+        if (pages_) pages_->setCurrentIndex(6);
     });
     connect(homePage_, &HomePage::setupWizardCompleted, this, [this]() {
         refreshOverview();
@@ -149,32 +152,25 @@ MainWindow::MainWindow(QWidget *parent)
             });
 
     connect(pages_, &QTabWidget::currentChanged, this, [this](int index) {
-        if (!coreConnected_) {
-            return;
-        }
-        if (modelsJobsPage_) {
-            modelsJobsPage_->setPollingActive(index == 2 && mainStack_ && mainStack_->currentIndex() == 5);
-        }
-        if (index == 0) {
-            refreshOverview();
-        } else if (index == 1) {
+        if (!coreConnected_ || !mainStack_ || mainStack_->currentIndex() != 4) return;
+        if (modelsJobsPage_) modelsJobsPage_->setPollingActive(index == 4);
+        switch (index) {
+        case 0: if (connectionsPage_) connectionsPage_->refresh(); break;
+        case 1: refreshStorage(); break;
+        case 2: refreshOverview(); break;
+        case 3:
             apiClient_.getJson(QStringLiteral("providers"));
             apiClient_.getJson(QStringLiteral("connector-types"));
             apiClient_.getJson(QStringLiteral("backends"));
             apiClient_.getJson(QStringLiteral("connectors"));
             apiClient_.getJson(QStringLiteral("runtime"));
-        } else if (index == 2) {
-            if (modelsJobsPage_) {
-                modelsJobsPage_->refresh();
-            }
-        } else if (index == 3) {
-            if (assignmentsPage_) {
-                assignmentsPage_->refresh();
-            }
-        } else if (index == 4) {
-            if (runtimePage_) {
-                runtimePage_->refresh();
-            }
+            break;
+        case 4:
+            if (modelsJobsPage_) modelsJobsPage_->refresh();
+            break;
+        case 5: if (assignmentsPage_) assignmentsPage_->refresh(); break;
+        case 6: if (runtimePage_) runtimePage_->refresh(); break;
+        default: break;
         }
     });
 
@@ -186,39 +182,67 @@ MainWindow::MainWindow(QWidget *parent)
 void MainWindow::applyTheme()
 {
     setStyleSheet(QStringLiteral(
-        "QMainWindow, QWidget { background-color: #0b1120; color: #e2e8f0; font-size: 13px; }"
-        "QFrame#sidebar { background-color: #0f172a; border-right: 1px solid #1e293b; }"
-        "QFrame#connCard { background-color: #111827; border: 1px solid #1e293b; border-radius: 8px; }"
-        "QLabel#brandTitle { font-size: 16px; font-weight: 700; color: #f8fafc; }"
-        "QLabel#brandSub { font-size: 11px; color: #94a3b8; }"
-        "QLabel#heroTitle { font-size: 15px; font-weight: 700; color: #38bdf8; }"
-        "QLabel#pageSubtitle { color: #94a3b8; font-size: 12px; }"
-        "QLabel#inlineWarning { background-color: rgba(245, 158, 11, 0.12); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 6px; padding: 6px 10px; font-size: 12px; }"
-        "QListWidget#navList { background: transparent; border: none; outline: none; padding: 2px; }"
-        "QListWidget#navList::item { padding: 8px 11px; margin: 1px 0; border-radius: 7px; color: #cbd5e1; font-weight: 600; }"
-        "QListWidget#navList::item:hover { background-color: #1e293b; color: #f8fafc; }"
-        "QListWidget#navList::item:selected { background-color: rgba(56, 189, 248, 0.16); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.38); }"
-        "QGroupBox { background-color: #111827; border: 1px solid #1e293b; border-radius: 8px; margin-top: 10px; padding: 10px 10px 8px 10px; font-weight: 600; color: #f1f5f9; }"
-        "QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 10px; padding: 0 6px; color: #94a3b8; font-size: 12px; }"
-        "QPushButton { background-color: #1e293b; color: #f1f5f9; border: 1px solid #334155; border-radius: 6px; padding: 6px 12px; font-weight: 600; }"
-        "QPushButton:hover:enabled { border-color: #38bdf8; background-color: #243247; }"
-        "QPushButton:disabled { color: #64748b; background-color: #0f172a; border-color: #1e293b; }"
-        "QPushButton#primaryBtn { background-color: #0284c7; border-color: #38bdf8; color: #f8fafc; }"
-        "QPushButton#primaryBtn:hover:enabled { background-color: #0ea5e9; }"
+        "QMainWindow, QWidget { background-color: #0b1020; color: #e6edf8; font-size: 16px; }"
+        "QFrame#sidebar { background-color: #11182c; border-right: 1px solid #243150; }"
+        "QFrame#connCard { background-color: #151e35; border: 1px solid #33456e; border-radius: 12px; }"
+        "QFrame#surfaceCard, QFrame#routeCard, QFrame#profileCard, QFrame#emptyStateCard { background-color: #151e35; border: 1px solid #2a3b5c; border-radius: 12px; }"
+        "QFrame#routeCard { background-color: #111a2f; border-left: 3px solid #38bdf8; }"
+        "QFrame#profileCard { background-color: #111a2f; }"
+        "QFrame#poolHero { background-color: #142440; border: 1px solid #31517b; border-left: 5px solid #38bdf8; border-radius: 13px; }"
+        "QFrame#adminCard { background-color: #142238; border: 1px solid #2a4568; border-left: 4px solid #34d399; border-radius: 12px; }"
+        "QFrame#wireGuardDropZone { background-color: #101c33; border: 2px dashed #3978ad; border-radius: 11px; }"
+        "QFrame#wireGuardDropZone[dragActive='true'] { background-color: #183555; border-color: #38bdf8; }"
+        "QLabel#brandTitle { font-size: 17px; font-weight: 700; color: #f1f5fb; }"
+        "QLabel#brandSub { font-size: 13px; color: #93a4c3; }"
+        "QLabel#pageTitle { font-size: 28px; font-weight: 750; color: #f1f5fb; }"
+        "QLabel#heroTitle { font-size: 23px; font-weight: 750; color: #e8f4ff; }"
+        "QLabel#sectionTitle { font-size: 18px; font-weight: 700; color: #e6edf8; }"
+        "QLabel#profileTitle { font-size: 15px; font-weight: 700; color: #f1f5fb; }"
+        "QLabel#routeName { font-size: 18px; font-weight: 750; color: #f1f5fb; }"
+        "QLabel#eyebrow { color: #7dd3fc; font-size: 12px; font-weight: 800; letter-spacing: 1.2px; }"
+        "QLabel#dropTitle { color: #d7efff; font-size: 17px; font-weight: 700; }"
+        "QLabel#heroSummary { color: #c5d8ef; font-size: 15px; }"
+        "QLabel#routeDetail { color: #c5d8ef; font-size: 14px; }"
+        "QLabel#mutedText, QLabel#pageSubtitle { color: #a6b7d3; font-size: 15px; }"
+        "QLabel#adminSummary, QLabel#statusGoodText { color: #6ee7b7; font-size: 15px; font-weight: 650; }"
+        "QLabel#statusWarnText { color: #fcd34d; font-size: 15px; font-weight: 650; }"
+        "QLabel#inlineWarning { background-color: rgba(251, 191, 36, 0.12); color: #fcd34d; border: 1px solid rgba(251, 191, 36, 0.35); border-radius: 8px; padding: 9px 12px; font-size: 14px; }"
+        "QLabel#connectionStatus { background: #111a2f; color: #93c5fd; border: 1px solid #2a4568; border-radius: 8px; padding: 7px 12px; font-size: 14px; }"
+        "QLabel#connectionStatus[state='error'] { background: rgba(248, 113, 113, 0.12); color: #fca5a5; border-color: rgba(248, 113, 113, 0.42); }"
+        "QLabel#pillOk { background: rgba(52, 211, 153, 0.13); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.36); border-radius: 14px; font-size: 12px; font-weight: 800; }"
+        "QLabel#pillWarn { background: rgba(251, 191, 36, 0.13); color: #fcd34d; border: 1px solid rgba(251, 191, 36, 0.38); border-radius: 14px; font-size: 12px; font-weight: 800; }"
+        "QLabel#pillInfo { background: rgba(56, 189, 248, 0.12); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.36); border-radius: 14px; font-size: 12px; font-weight: 800; }"
+        "QLabel#pillPurple { background: rgba(167, 139, 250, 0.13); color: #c4b5fd; border: 1px solid rgba(167, 139, 250, 0.36); border-radius: 14px; font-size: 12px; font-weight: 800; }"
+        "QLabel#pillBlue { background: rgba(56, 189, 248, 0.12); color: #bae6fd; border: 1px solid rgba(56, 189, 248, 0.36); border-radius: 14px; font-size: 12px; font-weight: 800; }"
+        "QLabel#pillNeutral { background: #1b2942; color: #b3c3dc; border: 1px solid #344766; border-radius: 14px; font-size: 12px; font-weight: 800; }"
+        "QToolButton#disclosureButton { background: transparent; color: #9ecdf1; border: none; padding: 7px 2px; text-align: left; font-weight: 700; }"
+        "QListWidget#navList { background: transparent; border: none; outline: none; padding: 3px; }"
+        "QListWidget#navList::item { padding: 12px 14px; margin: 3px 0; border-radius: 9px; color: #c5d1e3; font-weight: 600; font-size: 14px; }"
+        "QListWidget#navList::item:hover { background-color: #30353e; color: #f4f5f7; }"
+        "QListWidget#navList::item:selected { background-color: rgba(139, 92, 246, 0.18); color: #d7c8ff; border: 1px solid rgba(167, 139, 250, 0.42); }"
+        "QGroupBox { background-color: #151e35; border: 1px solid #243150; border-radius: 12px; margin-top: 12px; padding: 14px 14px 12px 14px; font-weight: 650; color: #e6edf8; }"
+        "QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 12px; padding: 0 7px; color: #b7c8e2; font-size: 14px; font-weight: 700; }"
+        "QPushButton { background-color: #1c2b45; color: #e6edf8; border: 1px solid #385278; border-radius: 8px; padding: 11px 16px; min-height: 42px; font-size: 15px; font-weight: 650; }"
+        "QPushButton:hover:enabled { border-color: #a78bfa; background-color: #3a3d49; }"
+        "QPushButton:disabled { color: #777f8b; background-color: #24282f; border-color: #3b414b; }"
+        "QPushButton#primaryBtn { background-color: #6d4bd1; border-color: #a78bfa; color: #ffffff; }"
+        "QPushButton#secondaryBtn { background-color: #1b3150; color: #d8eaff; border: 1px solid #42658f; }"
+        "QPushButton#dangerTextBtn { background: transparent; color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.35); }"
+        "QPushButton#primaryBtn:hover:enabled { background-color: #7c52d7; }"
         "QPushButton#dangerBtn { background-color: rgba(239, 68, 68, 0.15); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.45); }"
         "QPushButton#dangerBtn:hover:enabled { background-color: rgba(239, 68, 68, 0.28); color: #fef2f2; border-color: #f87171; }"
-        "QPushButton#dangerBtn:disabled { color: #64748b; background-color: #0f172a; border-color: #1e293b; }"
-        "QLineEdit, QComboBox, QPlainTextEdit, QSpinBox { background-color: #0f172a; color: #f1f5f9; border: 1px solid #334155; border-radius: 6px; padding: 5px 8px; }"
-        "QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus { border-color: #38bdf8; }"
-        "QTableWidget { background-color: #0f172a; alternate-background-color: #131c31; gridline-color: #1e293b; border: 1px solid #1e293b; border-radius: 6px; selection-background-color: rgba(56, 189, 248, 0.22); selection-color: #f8fafc; }"
-        "QTableWidget::item { padding: 3px 6px; }"
-        "QHeaderView::section { background-color: #1e293b; color: #94a3b8; padding: 5px 8px; border: none; border-right: 1px solid #0f172a; font-weight: 600; font-size: 12px; }"
-        "QTabWidget::pane { border: 1px solid #1e293b; border-radius: 7px; background-color: #0b1120; }"
-        "QTabBar::tab { background-color: #0f172a; color: #94a3b8; padding: 7px 13px; margin-right: 3px; border-top-left-radius: 6px; border-top-right-radius: 6px; font-weight: 600; }"
-        "QTabBar::tab:selected { background-color: #1e293b; color: #38bdf8; }"
-        "QSplitter::handle { background-color: #1e293b; border-radius: 3px; }"
-        "QSplitter::handle:hover { background-color: #38bdf8; }"
-        "QStatusBar { background-color: #0f172a; color: #94a3b8; border-top: 1px solid #1e293b; }"
+        "QPushButton#dangerBtn:disabled { color: #777f8b; background-color: #24282f; border-color: #3b414b; }"
+        "QLineEdit, QComboBox, QPlainTextEdit, QSpinBox { background-color: #0d1426; color: #f1f5fb; border: 1px solid #33456e; border-radius: 8px; padding: 8px 10px; selection-background-color: rgba(56, 189, 248, 0.32); }"
+        "QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus { border-color: #a78bfa; }"
+        "QTableWidget { background-color: #0d1426; alternate-background-color: #151e35; gridline-color: #243150; border: 1px solid #243150; border-radius: 8px; selection-background-color: rgba(56, 189, 248, 0.20); selection-color: #ffffff; }"
+        "QTableWidget::item { padding: 7px 9px; }"
+        "QHeaderView::section { background-color: #1b2942; color: #c4d3e8; padding: 9px 11px; border: none; border-right: 1px solid #0b1020; font-weight: 650; font-size: 14px; }"
+        "QTabWidget::pane { border: 1px solid #243150; border-radius: 10px; background-color: #0d1426; }"
+        "QTabBar::tab { background-color: #11182c; color: #b3c3dc; padding: 12px 20px; margin-right: 4px; border-top-left-radius: 8px; border-top-right-radius: 8px; font-size: 15px; font-weight: 650; }"
+        "QTabBar::tab:selected { background-color: #35313f; color: #d7c8ff; border-bottom: 2px solid #9b7be8; }"
+        "QSplitter::handle { background-color: #3b414b; border-radius: 3px; }"
+        "QSplitter::handle:hover { background-color: #8b5cf6; }"
+        "QStatusBar { background-color: #11182c; color: #a6b7d3; border-top: 1px solid #243150; font-size: 13px; }"
     ));
 }
 
@@ -232,7 +256,7 @@ void MainWindow::buildUi()
     // Left Sidebar
     auto *sidebar = new QFrame(centralWidget);
     sidebar->setObjectName(QStringLiteral("sidebar"));
-    sidebar->setFixedWidth(218);
+    sidebar->setFixedWidth(236);
     auto *sideLayout = new QVBoxLayout(sidebar);
     sideLayout->setContentsMargins(10, 14, 10, 10);
     sideLayout->setSpacing(8);
@@ -255,11 +279,10 @@ void MainWindow::buildUi()
     navList_ = new QListWidget(sidebar);
     navList_->setObjectName(QStringLiteral("navList"));
     navList_->addItem(tr("Home"));
-    navList_->addItem(tr("Create"));
+    navList_->addItem(tr("Create & Run"));
     navList_->addItem(tr("Knowledge"));
     navList_->addItem(tr("Projects & Assets"));
-    navList_->addItem(tr("Settings"));
-    navList_->addItem(tr("Advanced"));
+    navList_->addItem(tr("System & Connections"));
     sideLayout->addWidget(navList_, 1);
 
     auto *openFaceBtn = new QPushButton(tr("Open Romy-Face ↗"), sidebar);
@@ -295,7 +318,7 @@ void MainWindow::buildUi()
     // Main Content Area
     auto *contentWrap = new QWidget(centralWidget);
     auto *contentLayout = new QVBoxLayout(contentWrap);
-    contentLayout->setContentsMargins(14, 10, 14, 10);
+    contentLayout->setContentsMargins(18, 14, 18, 14);
     contentLayout->setSpacing(8);
 
     connectionDrawer_ = new QGroupBox(tr("Romy Core Connection"), contentWrap);
@@ -331,16 +354,15 @@ void MainWindow::buildUi()
     createPages_ = new QTabWidget(mainStack_);
     createPages_->addTab(pipelinesPage_, tr("Create & Run"));
     createPages_->addTab(catalogPage_, tr("Discover Models & Tools"));
-    mainStack_->addWidget(createPages_); // 1: Create
+    mainStack_->addWidget(createPages_); // 1: Create & Run
     connect(createPages_, &QTabWidget::currentChanged, this, [this](int index) {
         if (!coreConnected_) return;
         if (index == 0 && pipelinesPage_) pipelinesPage_->refresh();
         else if (index == 1 && catalogPage_) catalogPage_->refresh();
     });
     mainStack_->addWidget(memoryPage_); // 2: Knowledge
-    mainStack_->addWidget(importsPage_); // 3: Projects & Assets (existing import/ownership tools)
-    mainStack_->addWidget(buildStoragePage()); // 4: Settings
-    mainStack_->addWidget(buildAdvancedPage()); // 5: Advanced
+    mainStack_->addWidget(importsPage_); // 3: Projects & Assets
+    mainStack_->addWidget(buildAdvancedPage()); // 4: System & Connections
 
     contentLayout->addWidget(mainStack_, 1);
 
@@ -358,14 +380,18 @@ QWidget *MainWindow::buildAdvancedPage()
     layout->setSpacing(0);
 
     pages_ = new QTabWidget(page);
-    pages_->addTab(buildOverviewPage(), tr("System Overview"));
-    pages_->addTab(buildBackendsPage(), tr("Backends && Discovery"));
+    connectionsPage_ = new ConnectionsPage(&apiClient_, pages_);
+    pages_->addTab(connectionsPage_, tr("Connections"));
+    pages_->addTab(buildStoragePage(), tr("Storage"));
+    pages_->addTab(buildOverviewPage(), tr("Overview"));
+    pages_->addTab(buildBackendsPage(), tr("Backends"));
     modelsJobsPage_ = new ModelsJobsPage(&apiClient_, pages_);
-    pages_->addTab(modelsJobsPage_, tr("Models && Jobs"));
+    pages_->addTab(modelsJobsPage_, tr("Models & Jobs"));
     assignmentsPage_ = new AssignmentsPage(&apiClient_, pages_);
     pages_->addTab(assignmentsPage_, tr("Assignments"));
     runtimePage_ = new RuntimePage(&apiClient_, pages_);
     pages_->addTab(runtimePage_, tr("Runtimes"));
+    pages_->setCurrentIndex(0);
     layout->addWidget(pages_, 1);
     return page;
 }
@@ -376,10 +402,10 @@ void MainWindow::openInstalledModels()
         expertModeCheck_->setChecked(true);
     }
     if (navList_) {
-        navList_->setCurrentRow(5);
+        navList_->setCurrentRow(4);
     }
     if (pages_) {
-        pages_->setCurrentIndex(2);
+        pages_->setCurrentIndex(4);
     }
     if (modelsJobsPage_) {
         modelsJobsPage_->showInstalledTab();
@@ -417,14 +443,12 @@ void MainWindow::openEnvironmentInstaller()
 
 void MainWindow::setExpertMode(bool enabled)
 {
-    if (navList_) {
-        for (int row = 5; row < navList_->count(); ++row) {
-            if (auto *item = navList_->item(row)) {
-                item->setHidden(!enabled);
-            }
+    if (pages_) {
+        for (int tab = 0; tab < pages_->count(); ++tab) {
+            pages_->tabBar()->setTabVisible(tab, tab < 3 || enabled);
         }
-        if (!enabled && navList_->currentRow() >= 5) {
-            navList_->setCurrentRow(0);
+        if (!enabled && pages_->currentIndex() >= 3) {
+            pages_->setCurrentIndex(0);
         }
     }
     if (toggleConnBtn_) {
@@ -458,12 +482,9 @@ void MainWindow::navigateTo(int sectionIndex)
         return;
     }
     mainStack_->setCurrentIndex(sectionIndex);
-    if (modelsJobsPage_) {
-        modelsJobsPage_->setPollingActive(false);
-    }
-    if (!coreConnected_) {
-        return;
-    }
+    if (modelsJobsPage_) modelsJobsPage_->setPollingActive(false);
+    if (!coreConnected_) return;
+
     switch (sectionIndex) {
     case 0:
         if (homePage_) homePage_->refresh();
@@ -479,28 +500,27 @@ void MainWindow::navigateTo(int sectionIndex)
         if (importsPage_) importsPage_->refresh();
         break;
     case 4:
-        refreshStorage();
-        break;
-    case 5:
-        if (pages_) {
-            const int sub = pages_->currentIndex();
-            if (sub == 0) refreshOverview();
-            else if (sub == 1) {
-                apiClient_.getJson(QStringLiteral("providers"));
-                apiClient_.getJson(QStringLiteral("connector-types"));
-                apiClient_.getJson(QStringLiteral("backends"));
-                apiClient_.getJson(QStringLiteral("connectors"));
-                apiClient_.getJson(QStringLiteral("runtime"));
-            } else if (sub == 2) {
-                if (modelsJobsPage_) {
-                    modelsJobsPage_->refresh();
-                    modelsJobsPage_->setPollingActive(true);
-                }
-            } else if (sub == 3 && assignmentsPage_) {
-                assignmentsPage_->refresh();
-            } else if (sub == 4 && runtimePage_) {
-                runtimePage_->refresh();
+        if (!pages_) break;
+        switch (pages_->currentIndex()) {
+        case 0: if (connectionsPage_) connectionsPage_->refresh(); break;
+        case 1: refreshStorage(); break;
+        case 2: refreshOverview(); break;
+        case 3:
+            apiClient_.getJson(QStringLiteral("providers"));
+            apiClient_.getJson(QStringLiteral("connector-types"));
+            apiClient_.getJson(QStringLiteral("backends"));
+            apiClient_.getJson(QStringLiteral("connectors"));
+            apiClient_.getJson(QStringLiteral("runtime"));
+            break;
+        case 4:
+            if (modelsJobsPage_) {
+                modelsJobsPage_->refresh();
+                modelsJobsPage_->setPollingActive(true);
             }
+            break;
+        case 5: if (assignmentsPage_) assignmentsPage_->refresh(); break;
+        case 6: if (runtimePage_) runtimePage_->refresh(); break;
+        default: break;
         }
         break;
     default:
@@ -687,12 +707,28 @@ QWidget *MainWindow::buildBackendsPage()
 QWidget *MainWindow::buildStoragePage()
 {
     auto *page = new QWidget(pages_);
-    auto *layout = new QVBoxLayout(page);
-    auto *tabs = new QTabWidget(page);
-    tabs->addTab(buildStorageLocationsPage(), tr("Locations"));
-    tabs->addTab(buildModelStoragePage(), tr("Model storage"));
-    tabs->addTab(buildKnowledgeStoragePage(), tr("Knowledge Library"));
-    layout->addWidget(tabs);
+    auto *outer = new QVBoxLayout(page);
+    outer->setContentsMargins(0, 0, 0, 0);
+
+    auto *scroll = new QScrollArea(page);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    auto *content = new QWidget(scroll);
+    auto *layout = new QVBoxLayout(content);
+    layout->setContentsMargins(12, 12, 12, 18);
+    layout->setSpacing(18);
+
+    auto *intro = new QLabel(
+        tr("Choose where Romy keeps working files and model data. These settings change path references only; they never move or delete existing data."),
+        content);
+    intro->setObjectName(QStringLiteral("pageSubtitle"));
+    intro->setWordWrap(true);
+    layout->addWidget(intro);
+    layout->addWidget(buildStorageLocationsPage());
+    layout->addWidget(buildModelStoragePage());
+    layout->addStretch(1);
+    scroll->setWidget(content);
+    outer->addWidget(scroll);
     return page;
 }
 

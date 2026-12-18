@@ -409,51 +409,6 @@ export class RomyCoreClient {
     return this.request("GET", `/knowledge/search?${params.toString()}`);
   }
 
-  /** @returns {Promise<{ ok: boolean, credentials: any[] }>} */
-  listCredentials() {
-    return this.request("GET", "/credentials");
-  }
-
-  /** @param {object} payload @returns {Promise<{ ok: boolean, credential: any }>} */
-  putCredential(payload) {
-    return this.request("POST", "/credentials", payload);
-  }
-
-  /** @param {string} id */
-  deleteCredential(id) {
-    return this.request("DELETE", `/credentials/${encodeURIComponent(id)}`);
-  }
-
-  /** @param {string} id @returns {Promise<{ ok: boolean, message: string }>} */
-  testCredential(id) {
-    return this.request("POST", `/credentials/${encodeURIComponent(id)}/test`, {});
-  }
-
-  /** @returns {Promise<{ ok: boolean, wireguard: any }>} */
-  wireguardStatus() {
-    return this.request("GET", "/network/wireguard");
-  }
-
-  /** @param {object} payload @returns {Promise<{ ok: boolean, result: any }>} */
-  convertWireGuardSplitTunnel(payload) {
-    return this.request("POST", "/network/wireguard/split-tunnel-convert", payload);
-  }
-
-  /** @param {object} payload @returns {Promise<{ ok: boolean, result: any }>} */
-  stageWireGuardSplitTunnelBatch(payload) {
-    return this.request("POST", "/network/wireguard/split-tunnel-batch", payload);
-  }
-
-  /** @param {object} payload @returns {Promise<{ ok: boolean, message: string, auto_sync_active: boolean, activate_command: string }>} */
-  connectWireGuard(payload) {
-    return this.request("POST", "/network/wireguard/connect", payload);
-  }
-
-  /** @param {object} payload @returns {Promise<{ ok: boolean, message: string, auto_sync_active: boolean, activate_command: string }>} */
-  teardownWireGuard(payload) {
-    return this.request("POST", "/network/wireguard/teardown", payload);
-  }
-
   /** @param {object} payload @returns {Promise<{ ok: boolean, preview: any }>} */
   previewWebAcquire(payload) {
     return this.request("POST", "/knowledge/web/preview", payload);
@@ -487,11 +442,6 @@ export class RomyCoreClient {
   /** @param {object} payload @returns {Promise<{ ok: boolean, result: any }>} */
   queryWebBridge(payload) {
     return this.request("POST", "/web/bridge/query", payload);
-  }
-
-  /** @param {object} payload @returns {Promise<{ ok: boolean, page: any }>} */
-  browseResearchPage(payload) {
-    return this.request("POST", "/web/browser/open", payload);
   }
 
   /** @param {string} id @returns {Promise<{ ok: boolean, detected_language: string, job: any }>} */

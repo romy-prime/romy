@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QStringList>
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QUrl>
@@ -22,6 +23,8 @@ public:
     void putJson(const QString &endpoint, const QJsonObject &body);
     void patchJson(const QString &endpoint, const QJsonObject &body);
     void deleteJson(const QString &endpoint);
+    void uploadKnowledgeFiles(const QStringList &paths, const QString &collection,
+                              const QString &storagePolicy, bool visionPass);
 
     static QUrl endpointUrl(const QUrl &baseUrl, const QString &endpoint);
     static QUrl endpointUrl(const QUrl &baseUrl, const QString &endpoint,

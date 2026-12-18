@@ -17,6 +17,21 @@ invent client-side equivalents.
 | Storage | `GET /api/v1/settings/storage`, `PUT /api/v1/settings/storage`, `GET /api/v1/settings/storage/diagnostics`, `GET /api/v1/settings/model-storage`, `PUT /api/v1/settings/model-storage`, `GET /api/v1/settings/model-storage/diagnostics`, `GET /api/v1/settings/model-storage/discovery`, `POST /api/v1/settings/model-storage/prepare`, `DELETE /api/v1/settings/model-storage/stores/{id}` | RomyCore's native interface edits named application paths and the top-level model root, and displays Core-owned diagnostics/discovery. Settings changes do not move files. Model-directory preparation requires `approved: true`; removing a store registration does not delete files. |
 | Jobs and routing | `GET /api/v1/jobs`, `GET /api/v1/jobs/{id}`, `POST /api/v1/jobs/{id}/cancel`, `POST /api/v1/router/plan` | Persisted jobs currently represent model lifecycle work; cancellation is currently supported for active model pulls. Router returns a validated proposal and does not execute a workflow. |
 
+## Network Connections and Hub
+
+The native Manager's **Connections** page owns network administration. It
+consumes `GET /api/v1/network/wireguard`, `GET /api/v1/network/hub`, and
+the existing credential-vault and staged WireGuard operations. The inbound
+`wg-admin` tunnel is shown separately from the outbound pool. The status
+API returns public keys and peer health only; private keys are never returned.
+
+Only `romy-wg[0-9]{1,2}` interfaces are eligible outbound pool members.
+The Core's HTTP/CONNECT proxy is created with the Core service and uses
+per-connection round-robin routing across active managed routes, failing
+closed when no route is available. The systemd pre-Core pool reconciler
+applies staged changes and ensures installed routes are up without bouncing
+already healthy interfaces. This path never manages `wg-admin`.
+
 ## Lifecycle ownership and resource-use policy
 
 Romy is self-contained. She owns the complete lifecycle of resources she

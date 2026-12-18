@@ -120,3 +120,50 @@ func TestPipelinesAPIListsSuitabilityAndExecutesAutoSelectedManagedModel(t *test
 		t.Fatalf("unexpected discover payload: %#v", discPayload)
 	}
 }
+
+func TestConversationResearchStartsDurableAgentJob(t *testing.T) {
+	root := t.TempDir()
+	service, err := app.NewServiceWithProviders(filepath.Join(root, "config.json"), filepath.Join(root, "jobs.json"), providers.OllamaAdapter{})
+	if err != nil { t.Fatal(err) }
+	t.Cleanup(func() { _ = service.Close(context.Background()) })
+	handler := New(service, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	resp := requestJSON(t, handler, http.MethodPost, "/api/v1/pipelines/execute", map[string]any{
+		"pipeline_id": "chat.general",
+		"prompt": "Romy, research SQLite FTS5 and safely crawl official documentation for later retrieval.",
+	})
+	if resp.Code != http.StatusOK {
+		t.Fatalf("research chat request status = %d, body=%s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		OK bool `json:"ok"`
+		Result app.PipelineExecuteResponse `json:"result"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil { t.Fatal(err) }
+	if !payload.OK || payload.Result.PipelineID != "agent.run" || payload.Result.AgentJob == nil {
+		t.Fatalf("conversation research did not start the agent: %#v", payload)
+	}
+	if payload.Result.AgentJob.ID == "" || payload.Result.AgentJob.StatusURL != "/api/v1/jobs/"+payload.Result.AgentJob.ID {
+		t.Fatalf("invalid agent job reference: %#v", payload.Result.AgentJob)
+	}
+
+	jobResp := requestJSON(t, handler, http.MethodGet, payload.Result.AgentJob.StatusURL, nil)
+	if jobResp.Code != http.StatusOK {
+		t.Fatalf("agent job status request = %d, body=%s", jobResp.Code, jobResp.Body.String())
+	}
+	var jobPayload struct {
+		OK bool `json:"ok"`
+		Job struct { ID string `json:"id"`; Type string `json:"type"` } `json:"job"`
+	}
+	if err := json.Unmarshal(jobResp.Body.Bytes(), &jobPayload); err != nil { t.Fatal(err) }
+	if !jobPayload.OK || jobPayload.Job.ID != payload.Result.AgentJob.ID || jobPayload.Job.Type != "agent.run" {
+		t.Fatalf("agent job is not visible through status API: %#v", jobPayload)
+	}
+
+	// Stop any job that has not already completed; the test must not leave a
+	// long-running research worker behind in the test process.
+	var state struct { Job struct { Status string `json:"status"` } `json:"job"` }
+	if err := json.Unmarshal(jobResp.Body.Bytes(), &state); err == nil && (state.Job.Status == "queued" || state.Job.Status == "running") {
+		_ = service.CancelJob(payload.Result.AgentJob.ID)
+	}
+}

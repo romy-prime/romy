@@ -1,7 +1,7 @@
 [Unit]
 Description=Romy Unified AI Application Core
-Wants=network-online.target
-After=local-fs.target network-online.target
+Wants=network-online.target romy-wg-sync.service romy-wg-pool.service
+After=local-fs.target network-online.target romy-wg-sync.service romy-wg-pool.service
 
 [Service]
 Type=simple

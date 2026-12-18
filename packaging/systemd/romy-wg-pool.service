@@ -1,0 +1,12 @@
+[Unit]
+Description=Ensure Romy's managed outbound WireGuard pool is active
+Wants=network-online.target romy-wg-sync.service
+After=network-online.target romy-wg-sync.service
+Before=romy.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/romy-provision wg-sync --connect-all
+TimeoutStartSec=120s
+StandardOutput=journal
+StandardError=journal

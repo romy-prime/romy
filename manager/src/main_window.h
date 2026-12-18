@@ -25,6 +25,7 @@ class MemoryPage;
 class ModelsJobsPage;
 class PipelinesPage;
 class RuntimePage;
+class ConnectionsPage;
 
 class MainWindow final : public QMainWindow
 {
@@ -111,6 +112,7 @@ private:
     ImportsPage *importsPage_ = nullptr;
     ModelsJobsPage *modelsJobsPage_ = nullptr;
     RuntimePage *runtimePage_ = nullptr;
+    ConnectionsPage *connectionsPage_ = nullptr;
     QTableWidget *backendsTable_ = nullptr;
     QPushButton *editBackendButton_ = nullptr;
     QPushButton *checkHealthButton_ = nullptr;
