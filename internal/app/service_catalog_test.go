@@ -5,7 +5,7 @@ import "testing"
 func TestOllamaCatalogURL(t *testing.T) {
 	t.Run("empty query browses the library", func(t *testing.T) {
 		if got, want := ollamaCatalogURL(""), "https://ollama.com/library"; got != want {
-			t.Fatalf("ollamaCatalogURL("") = %q, want %q", got, want)
+			t.Fatalf("ollamaCatalogURL(empty) = %q, want %q", got, want)
 		}
 		if got, want := ollamaCatalogURL("   "), "https://ollama.com/library"; got != want {
 			t.Fatalf("ollamaCatalogURL(whitespace) = %q, want %q", got, want)
