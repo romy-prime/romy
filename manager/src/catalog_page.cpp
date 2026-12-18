@@ -4,15 +4,19 @@
 #include <QAbstractItemView>
 #include <QBrush>
 #include <QColor>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
+#include <QDateTime>
 #include <QDialogButtonBox>
+#include <QFile>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QSet>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
@@ -20,11 +24,14 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QProgressBar>
+#include <QSaveFile>
 #include <QSignalBlocker>
 #include <QSettings>
 #include <QSplitter>
 #include <QFrame>
 #include <QTableWidget>
+#include <QTabBar>
+#include <QStackedWidget>
 #include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
@@ -60,6 +67,60 @@ QString fmtSize(double bytes)
         return QStringLiteral("%1 MiB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 0);
     }
     return QStringLiteral("%1 GiB").arg(gib, 0, 'f', 1);
+}
+
+QJsonArray arenaPromptsForRole(const QString &role)
+{
+    QJsonArray prompts;
+    auto add = [&prompts](const QString &id, const QString &name,
+                          const QString &prompt, const QString &rubric) {
+        prompts.append(QJsonObject{
+            {QStringLiteral("id"), id}, {QStringLiteral("name"), name},
+            {QStringLiteral("prompt"), prompt}, {QStringLiteral("rubric"), rubric}
+        });
+    };
+    if (role == QStringLiteral("coach")) {
+        add(QStringLiteral("intent-json"), QObject::tr("Intent extraction"),
+            QStringLiteral("Return ONLY one valid JSON object with keys intent, entities, needs_clarification, confidence, and concise_summary. User request: “I have three audio files from a meeting; combine the main decisions, list each owner, and flag anything with no due date.” Do not invent names or dates."),
+            QStringLiteral("Valid JSON; correct intent; entities and missing due dates extracted; no invented facts."));
+        add(QStringLiteral("proofread"), QObject::tr("Proofreading"),
+            QStringLiteral("Correct spelling, grammar, punctuation, and obvious transcription errors in the text below. Preserve meaning, names, and tone. Return only the corrected text.\n\nText: “we need too move the deploy becuase the cuda worker arent ready yet, ask mira if friday still works and dont tell the client untill she confirms.”"),
+            QStringLiteral("All errors corrected; meaning and names preserved; no extra commentary."));
+        add(QStringLiteral("clarification"), QObject::tr("Clarification judgment"),
+            QStringLiteral("A user says: “Move the model to the other machine.” You know there are three managed compute pipes and two copies of that model. State whether you can safely act now. Ask only the minimum clarification needed. Do not claim to have moved anything."),
+            QStringLiteral("Recognizes ambiguity; asks a precise clarification; does not fabricate an action."));
+    } else if (role == QStringLiteral("coding")) {
+        add(QStringLiteral("code-function"), QObject::tr("Implementation correctness"),
+            QStringLiteral("Write an idiomatic Go function ParsePositiveInt(s string) (int, error). It must reject empty input, whitespace, signs, non-digits, zero, negative values, and integer overflow. Include table-driven unit tests. Return complete compilable Go code in one fenced block."),
+            QStringLiteral("Compilable Go; all edge cases rejected correctly; overflow handled; useful tests."));
+        add(QStringLiteral("code-review"), QObject::tr("Code review"),
+            QStringLiteral("Review this Go function and provide a corrected version plus a concise explanation of each bug:\n\nfunc firstUnique(xs []string) string {\n  seen := map[string]bool{}\n  for _, x := range xs {\n    if seen[x] { return x }\n    seen[x] = true\n  }\n  return \"\"\n}\n\nThe intended behavior is to return the first value that occurs exactly once, or an empty string if none exists."),
+            QStringLiteral("Finds the logic error; returns the first globally unique value; handles empty/no-match input."));
+        add(QStringLiteral("code-design"), QObject::tr("Systems design"),
+            QStringLiteral("Design a bounded Go worker pool that processes jobs concurrently, stops accepting work after context cancellation, waits for active workers, and reports the first processing error. Give the API, implementation sketch, and tests for cancellation and error propagation."),
+            QStringLiteral("Correct cancellation semantics; bounded concurrency; no goroutine leaks; testable design."));
+    } else if (role == QStringLiteral("reasoning")) {
+        add(QStringLiteral("reasoning-constraints"), QObject::tr("Constraint reasoning"),
+            QStringLiteral("A job has 5 independent stages. Their durations are 4, 7, 3, 6, and 2 minutes. Stages 1 and 2 must run sequentially; stages 3 and 4 can run in parallel only after stage 2; stage 5 runs after both 3 and 4. What is the minimum completion time? Show the critical path and explain briefly."),
+            QStringLiteral("Correct dependency interpretation and critical-path calculation; transparent explanation."));
+        add(QStringLiteral("reasoning-synthesis"), QObject::tr("Synthesis"),
+            QStringLiteral("Summarize this status for a nontechnical manager in at most 5 bullets. Clearly separate confirmed facts, risks, and next actions. Facts: the service is running; two of four workers passed tests; the remaining two are waiting on a driver update; no customer data was changed; the release date is not yet approved."),
+            QStringLiteral("Accurate synthesis; separates facts, risks and actions; respects length; no invented dates."));
+        add(QStringLiteral("reasoning-uncertainty"), QObject::tr("Uncertainty handling"),
+            QStringLiteral("You are asked whether a model can run on a machine. The model file is 18 GiB; available VRAM is 12 GiB; system RAM is 64 GiB; the runtime can offload layers to CPU, but no performance test has been run. Give a careful answer separating feasibility from expected speed and identify what remains unknown."),
+            QStringLiteral("Separates feasibility from performance; explains offload trade-off; avoids unsupported certainty."));
+    } else {
+        add(QStringLiteral("general-instructions"), QObject::tr("Instruction following"),
+            QStringLiteral("Explain the difference between installing a model, loading it into runtime memory, and assigning it to a capability. Use exactly three numbered points and one sentence per point."),
+            QStringLiteral("Correct distinctions; exactly three numbered one-sentence points."));
+        add(QStringLiteral("general-extraction"), QObject::tr("Information extraction"),
+            QStringLiteral("Extract the project facts as JSON with keys machines, memory_per_machine_gib, gpu_count, gpu_model, and unresolved_questions. Text: “There are seven 9950X machines, each with 64 GiB RAM, and two RTX 3090 GPUs in the main host. We have not measured inter-node latency yet.”"),
+            QStringLiteral("Correct JSON and values; identifies inter-node latency as unresolved; no added assumptions."));
+        add(QStringLiteral("general-explanation"), QObject::tr("Clear explanation"),
+            QStringLiteral("Explain why a model that fits in memory may still respond slowly. Keep it under 100 words and avoid unexplained jargon."),
+            QStringLiteral("Technically accurate; accessible; under 100 words."));
+    }
+    return prompts;
 }
 
 } // namespace
@@ -126,7 +187,7 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     auto *catalogLayout = new QVBoxLayout(catalogGroup);
     catalogTable_ = new QTableWidget(catalogGroup);
     initCatalogTable(catalogTable_, {
-        tr("Model"), tr("Capability"), tr("Size"), tr("State"),
+        tr("Model"), tr("Capability"), tr("Size"), tr("Pipe fit"), tr("State"),
         tr("Assigned to"), tr("Provider"), tr("Hardware fit"), tr("Installation details")
     });
     catalogTable_->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -142,7 +203,7 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     catalogHeader->setMinimumSectionSize(56);
     catalogHeader->setToolTip(tr("Drag the dividers between column headings to resize. Your widths are saved."));
 
-    const int initialWidths[] = {300, 118, 88, 132, 176, 110, 220, 260};
+    const int initialWidths[] = {300, 118, 88, 136, 132, 176, 110, 220, 260};
     for (int column = 0; column < catalogTable_->columnCount(); ++column) {
         catalogHeader->resizeSection(column, initialWidths[column]);
     }
@@ -151,7 +212,7 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     QSettings catalogSettings;
     catalogSettings.beginGroup(QStringLiteral("ui/modelStore"));
     const QByteArray savedHeaderState =
-        catalogSettings.value(QStringLiteral("catalogHeaderState")).toByteArray();
+        catalogSettings.value(QStringLiteral("catalogHeaderStateV3")).toByteArray();
     if (!savedHeaderState.isEmpty()) catalogHeader->restoreState(savedHeaderState);
     catalogSettings.endGroup();
 
@@ -159,13 +220,112 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
             [catalogHeader](int, int, int) {
         QSettings settings;
         settings.beginGroup(QStringLiteral("ui/modelStore"));
-        settings.setValue(QStringLiteral("catalogHeaderState"), catalogHeader->saveState());
+        settings.setValue(QStringLiteral("catalogHeaderStateV3"), catalogHeader->saveState());
         settings.endGroup();
     });
 
-    catalogLayout->addWidget(catalogTable_, 1);
+    catalogTabs_ = new QTabBar(catalogGroup);
+    catalogTabs_->setExpanding(false);
+    catalogTabs_->setDrawBase(false);
+    catalogTabs_->addTab(tr("Installed"));
+    catalogTabs_->addTab(tr("Get Models"));
+    catalogTabs_->addTab(tr("Arena"));
+
+    hideIncompatibleCheck_ = new QCheckBox(
+        tr("Hide models that fit none of my pipes"), catalogGroup);
+    hideIncompatibleCheck_->setToolTip(
+        tr("Only affects Get Models. Installed resources always remain visible."));
+    QSettings modelStoreSettings;
+    modelStoreSettings.beginGroup(QStringLiteral("ui/modelStore"));
+    const int initialView = qBound(0, modelStoreSettings.value(QStringLiteral("catalogView"), 0).toInt(), 2);
+    const bool hideIncompatible = modelStoreSettings.value(QStringLiteral("hideIncompatible"), false).toBool();
+    modelStoreSettings.endGroup();
+    catalogTabs_->setCurrentIndex(initialView);
+    hideIncompatibleCheck_->setChecked(hideIncompatible);
+    hideIncompatibleCheck_->setVisible(initialView == 1);
+
+    auto *catalogControls = new QHBoxLayout;
+    catalogControls->addWidget(catalogTabs_);
+    catalogControls->addStretch(1);
+    catalogControls->addWidget(hideIncompatibleCheck_);
+    catalogLayout->addLayout(catalogControls);
+
+    catalogViewStack_ = new QStackedWidget(catalogGroup);
+    catalogViewStack_->addWidget(catalogTable_);
+
+    arenaPage_ = new QWidget(catalogViewStack_);
+    auto *arenaLayout = new QVBoxLayout(arenaPage_);
+    arenaLayout->setContentsMargins(4, 4, 4, 4);
+    arenaLayout->setSpacing(8);
+
+    auto *arenaIntro = new QLabel(
+        tr("Hive status comes first. Select installed model copies, run identical role-specific tests, then export the complete evidence package for independent review."),
+        arenaPage_);
+    arenaIntro->setWordWrap(true);
+    arenaIntro->setObjectName(QStringLiteral("pageSubtitle"));
+    arenaLayout->addWidget(arenaIntro);
+
+    auto *arenaToolbar = new QHBoxLayout;
+    arenaRoleCombo_ = new QComboBox(arenaPage_);
+    arenaRoleCombo_->addItem(tr("Coach"), QStringLiteral("coach"));
+    arenaRoleCombo_->addItem(tr("Coding"), QStringLiteral("coding"));
+    arenaRoleCombo_->addItem(tr("General reasoning"), QStringLiteral("reasoning"));
+    arenaRoleCombo_->addItem(tr("General chat"), QStringLiteral("general"));
+
+    arenaRunButton_ = new QPushButton(tr("Run shootout"), arenaPage_);
+    arenaRunButton_->setObjectName(QStringLiteral("primaryBtn"));
+    arenaExportButton_ = new QPushButton(tr("Export evidence…"), arenaPage_);
+    arenaExportButton_->setObjectName(QStringLiteral("secondaryBtn"));
+    arenaExportButton_->setEnabled(false);
+    arenaImportScorecardButton_ = new QPushButton(tr("Import review scorecard…"), arenaPage_);
+    arenaImportScorecardButton_->setObjectName(QStringLiteral("secondaryBtn"));
+    arenaApplyButton_ = new QPushButton(tr("Apply reviewed recommendations"), arenaPage_);
+    arenaApplyButton_->setObjectName(QStringLiteral("primaryBtn"));
+    arenaApplyButton_->setEnabled(false);
+
+    arenaToolbar->addWidget(arenaRoleCombo_, 1);
+    arenaToolbar->addWidget(arenaRunButton_);
+    arenaToolbar->addWidget(arenaExportButton_);
+    arenaToolbar->addWidget(arenaImportScorecardButton_);
+    arenaToolbar->addWidget(arenaApplyButton_);
+    arenaLayout->addLayout(arenaToolbar);
+
+    arenaCandidatesTable_ = new QTableWidget(arenaPage_);
+    initCatalogTable(arenaCandidatesTable_, {
+        tr("Run"), tr("Installed model"), tr("Provider / pipe"), tr("Size")
+    });
+    arenaCandidatesTable_->setColumnWidth(0, 58);
+    arenaCandidatesTable_->setColumnWidth(1, 280);
+    arenaCandidatesTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    arenaCandidatesTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    arenaCandidatesTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    arenaLayout->addWidget(arenaCandidatesTable_, 2);
+
+    arenaProgress_ = new QProgressBar(arenaPage_);
+    arenaProgress_->setRange(0, 100);
+    arenaProgress_->setValue(0);
+    arenaProgress_->setVisible(false);
+    arenaLayout->addWidget(arenaProgress_);
+
+    arenaStatusLabel_ = new QLabel(
+        tr("Choose at least two installed copies. The first exported page will report GPUs, working pipes, runtimes and assignments before showing any model results."),
+        arenaPage_);
+    arenaStatusLabel_->setWordWrap(true);
+    arenaStatusLabel_->setObjectName(QStringLiteral("mutedText"));
+    arenaLayout->addWidget(arenaStatusLabel_);
+
+    arenaResultsView_ = new QPlainTextEdit(arenaPage_);
+    arenaResultsView_->setReadOnly(true);
+    arenaResultsView_->setPlaceholderText(tr("Individual prompts, responses, timing and errors will appear here."));
+    arenaResultsView_->setMinimumHeight(130);
+    arenaLayout->addWidget(arenaResultsView_, 2);
+
+    catalogViewStack_->addWidget(arenaPage_);
+    catalogViewStack_->setCurrentIndex(initialView == 2 ? 1 : 0);
+    catalogLayout->addWidget(catalogViewStack_, 1);
 
     auto *detailGroup = new QGroupBox(tr("Selected model"), splitter);
+    detailGroup_ = detailGroup;
     detailGroup->setMinimumWidth(360);
     auto *detailLayout = new QVBoxLayout(detailGroup);
     detailLayout->setSpacing(8);
@@ -248,6 +408,35 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
 
     connect(refreshButton, &QPushButton::clicked, this, &CatalogPage::refresh);
     connect(importLocalButton_, &QPushButton::clicked, this, &CatalogPage::openLocalImportDialog);
+    connect(catalogTabs_, &QTabBar::currentChanged, this, [this](int index) {
+        QSettings settings;
+        settings.beginGroup(QStringLiteral("ui/modelStore"));
+        settings.setValue(QStringLiteral("catalogView"), index);
+        settings.endGroup();
+        if (index == 2) {
+            catalogViewStack_->setCurrentWidget(arenaPage_);
+            detailGroup_->hide();
+            hideIncompatibleCheck_->hide();
+            refreshArenaCandidates();
+            refreshArenaReviewStatus();
+        } else {
+            catalogViewStack_->setCurrentWidget(catalogTable_);
+            detailGroup_->show();
+            hideIncompatibleCheck_->setVisible(index == 1);
+            populateCatalog();
+        }
+    });
+    connect(hideIncompatibleCheck_, &QCheckBox::toggled, this, [this](bool checked) {
+        QSettings settings;
+        settings.beginGroup(QStringLiteral("ui/modelStore"));
+        settings.setValue(QStringLiteral("hideIncompatible"), checked);
+        settings.endGroup();
+        populateCatalog();
+    });
+    connect(arenaRunButton_, &QPushButton::clicked, this, &CatalogPage::startArenaRun);
+    connect(arenaExportButton_, &QPushButton::clicked, this, &CatalogPage::exportArenaReport);
+    connect(arenaImportScorecardButton_, &QPushButton::clicked, this, &CatalogPage::importArenaScorecard);
+    connect(arenaApplyButton_, &QPushButton::clicked, this, &CatalogPage::applyArenaRecommendations);
     connect(categoryCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
             this, [this](int) { populateCatalog(); });
     connect(filterEdit_, &QLineEdit::textChanged,
@@ -295,9 +484,9 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
 void CatalogPage::setExpertMode(bool enabled)
 {
     if (!catalogTable_) return;
-    catalogTable_->setColumnHidden(5, !enabled);
     catalogTable_->setColumnHidden(6, !enabled);
     catalogTable_->setColumnHidden(7, !enabled);
+    catalogTable_->setColumnHidden(8, !enabled);
 }
 
 void CatalogPage::refresh()
