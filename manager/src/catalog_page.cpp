@@ -143,12 +143,12 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     catLayout->addLayout(catActions);
 
     // Live Ollama Library Search
-    auto *libGroup = new QGroupBox(tr("Search Ollama Library (Hardware-Gated Additional Models)"), splitter_);
+    auto *libGroup = new QGroupBox(tr("Browse Ollama Library (Popular Models · Hardware-Gated)"), splitter_);
     auto *libLayout = new QVBoxLayout(libGroup);
     auto *searchRow = new QHBoxLayout;
     librarySearchEdit_ = new QLineEdit(libGroup);
     librarySearchEdit_->setClearButtonEnabled(true);
-    librarySearchEdit_->setPlaceholderText(tr("Search Ollama Library (e.g. qwen3, qwen3-coder, deepcoder, devstral, rnj-1)…"));
+    librarySearchEdit_->setPlaceholderText(tr("Filter Ollama Library (e.g. qwen3, qwen3-coder, devstral)… Leave blank to browse popular models."));
     auto *searchBtn = new QPushButton(tr("Search"), libGroup);
     installLibraryButton_ = new QPushButton(tr("Download Selected Result…"), libGroup);
     installLibraryButton_->setEnabled(false);
@@ -232,6 +232,9 @@ void CatalogPage::refresh()
     statusLabel_->setText(tr("Evaluating Sources Catalog against your detected hardware…"));
     api_->getJson(QStringLiteral("advisor/catalog"));
     api_->getJson(QStringLiteral("advisor/setup"));
+    // Load a useful default model list immediately. Search remains an optional
+    // filter rather than being required to make the lower catalogue visible.
+    searchOllamaLibrary();
 }
 
 void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &response)
@@ -322,8 +325,13 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
             }
         }
         updateLibraryButtons();
-        statusLabel_->setText(
-            tr("Found %1 Ollama Library result(s): %2 compatible with your hardware, %3 incompatible (blocked before download).")
+        const QString query = librarySearchEdit_->text().trimmed();
+        statusLabel_->setText(query.isEmpty()
+            ? tr("Loaded %1 popular Ollama models: %2 compatible with your hardware, %3 incompatible (blocked before download).")
+                .arg(libraryResults_.size())
+                .arg(supportedCount)
+                .arg(libraryResults_.size() - supportedCount)
+            : tr("Found %1 Ollama Library result(s): %2 compatible with your hardware, %3 incompatible (blocked before download).")
                 .arg(libraryResults_.size())
                 .arg(supportedCount)
                 .arg(libraryResults_.size() - supportedCount));
@@ -1075,15 +1083,17 @@ void CatalogPage::searchOllamaLibrary()
         return;
     }
     const QString query = librarySearchEdit_->text().trimmed();
-    if (query.isEmpty()) {
-        return;
-    }
     if (splitter_) {
         const QList<int> sizes = splitter_->sizes();
         if (sizes.size() == 2 && sizes[1] < 200) {
             const int total = sizes[0] + sizes[1];
             splitter_->setSizes({total * 2 / 5, total * 3 / 5});
         }
+    }
+    if (query.isEmpty()) {
+        statusLabel_->setText(tr("Loading popular models from the Ollama Library…"));
+        api_->getJson(QStringLiteral("catalog/ollama/search"));
+        return;
     }
     QUrlQuery q;
     q.addQueryItem(QStringLiteral("q"), query);
