@@ -9,6 +9,31 @@ import (
 	"romy/internal/webacquire"
 )
 
+func TestSyncWireGuardConnectAllWithEmptyStagingStartsInstalledPool(t *testing.T) {
+	staging := filepath.Join(t.TempDir(), "staging")
+	target := filepath.Join(t.TempDir(), "wireguard")
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, iface := range []string{"romy-wg0", "romy-wg5"} {
+		if err := os.WriteFile(filepath.Join(target, iface+".conf"), []byte(validSplitTunnelConfig), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep := SyncWireGuard(context.Background(), SyncWireGuardOptions{
+		StagingDir: staging,
+		TargetDir: target,
+		ConnectAll: true,
+		SkipWGQuick: true,
+	})
+	if !rep.OK {
+		t.Fatalf("expected clean ConnectAll report, got %+v", rep)
+	}
+	if len(rep.Activated) != 2 || rep.Activated[0] != "romy-wg0" || rep.Activated[1] != "romy-wg5" {
+		t.Fatalf("expected both installed managed routes to activate, got %+v", rep.Activated)
+	}
+}
+
 func TestSyncWireGuardValidatesReplacesAndCleansStaging(t *testing.T) {
 	root := t.TempDir()
 	staging := filepath.Join(root, "wireguard-staging")

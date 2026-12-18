@@ -1,7 +1,7 @@
 [Unit]
 Description=Romy Unified AI Application Core
-Wants=network-online.target
-After=local-fs.target network-online.target
+Wants=network-online.target romy-wg-sync.service
+After=local-fs.target network-online.target romy-wg-sync.service
 
 [Service]
 Type=simple
@@ -27,6 +27,10 @@ RuntimeDirectory=romycore
 RuntimeDirectoryMode=0750
 UMask=0007
 
+# Reconcile the installed Romy outbound WireGuard pool on every Core start.
+# This root-only pre-start action is scoped by romy-provision to romy-wgN.conf;
+# wg-admin and all unrelated host interfaces are deliberately untouched.
+ExecStartPre=+/usr/bin/romy-provision wg-sync --connect-all
 ExecStart=/usr/bin/romy-core
 Restart=on-failure
 RestartSec=3s
