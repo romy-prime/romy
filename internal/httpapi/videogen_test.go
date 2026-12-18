@@ -13,9 +13,141 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"romy/internal/app"
+	"romy/internal/config"
 )
+
+func TestChatVideoPromptStartsVerifiedLocalRender(t *testing.T) {
+	comfy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/system_stats":
+			_ = json.NewEncoder(w).Encode(map[string]any{"system": map[string]any{"comfyui_version": "test"}})
+		case r.URL.Path == "/object_info":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"UNETLoader": map[string]any{"input": map[string]any{"required": map[string]any{
+					"unet_name": []any{[]any{"wan2.1_t2v_1.3B_fp16.safetensors"}},
+				}}},
+			})
+		case r.URL.Path == "/prompt":
+			_ = json.NewEncoder(w).Encode(map[string]any{"prompt_id": "viking-prompt"})
+		case r.URL.Path == "/history/viking-prompt":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"viking-prompt": map[string]any{
+					"status": map[string]any{"status_str": "success", "completed": true},
+					"outputs": map[string]any{
+						"12": map[string]any{"gifs": []any{map[string]any{"filename": "viking.mp4", "type": "output"}}},
+					},
+				},
+			})
+		case r.URL.Path == "/view":
+			_, _ = w.Write([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0x00, 0x00, 0x02, 0x00, 'i', 's', 'o', 'm', 'm', 'p', '4', '2'})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer comfy.Close()
+
+	dir := t.TempDir()
+	svc, err := app.NewService(filepath.Join(dir, "config.json"), filepath.Join(dir, "jobs.json"))
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close(context.Background())
+	if err := svc.Config.Update(func(c *config.Config) error {
+		c.Backends = append(c.Backends, config.Backend{
+			ID: "test-comfy", Name: "Test ComfyUI", Provider: "comfyui",
+			BaseURL: comfy.URL, Enabled: true, ExecutionTarget: "gpu",
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("configure mock ComfyUI: %v", err)
+	}
+
+	handler := New(svc, nil)
+	body := map[string]any{
+		"pipeline_id": "chat.general",
+		"prompt": "make me a short video of a golden-haired Viking walking to the ship's wheel, setting down his giant hammer, and gripping the wheel",
+	}
+	payload, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/pipelines/execute/stream", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "video.generate") {
+		t.Fatalf("chat video request was not routed to Video Studio: %d %s", rec.Code, rec.Body.String())
+	}
+
+	var jobID string
+	for _, line := range strings.Split(rec.Body.String(), "\n") {
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var event map[string]any
+		if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event) != nil {
+			continue
+		}
+		videoJob, _ := event["video_job"].(map[string]any)
+		if videoJob != nil {
+			jobID, _ = videoJob["id"].(string)
+		}
+	}
+	if jobID == "" {
+		t.Fatalf("stream did not include a durable video job reference: %s", rec.Body.String())
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		jobReq := httptest.NewRequest(http.MethodGet, "/api/v1/videogen/jobs/"+jobID, nil)
+		jobRec := httptest.NewRecorder()
+		handler.ServeHTTP(jobRec, jobReq)
+		var response struct {
+			Job struct {
+				Status        string `json:"status"`
+				HasFinalVideo bool   `json:"has_final_video"`
+			} `json:"job"`
+		}
+		if err := json.Unmarshal(jobRec.Body.Bytes(), &response); err == nil &&
+			response.Job.Status == "completed" && response.Job.HasFinalVideo {
+				finalReq := httptest.NewRequest(http.MethodGet, "/api/v1/videogen/jobs/"+jobID+"/final.mp4", nil)
+				finalRec := httptest.NewRecorder()
+				handler.ServeHTTP(finalRec, finalReq)
+				if finalRec.Code != http.StatusOK || finalRec.Body.Len() < 12 ||
+					!strings.HasPrefix(string(finalRec.Body.Bytes()[4:8]), "ftyp") {
+					t.Fatalf("completed job did not serve an MP4 artifact: %d %x", finalRec.Code, finalRec.Body.Bytes())
+				}
+				return
+		}
+		if response.Job.Status == "failed" {
+			t.Fatalf("video job failed: %s", jobRec.Body.String())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("video job did not finish with a verified MP4; job=%s", jobID)
+}
+
+func TestExplicitVideoPromptDetection(t *testing.T) {
+	for _, prompt := range []string{
+		"make me a short video of a Viking",
+		"Please create a cinematic clip of a ship at sea",
+		"generate a film showing a dragon flying",
+	} {
+		if !isExplicitVideoGenerationPrompt(prompt) {
+			t.Errorf("expected explicit video request to match: %q", prompt)
+		}
+	}
+	for _, prompt := range []string{
+		"Tell me how video codecs work",
+		"Research film history",
+		"Write a story about a ship",
+	} {
+		if isExplicitVideoGenerationPrompt(prompt) {
+			t.Errorf("did not expect non-generation text to match: %q", prompt)
+		}
+	}
+}
 
 func TestVideoGenSheetsStoryboardAndKnowledgeSync(t *testing.T) {
 	dir := t.TempDir()
