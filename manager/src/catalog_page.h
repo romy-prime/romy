@@ -30,10 +30,9 @@ private:
 
     void populateCatalog();
     void populateTargetPipes();
-    void populateFunctionOptions();
     void updateActionButtons();
-    void assignSelectedModelToFunction();
-    void clearSelectedModelFunction();
+    void assignModelToCapability(const QString &capabilityId);
+    void clearModelAssignment(const QString &capabilityId);
     void installSelectedItem();
     void cancelSelectedDownload();
     void requestCoachReview();
@@ -60,14 +59,7 @@ private:
     QLineEdit *filterEdit_ = nullptr;
     QLabel *targetPipeLabel_ = nullptr;
     QComboBox *targetPipeCombo_ = nullptr;
-    QComboBox *functionCombo_ = nullptr;
-    QPushButton *assignModelButton_ = nullptr;
-    QPushButton *clearFunctionButton_ = nullptr;
     QTableWidget *catalogTable_ = nullptr;
-    QPushButton *installCatalogButton_ = nullptr;
-    QPushButton *cancelDownloadButton_ = nullptr;
-    QPushButton *uninstallCatalogButton_ = nullptr;
-    QPushButton *coachReviewButton_ = nullptr;
 
 
     QJsonObject hardwareProfile_;
