@@ -295,7 +295,7 @@ func TestChatVideoPromptReportsNotStartedWhenWanT2VMissing(t *testing.T) {
 		t.Fatalf("missing Wan T2V status = %d, want 409: %s", resp.Code, resp.Body.String())
 	}
 	if !strings.Contains(strings.ToLower(resp.Body.String()), "video render not started") ||
-		!strings.Contains(resp.Body.String(), "Wan 2.1 Text-to-Video") {
+		!strings.Contains(resp.Body.String(), "Flux Schnell + Wan I2V") {
 		t.Fatalf("video-unavailable response did not explain the red/not-started state: %s", resp.Body.String())
 	}
 	if jobs := svc.ListVideoGenJobs(); len(jobs) != 0 {
