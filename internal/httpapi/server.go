@@ -211,6 +211,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/providers", s.providers)
 	s.mux.HandleFunc("GET /api/v1/models/catalog", s.modelCatalogue)
 	s.mux.HandleFunc("GET /api/v1/arena/snapshot", s.arenaSnapshot)
+	s.mux.HandleFunc("POST /api/v1/arena/runs", s.registerArenaRun)
 	s.mux.HandleFunc("GET /api/v1/arena/review/status", s.arenaReviewStatus)
 	s.mux.HandleFunc("POST /api/v1/arena/scorecards/import", s.importArenaScorecard)
 	s.mux.HandleFunc("POST /api/v1/arena/scorecards/apply", s.applyArenaScorecard)
@@ -843,6 +844,23 @@ func (s *Server) arenaSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "snapshot": snapshot})
+}
+
+
+func (s *Server) registerArenaRun(w http.ResponseWriter, r *http.Request) {
+	var report app.ArenaRunReport
+	if err := decodeBody(w, r, &report); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+	defer cancel()
+	run, err := s.app.RegisterArenaRun(ctx, report)
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "run": run})
 }
 
 func (s *Server) arenaReviewStatus(w http.ResponseWriter, r *http.Request) {
