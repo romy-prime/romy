@@ -1,6 +1,7 @@
 // @ts-check
 
 import { RomyCoreClient } from "./api.js";
+import { clearDraftForElement, clearDraftsWithin, installDraftPersistence } from "./drafts.js";
 import { initCoderWorkspace, onCoderViewShown } from "./coder.js";
 import { renderMarkdown } from "./markdown.js";
 import {
@@ -1016,6 +1017,7 @@ async function handleStudioSubmit(event) {
       : (evalItem?.pipeline?.name || "Romy");
     assistantEntry.meta = `${backendLabel} · ${elapsedSec}s${usage}`;
     assistantEntry.content = accumulated;
+    if (!inputEl.value.trim()) clearDraftForElement(inputEl);
 
     if (!selected || selected.operation_id === "inference.chat") {
       state.chatHistory.push({ role: "user", content: prompt });
@@ -1055,6 +1057,10 @@ async function handleStudioSubmit(event) {
       }
       runMeta.textContent = `Stream stopped after ${elapsedSec}s`;
     } else {
+      if (!inputEl.value.trim()) {
+        inputEl.value = prompt;
+        inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+      }
       if (!accumulated && state.studioTranscript[state.studioTranscript.length - 1] === assistantEntry) {
         state.studioTranscript.pop();
       }
@@ -2148,6 +2154,7 @@ function bindEvents() {
       });
       nameEl.value = "";
       descEl.value = "";
+      clearDraftsWithin(byId("kbcc-topic-form"));
       const colName = res.collection?.name || name;
       state.kbActiveTopic = colName;
       /** @type {HTMLInputElement} */ (byId("kbcc-web-collection")).value = colName;
@@ -2271,7 +2278,9 @@ function bindEvents() {
   });
 
   byId("kbcc-search-clear-btn").addEventListener("click", () => {
-    /** @type {HTMLInputElement} */ (byId("kbcc-search-input")).value = "";
+    const searchInput = /** @type {HTMLInputElement} */ (byId("kbcc-search-input"));
+    searchInput.value = "";
+    clearDraftForElement(searchInput);
     state.kbSearchQuery = "";
     state.kbSearchHits = [];
     renderKBSearchResults();
@@ -2290,6 +2299,8 @@ function bindEvents() {
       });
       titleEl.value = "";
       contentEl.value = "";
+      clearDraftForElement(titleEl);
+      clearDraftForElement(contentEl);
       showToast(
         res.changed
           ? `Saved "${res.document?.title}" (v${res.document?.current_version || 1}) to Knowledge Base.`
@@ -2536,6 +2547,7 @@ function bindEvents() {
       });
       nameEl.value = "";
       descEl.value = "";
+      clearDraftsWithin(byId("kb-topic-create-form"));
       const colInput = /** @type {HTMLInputElement} */ (byId("kb-collection"));
       if (res.collection?.name) colInput.value = res.collection.name;
       showToast(`Created Topic Knowledge Base "${res.collection?.display_name || name}".`, "ok");
@@ -2558,6 +2570,8 @@ function bindEvents() {
       });
       titleEl.value = "";
       contentEl.value = "";
+      clearDraftForElement(titleEl);
+      clearDraftForElement(contentEl);
       showToast(
         res.changed
           ? `Saved "${res.document?.title}" (v${res.document?.current_version || 1}) to Knowledge Base.`
@@ -7619,8 +7633,12 @@ function bindVideoGenEvents() {
     if (!name || !appearance_prompt) return;
     try {
       await api.upsertVideoSheet({ kind, name, appearance_prompt, style_preset, seed: seedVal > 0 ? seedVal : 0 });
-      /** @type {HTMLInputElement} */ (document.getElementById("vgen-sheet-name")).value = "";
-      /** @type {HTMLTextAreaElement} */ (document.getElementById("vgen-sheet-prompt")).value = "";
+      const sheetNameInput = /** @type {HTMLInputElement} */ (document.getElementById("vgen-sheet-name"));
+      const sheetPromptInput = /** @type {HTMLTextAreaElement} */ (document.getElementById("vgen-sheet-prompt"));
+      sheetNameInput.value = "";
+      sheetPromptInput.value = "";
+      clearDraftForElement(sheetNameInput);
+      clearDraftForElement(sheetPromptInput);
       showToast(`Saved ${kind} consistency sheet "${name}" into romy-know.`, "ok");
       await loadVideoGenView(true);
     } catch (err) {
@@ -7727,4 +7745,5 @@ bindBufferedCinemaEvents();
 bindVideoRestoreEvents();
 bindVideoGenEvents();
 renderStudioTranscript();
+installDraftPersistence();
 void refreshAll();

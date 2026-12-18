@@ -3,6 +3,7 @@
 // Workspace-Locked File Explorer, Git/GitHub Panel & Risky-Command Approval Gate.
 
 import { renderMarkdown } from "./markdown.js";
+import { clearDraftForElement } from "./drafts.js";
 import { escapeHtml } from "./ui.js";
 
 const API_BASE = "/api/v1/coder";
@@ -751,7 +752,10 @@ async function runQuickCommand() {
       await refreshStatus();
       return;
     }
-    if (inp) inp.value = "";
+    if (inp) {
+      inp.value = "";
+      clearDraftForElement(inp);
+    }
     const out = res.result?.output || "(no output)";
     appendSystemNotice(`$ ${cmd} (exit ${res.result?.exit_code ?? 0})\n${out.slice(0, 2000)}`);
     setBanner(`Command finished (exit ${res.result?.exit_code ?? 0}).`);
@@ -1258,7 +1262,12 @@ async function sendCoderPrompt() {
       ? `🏗️ Architect (${res.architect_stages.map((s) => s.label).join(" → ")}) via `
       : "Done via ";
     setBanner(`${archTag}${routeTxt}${res.web_bridge_used ? " + 🌐 WebBridge" : ""}${kbTag}${cleanTag}.`);
+    if (inp && !inp.value.trim()) clearDraftForElement(inp);
   } catch (err) {
+    if (inp && !inp.value.trim()) {
+      inp.value = prompt;
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+    }
     if (peekTimer) {
       clearTimeout(peekTimer);
       flushPeek();
