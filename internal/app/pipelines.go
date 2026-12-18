@@ -93,6 +93,12 @@ type AgentJobReference struct {
 	StatusURL string `json:"status_url"`
 }
 
+type VideoJobReference struct {
+	ID            string `json:"id"`
+	StatusURL     string `json:"status_url"`
+	FinalVideoURL string `json:"final_video_url"`
+}
+
 type PipelineExecuteResponse struct {
 	PipelineID      string                      `json:"pipeline_id"`
 	OperationID     string                      `json:"operation_id"`
@@ -112,6 +118,7 @@ type PipelineExecuteResponse struct {
 	Usage           *connectors.GenerateUsage   `json:"usage,omitempty"`
 	Research        *TopicResearchResult         `json:"research,omitempty"`
 	AgentJob        *AgentJobReference           `json:"agent_job,omitempty"`
+	VideoJob        *VideoJobReference           `json:"video_job,omitempty"`
 }
 
 var builtinPipelines = []PipelineDefinition{
