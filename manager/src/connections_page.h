@@ -77,4 +77,5 @@ private:
     QJsonArray credentials_;
     QJsonObject wireguardState_;
     QJsonObject hubState_;
+    QJsonObject wireguardResponse_;
 };
