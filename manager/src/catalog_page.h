@@ -30,14 +30,13 @@ private:
     void handleFailure(const QString &endpoint, const QString &message);
 
     void populateCatalog();
-    void populateTargetPipes();
     void updateActionButtons();
     void assignModelToCapability(const QString &capabilityId);
     void clearModelAssignment(const QString &capabilityId);
     void openLocalImportDialog();
     void previewLocalImport();
     void confirmLocalImport();
-    void installSelectedItem();
+    void installSelectedItem(const QString &backendId = QString());
     void cancelSelectedDownload();
     void searchOllamaLibrary();
     void uninstallSelectedModel();
@@ -51,8 +50,6 @@ private:
     QLabel *statusLabel_ = nullptr;
     QComboBox *categoryCombo_ = nullptr;
     QLineEdit *filterEdit_ = nullptr;
-    QLabel *targetPipeLabel_ = nullptr;
-    QComboBox *targetPipeCombo_ = nullptr;
     QTableWidget *catalogTable_ = nullptr;
     QDialog *localImportDialog_ = nullptr;
     QComboBox *localImportProvider_ = nullptr;
