@@ -406,18 +406,6 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         if (!modelInventoryBackends_.isEmpty()) rebuildInstalledInventory();
         return;
     }
-    if (endpoint == QStringLiteral("manage/imports/preview")
-        || endpoint == QStringLiteral("manage/imports")) {
-        if (localImportPreviewLabel_) localImportPreviewLabel_->setText(tr("Import operation failed: %1").arg(message));
-        if (confirmLocalImportButton_) confirmLocalImportButton_->setEnabled(false);
-        statusLabel_->setText(tr("Local model import failed: %1").arg(message));
-        return;
-    }
-    if (endpoint.startsWith(QStringLiteral("runtime/providers/"))) {
-        statusLabel_->setText(tr("Compute pipe operation failed: %1").arg(message));
-        QMessageBox::warning(this, tr("Compute pipe operation failed"), message);
-        return;
-    }
     if (endpoint == QStringLiteral("models")) {
         modelInventoryBackends_ = response.value(QStringLiteral("backends")).toArray();
         rebuildInstalledInventory();
@@ -467,6 +455,19 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
 
 void CatalogPage::handleFailure(const QString &endpoint, const QString &message)
 {
+    if (endpoint == QStringLiteral("manage/imports/preview")
+        || endpoint == QStringLiteral("manage/imports")
+        || endpoint.endsWith(QStringLiteral("/remove-source"))) {
+        if (localImportPreviewLabel_) localImportPreviewLabel_->setText(tr("Import operation failed: %1").arg(message));
+        if (confirmLocalImportButton_) confirmLocalImportButton_->setEnabled(false);
+        statusLabel_->setText(tr("Local model import failed: %1").arg(message));
+        return;
+    }
+    if (endpoint.startsWith(QStringLiteral("runtime/providers/"))) {
+        statusLabel_->setText(tr("Compute pipe operation failed: %1").arg(message));
+        QMessageBox::warning(this, tr("Compute pipe operation failed"), message);
+        return;
+    }
     if (endpoint == QStringLiteral("models")) {
         statusLabel_->setText(tr("Installed inventory unavailable: %1").arg(message));
         return;
