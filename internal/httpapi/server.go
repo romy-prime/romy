@@ -203,6 +203,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/v1/credentials/{id}", s.deleteCredential)
 	s.mux.HandleFunc("POST /api/v1/credentials/{id}/test", s.testCredential)
 	s.mux.HandleFunc("GET /api/v1/network/wireguard", s.wireguardStatus)
+	s.mux.HandleFunc("GET /api/v1/network/hub", s.networkHubStatus)
 	s.mux.HandleFunc("POST /api/v1/network/wireguard/split-tunnel-convert", s.convertWireGuardSplitTunnel)
 	s.mux.HandleFunc("POST /api/v1/network/wireguard/split-tunnel-batch", s.stageWireGuardSplitTunnelBatch)
 	s.mux.HandleFunc("POST /api/v1/network/wireguard/connect", s.connectWireGuard)

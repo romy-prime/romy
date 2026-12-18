@@ -10,6 +10,18 @@ servers:
   - url: http://127.0.0.1:8092/api/v1
     description: Local-only development default
 paths:
+  /network/wireguard:
+    get:
+      operationId: getWireGuardStatus
+      description: Read-only live host WireGuard interface status and outbound pool proxy status. Secret keys are never returned.
+      responses:
+        '200': { description: WireGuard interfaces and outbound router status }
+  /network/hub:
+    get:
+      operationId: getNetworkHubStatus
+      description: Read-only hub diagnostics, including wg-admin public peer status, IPv4 forwarding, routes and rules. Private keys and mutating network operations are excluded.
+      responses:
+        '200': { description: Administration tunnel and network hub status }
   /health:
     get:
       operationId: getHealth
