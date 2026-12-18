@@ -21,6 +21,9 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QProgressBar>
+#include <QSplitter>
+#include <QFrame>
 #include <QTableWidget>
 #include <QTimer>
 #include <QUrl>
@@ -65,52 +68,70 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     : QWidget(parent)
     , api_(api)
 {
-    auto *layout = new QVBoxLayout(this);
-    layout->setSpacing(10);
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(2, 2, 2, 2);
+    root->setSpacing(9);
 
+    auto *header = new QHBoxLayout;
+    auto *headerText = new QVBoxLayout;
+    auto *eyebrow = new QLabel(tr("ROMYCORE  /  MODEL STORE"), this);
+    eyebrow->setStyleSheet(QStringLiteral("color:#a78bfa;font-size:11px;font-weight:800;letter-spacing:1.5px;"));
+    auto *title = new QLabel(tr("Model Store"), this);
+    title->setStyleSheet(QStringLiteral("font-size:26px;font-weight:750;color:#f4f3f8;"));
     hardwareBanner_ = new QLabel(
-        tr("One catalog for models and tools. Green = fits all detected pipes; orange = fits selected pipes; red = blocked by the automatic hardware filter."),
+        tr("One catalogue for Romy-managed models. Select a model to manage its installations, assignments and lifecycle."),
         this);
     hardwareBanner_->setObjectName(QStringLiteral("pageSubtitle"));
     hardwareBanner_->setWordWrap(true);
-    layout->addWidget(hardwareBanner_);
+    headerText->addWidget(eyebrow);
+    headerText->addWidget(title);
+    headerText->addWidget(hardwareBanner_);
+    auto *refreshButton = new QPushButton(tr("Refresh"), this);
+    refreshButton->setObjectName(QStringLiteral("secondaryBtn"));
+    header->addLayout(headerText, 1);
+    header->addWidget(refreshButton, 0, Qt::AlignVCenter);
+    root->addLayout(header);
 
-    auto *controls = new QHBoxLayout;
+    modelStoreSummaryLabel_ = new QLabel(tr("Model storage: loading configured root and capacity…"), this);
+    modelStoreSummaryLabel_->setObjectName(QStringLiteral("connectionStatus"));
+    modelStoreSummaryLabel_->setWordWrap(true);
+    root->addWidget(modelStoreSummaryLabel_);
+
+    auto *toolbar = new QHBoxLayout;
     categoryCombo_ = new QComboBox(this);
-    categoryCombo_->addItem(tr("Everything"), QString());
-    categoryCombo_->addItem(tr("Starter Coach"), QStringLiteral("coach"));
-    categoryCombo_->addItem(tr("General Chat"), QStringLiteral("chat"));
+    categoryCombo_->addItem(tr("All models"), QString());
+    categoryCombo_->addItem(tr("Chat & writing"), QStringLiteral("chat"));
     categoryCombo_->addItem(tr("Coding"), QStringLiteral("code"));
-    categoryCombo_->addItem(tr("Image Generation"), QStringLiteral("image"));
+    categoryCombo_->addItem(tr("Image generation"), QStringLiteral("image"));
     categoryCombo_->addItem(tr("Vision"), QStringLiteral("vision"));
-    categoryCombo_->addItem(tr("Embeddings"), QStringLiteral("embeddings"));
-    categoryCombo_->addItem(tr("Speech"), QStringLiteral("speech"));
-    categoryCombo_->addItem(tr("Runtimes & Tools"), QStringLiteral("runtime"));
-    categoryCombo_->addItem(tr("Local Imports"), QStringLiteral("import"));
+    categoryCombo_->addItem(tr("Audio & speech"), QStringLiteral("speech"));
+    categoryCombo_->addItem(tr("Knowledge & embeddings"), QStringLiteral("embeddings"));
 
     filterEdit_ = new QLineEdit(this);
     filterEdit_->setClearButtonEnabled(true);
-    filterEdit_->setPlaceholderText(tr("Find models or tools… press Enter to search the live library"));
+    filterEdit_->setPlaceholderText(tr("Find a model by name, family, size or capability…"));
 
-    auto *refreshBtn = new QPushButton(tr("Refresh"), this);
-    auto *importLocalBtn = new QPushButton(tr("Import from disk…"), this);
-    importLocalBtn->setToolTip(tr("Preview and safely copy a local GGUF or checkpoint into Romy's managed store."));
+    importLocalButton_ = new QPushButton(tr("Import / migrate local model…"), this);
+    importLocalButton_->setObjectName(QStringLiteral("secondaryBtn"));
+    importLocalButton_->setToolTip(tr("Copy a selected local model into Romy's managed store, verify it, then choose whether the original stays or is removed."));
+    toolbar->addWidget(categoryCombo_);
+    toolbar->addWidget(filterEdit_, 1);
+    toolbar->addWidget(importLocalButton_);
+    root->addLayout(toolbar);
 
-    controls->addWidget(categoryCombo_);
-    controls->addWidget(filterEdit_, 1);
-    controls->addWidget(importLocalBtn);
-    controls->addWidget(refreshBtn);
-    layout->addLayout(controls);
+    auto *splitter = new QSplitter(Qt::Horizontal, this);
+    splitter->setChildrenCollapsible(false);
 
-    auto *catalogGroup = new QGroupBox(tr("Models, Tools & Pipelines — one operating list"), this);
+    auto *catalogGroup = new QGroupBox(tr("Unified model catalogue"), splitter);
     auto *catalogLayout = new QVBoxLayout(catalogGroup);
     catalogTable_ = new QTableWidget(catalogGroup);
     initCatalogTable(catalogTable_, {
-        tr("Model / Tool"), tr("Pipeline Fit"), tr("Assigned Functions"), tr("Provider"),
-        tr("Size"), tr("Hardware Fit"), tr("Compute Pipe"), tr("State"), tr("Details")
+        tr("Model"), tr("Capability"), tr("Size"), tr("State"),
+        tr("Assigned to"), tr("Provider"), tr("Hardware fit"), tr("Installation details")
     });
     catalogTable_->setSelectionMode(QAbstractItemView::SingleSelection);
-    catalogTable_->setContextMenuPolicy(Qt::CustomContextMenu);
+    catalogTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    catalogTable_->setSortingEnabled(false);
     catalogTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     catalogTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     catalogTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
@@ -118,203 +139,123 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     catalogTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
     catalogTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
     catalogTable_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
-    catalogTable_->horizontalHeader()->setSectionResizeMode(7, QHeaderView::ResizeToContents);
-    catalogTable_->horizontalHeader()->setSectionResizeMode(8, QHeaderView::Stretch);
+    catalogTable_->horizontalHeader()->setSectionResizeMode(7, QHeaderView::Stretch);
     catalogLayout->addWidget(catalogTable_, 1);
-    layout->addWidget(catalogGroup, 1);
 
-    statusLabel_ = new QLabel(tr("Loading models, tools, and installed inventory…"), this);
+    auto *detailGroup = new QGroupBox(tr("Selected model"), splitter);
+    detailGroup->setMinimumWidth(360);
+    auto *detailLayout = new QVBoxLayout(detailGroup);
+    detailLayout->setSpacing(8);
+    detailTitle_ = new QLabel(tr("Choose a model"), detailGroup);
+    detailTitle_->setWordWrap(true);
+    detailTitle_->setStyleSheet(QStringLiteral("font-size:20px;font-weight:750;color:#f4f3f8;"));
+    detailState_ = new QLabel(tr("Catalogue loading"), detailGroup);
+    detailState_->setStyleSheet(QStringLiteral("font-weight:750;color:#a78bfa;"));
+    detailDescription_ = new QLabel(
+        tr("The selected model's artifact, managed installations, compute targets, active use and assignments will appear here."),
+        detailGroup);
+    detailDescription_->setWordWrap(true);
+    detailPlacements_ = new QLabel(QString(), detailGroup);
+    detailPlacements_->setWordWrap(true);
+    detailPlacements_->setObjectName(QStringLiteral("mutedText"));
+    detailAssignments_ = new QLabel(QString(), detailGroup);
+    detailAssignments_->setWordWrap(true);
+    detailAssignments_->setObjectName(QStringLiteral("mutedText"));
+    detailProgress_ = new QProgressBar(detailGroup);
+    detailProgress_->setRange(0, 100);
+    detailProgress_->setTextVisible(true);
+    detailProgress_->setFormat(tr("Operation progress  ·  %p%"));
+    detailProgress_->setVisible(false);
+    detailLayout->addWidget(detailTitle_);
+    detailLayout->addWidget(detailState_);
+    detailLayout->addWidget(detailDescription_);
+    detailLayout->addWidget(detailProgress_);
+    detailLayout->addWidget(detailPlacements_);
+    detailLayout->addWidget(detailAssignments_);
+
+    auto *targetLabel = new QLabel(tr("Compute target"), detailGroup);
+    targetLabel->setStyleSheet(QStringLiteral("font-weight:700;color:#c4b5fd;"));
+    targetCombo_ = new QComboBox(detailGroup);
+    targetCombo_->addItem(tr("Romy chooses the best fit"), QString());
+    detailLayout->addWidget(targetLabel);
+    detailLayout->addWidget(targetCombo_);
+
+    auto *lifecycleRow = new QHBoxLayout;
+    installButton_ = new QPushButton(tr("Install model"), detailGroup);
+    installButton_->setObjectName(QStringLiteral("primaryBtn"));
+    cancelButton_ = new QPushButton(tr("Cancel download"), detailGroup);
+    uninstallButton_ = new QPushButton(tr("Remove from Romy"), detailGroup);
+    uninstallButton_->setObjectName(QStringLiteral("dangerTextBtn"));
+    lifecycleRow->addWidget(installButton_, 1);
+    lifecycleRow->addWidget(cancelButton_);
+    lifecycleRow->addWidget(uninstallButton_);
+    detailLayout->addLayout(lifecycleRow);
+
+    auto *assignmentLabel = new QLabel(tr("Assign to a Romy capability"), detailGroup);
+    assignmentLabel->setStyleSheet(QStringLiteral("font-weight:700;color:#c4b5fd;"));
+    assignmentCombo_ = new QComboBox(detailGroup);
+    auto *assignmentRow = new QHBoxLayout;
+    assignButton_ = new QPushButton(tr("Assign"), detailGroup);
+    assignButton_->setObjectName(QStringLiteral("secondaryBtn"));
+    unassignButton_ = new QPushButton(tr("Unassign"), detailGroup);
+    assignmentRow->addWidget(assignButton_);
+    assignmentRow->addWidget(unassignButton_);
+    detailLayout->addSpacing(6);
+    detailLayout->addWidget(assignmentLabel);
+    detailLayout->addWidget(assignmentCombo_);
+    detailLayout->addLayout(assignmentRow);
+
+    removeOriginalButton_ = new QPushButton(tr("Remove original after verification…"), detailGroup);
+    removeOriginalButton_->setObjectName(QStringLiteral("dangerTextBtn"));
+    removeOriginalButton_->setToolTip(tr("Only enabled after Romy has independently verified the imported copy."));
+    detailLayout->addWidget(removeOriginalButton_);
+    detailLayout->addStretch(1);
+
+    splitter->addWidget(catalogGroup);
+    splitter->addWidget(detailGroup);
+    splitter->setStretchFactor(0, 6);
+    splitter->setStretchFactor(1, 4);
+    splitter->setSizes({760, 430});
+    root->addWidget(splitter, 1);
+
+    statusLabel_ = new QLabel(tr("Connecting to Romy Core…"), this);
     statusLabel_->setWordWrap(true);
-    layout->addWidget(statusLabel_);
+    statusLabel_->setObjectName(QStringLiteral("mutedText"));
+    root->addWidget(statusLabel_);
 
-    connect(refreshBtn, &QPushButton::clicked, this, &CatalogPage::refresh);
-    connect(importLocalBtn, &QPushButton::clicked, this, &CatalogPage::openLocalImportDialog);
+    connect(refreshButton, &QPushButton::clicked, this, &CatalogPage::refresh);
+    connect(importLocalButton_, &QPushButton::clicked, this, &CatalogPage::openLocalImportDialog);
     connect(categoryCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
             this, [this](int) { populateCatalog(); });
     connect(filterEdit_, &QLineEdit::textChanged,
             this, [this](const QString &) { populateCatalog(); });
     connect(filterEdit_, &QLineEdit::returnPressed, this, &CatalogPage::searchOllamaLibrary);
-    connect(catalogTable_, &QTableWidget::itemSelectionChanged, this, &CatalogPage::updateActionButtons);
-    connect(catalogTable_, &QTableWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
-        const int row = catalogTable_->rowAt(pos.y());
-        if (row < 0) return;
-        catalogTable_->setCurrentCell(row, 0);
-        const QJsonObject entry = selectedCatalogEntry();
-        if (entry.isEmpty()) return;
-
-        const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
-        const QJsonObject installed = entry.value(QStringLiteral("installed_model")).toObject();
-        const bool isRuntime = entry.value(QStringLiteral("source")).toString() == QStringLiteral("runtime");
-        const bool isImport = entry.value(QStringLiteral("source")).toString() == QStringLiteral("import");
-        const bool isInstalled = entry.value(QStringLiteral("already_installed")).toBool();
-        const QString installState = entry.value(QStringLiteral("install_state")).toString();
-        const QString name = item.value(QStringLiteral("name")).toString();
-
-        QMenu menu(this);
-        if (isRuntime) {
-            const QJsonObject pipe = entry.value(QStringLiteral("live_pipe")).toObject();
-            const QString backendId = pipe.value(QStringLiteral("backend_id")).toString();
-            const QString state = pipe.value(QStringLiteral("state")).toString();
-            const bool managed = pipe.value(QStringLiteral("managed")).toBool();
-            const bool enabled = pipe.value(QStringLiteral("enabled")).toBool();
-            if (!managed) {
-                QAction *external = menu.addAction(tr("External runtime · read-only"));
-                external->setEnabled(false);
-            } else if (!enabled) {
-                QAction *disabled = menu.addAction(tr("Compute pipe is disabled"));
-                disabled->setEnabled(false);
-            } else if (state == QStringLiteral("running")) {
-                QAction *stop = menu.addAction(tr("Stop %1").arg(name));
-                connect(stop, &QAction::triggered, this, [this, backendId]() {
-                    if (api_) api_->postJson(QStringLiteral("runtime/providers/")
-                        + QString::fromUtf8(QUrl::toPercentEncoding(backendId))
-                        + QStringLiteral("/stop"), {});
-                });
-            } else {
-                QAction *start = menu.addAction(tr("Start %1").arg(name));
-                connect(start, &QAction::triggered, this, [this, backendId]() {
-                    if (api_) api_->postJson(QStringLiteral("runtime/providers/")
-                        + QString::fromUtf8(QUrl::toPercentEncoding(backendId))
-                        + QStringLiteral("/start"), {});
-                });
-            }
-            if (managed) {
-                QAction *verify = menu.addAction(tr("Verify Romy ownership"));
-                connect(verify, &QAction::triggered, this, [this, backendId]() {
-                    if (api_) api_->postJson(QStringLiteral("ownership/runtimes/")
-                        + QString::fromUtf8(QUrl::toPercentEncoding(backendId))
-                        + QStringLiteral("/attest"), {});
-                });
-            }
-        } else if (isImport) {
-            const QJsonObject record = entry.value(QStringLiteral("import_record")).toObject();
-            const QString importStatus = record.value(QStringLiteral("status")).toString();
-            if (importStatus == QStringLiteral("verified_retained")) {
-                QAction *removeOriginal = menu.addAction(tr("Remove original file (verified Romy copy remains)…"));
-                connect(removeOriginal, &QAction::triggered, this, [this, record]() {
-                    const QString source = record.value(QStringLiteral("source_path")).toString();
-                    const QString destination = record.value(QStringLiteral("destination_path")).toString();
-                    if (QMessageBox::warning(this, tr("Remove original source file"),
-                            tr("Permanently remove the original file? Romy's verified managed copy will remain.\n\nOriginal: %1\nManaged copy: %2")
-                                .arg(source, destination),
-                            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
-                    const QString id = record.value(QStringLiteral("id")).toString();
-                    api_->postJson(QStringLiteral("manage/imports/")
-                        + QString::fromUtf8(QUrl::toPercentEncoding(id))
-                        + QStringLiteral("/remove-source"),
-                        QJsonObject{
-                            {QStringLiteral("approved"), true},
-                            {QStringLiteral("confirm_source_path"), source}
-                        });
-                });
-            } else {
-                QAction *state = menu.addAction(tr("Import state: %1").arg(importStatus));
-                state->setEnabled(false);
-            }
-        } else if (installState == QStringLiteral("installing") || installState == QStringLiteral("cancelling")) {
-            QAction *cancel = menu.addAction(tr("Cancel download"));
-            cancel->setEnabled(installState == QStringLiteral("installing")
-                               && !entry.value(QStringLiteral("install_job_id")).toString().isEmpty());
-            connect(cancel, &QAction::triggered, this, &CatalogPage::cancelSelectedDownload);
-        } else if (isInstalled) {
-            QAction *remove = menu.addAction(tr("Uninstall %1…").arg(name));
-            remove->setEnabled(installed.value(QStringLiteral("can_delete")).toBool());
-            connect(remove, &QAction::triggered, this, &CatalogPage::uninstallSelectedModel);
-        } else {
-            const bool autoInstallable = item.value(QStringLiteral("auto_installable")).toBool()
-                || entry.value(QStringLiteral("source")).toString() == QStringLiteral("ollama_library");
-            QMenu *installMenu = menu.addMenu(tr("Install %1 via…").arg(name));
-            installMenu->setEnabled(entry.value(QStringLiteral("selectable")).toBool() && autoInstallable);
-
-            const QString bestPipeId = entry.value(QStringLiteral("best_pipe_id")).toString();
-            const QString bestPipeLabel = entry.value(QStringLiteral("best_pipe_label")).toString();
-            QAction *automatic = installMenu->addAction(bestPipeLabel.isEmpty()
-                ? tr("Automatic · let Romy choose the best fit")
-                : tr("Best fit · %1").arg(bestPipeLabel));
-            connect(automatic, &QAction::triggered, this, [this, bestPipeId]() {
-                installSelectedItem(bestPipeId);
-            });
-
-            bool hasProviderTarget = false;
-            for (const QJsonValue &pipeValue : livePipes_) {
-                const QJsonObject pipe = pipeValue.toObject();
-                if (!pipe.value(QStringLiteral("managed")).toBool()
-                    || !pipe.value(QStringLiteral("enabled")).toBool()
-                    || pipe.value(QStringLiteral("provider")).toString().compare(
-                        item.value(QStringLiteral("provider")).toString(), Qt::CaseInsensitive) != 0) {
-                    continue;
-                }
-                hasProviderTarget = true;
-                const QString backendId = pipe.value(QStringLiteral("backend_id")).toString();
-                if (backendId.isEmpty() || backendId == bestPipeId) continue;
-                const QString label = pipe.value(QStringLiteral("display_label")).toString(
-                    pipe.value(QStringLiteral("name")).toString(backendId));
-                QAction *via = installMenu->addAction(tr("%1").arg(label));
-                connect(via, &QAction::triggered, this, [this, backendId]() {
-                    installSelectedItem(backendId);
-                });
-            }
-            if (!hasProviderTarget && item.value(QStringLiteral("provider")).toString() == QStringLiteral("ollama")) {
-                QAction *noTarget = installMenu->addAction(tr("No enabled Romy-managed Ollama pipe"));
-                noTarget->setEnabled(false);
-            }
-        }
-
-        if (!isRuntime && !isImport) {
-        menu.addSeparator();
-        QMenu *assignMenu = menu.addMenu(tr("Assign this model to…"));
-        QMenu *clearMenu = menu.addMenu(tr("Remove assignment from…"));
-        const QString installedModel = installed.value(QStringLiteral("model_id")).toString();
-        const QString installedBackend = installed.value(QStringLiteral("delete_backend_id")).toString();
-        const bool canAssign = isInstalled && !installedModel.isEmpty() && !installedBackend.isEmpty();
-        assignMenu->setEnabled(canAssign && !functionCapabilities_.isEmpty());
-        clearMenu->setEnabled(canAssign);
-
-        for (const QJsonValue &capValue : functionCapabilities_) {
-            const QJsonObject cap = capValue.toObject();
-            const QString capabilityId = cap.value(QStringLiteral("id")).toString();
-            if (capabilityId.isEmpty()) continue;
-            const QString capabilityName = cap.value(QStringLiteral("name")).toString(capabilityId);
-            const QJsonObject assignment = assignments_.value(capabilityId).toObject();
-            const bool assignedHere =
-                assignment.value(QStringLiteral("model")).toString().compare(installedModel, Qt::CaseInsensitive) == 0
-                && assignment.value(QStringLiteral("backend_id")).toString() == installedBackend;
-
-            QAction *assign = assignMenu->addAction(capabilityName);
-            assign->setEnabled(canAssign && !assignedHere);
-            connect(assign, &QAction::triggered, this, [this, capabilityId]() {
-                assignModelToCapability(capabilityId);
-            });
-
-            if (assignedHere) {
-                QAction *clear = clearMenu->addAction(capabilityName);
-                connect(clear, &QAction::triggered, this, [this, capabilityId]() {
-                    clearModelAssignment(capabilityId);
-                });
-            }
-        }
-        if (assignMenu->isEmpty()) {
-            QAction *none = assignMenu->addAction(tr("Install a compatible model first"));
-            none->setEnabled(false);
-        }
-        if (clearMenu->isEmpty()) {
-            QAction *none = clearMenu->addAction(tr("This model is not assigned"));
-            none->setEnabled(false);
-        }
-        }
-        menu.exec(catalogTable_->viewport()->mapToGlobal(pos));
+    connect(catalogTable_, &QTableWidget::itemSelectionChanged,
+            this, &CatalogPage::updateDetailPanel);
+    connect(installButton_, &QPushButton::clicked, this, [this]() {
+        installSelectedItem(targetCombo_ ? targetCombo_->currentData().toString() : QString());
     });
+    connect(cancelButton_, &QPushButton::clicked, this, &CatalogPage::cancelSelectedDownload);
+    connect(uninstallButton_, &QPushButton::clicked, this, &CatalogPage::uninstallSelectedModel);
+    connect(assignButton_, &QPushButton::clicked, this, [this]() {
+        if (assignmentCombo_) assignModelToCapability(assignmentCombo_->currentData().toString());
+    });
+    connect(unassignButton_, &QPushButton::clicked, this, [this]() {
+        if (assignmentCombo_) clearModelAssignment(assignmentCombo_->currentData().toString());
+    });
+    connect(removeOriginalButton_, &QPushButton::clicked, this, &CatalogPage::removeImportedSource);
 
     if (api_) {
         connect(api_, &CoreApiClient::requestSucceeded, this, &CatalogPage::handleResponse);
         connect(api_, &CoreApiClient::requestFailed, this, &CatalogPage::handleFailure);
     }
     installPollTimer_ = new QTimer(this);
-    installPollTimer_->setInterval(3000);
+    installPollTimer_->setInterval(2500);
     connect(installPollTimer_, &QTimer::timeout, this, [this]() {
         if (api_ && isVisible()) {
             api_->getJson(QStringLiteral("advisor/catalog"));
             api_->getJson(QStringLiteral("advisor/matrix"));
+            api_->getJson(QStringLiteral("models/catalog"));
             api_->getJson(QStringLiteral("models/assignments"));
             api_->getJson(QStringLiteral("manage/imports"));
             refreshInstalledInventory();
@@ -326,8 +267,9 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
 void CatalogPage::setExpertMode(bool enabled)
 {
     if (!catalogTable_) return;
-    catalogTable_->setColumnHidden(3, !enabled);
-    catalogTable_->setColumnHidden(8, !enabled);
+    catalogTable_->setColumnHidden(5, !enabled);
+    catalogTable_->setColumnHidden(6, !enabled);
+    catalogTable_->setColumnHidden(7, !enabled);
 }
 
 void CatalogPage::refresh()
@@ -335,6 +277,9 @@ void CatalogPage::refresh()
     if (!api_) return;
     statusLabel_->setText(tr("Refreshing the model and tool catalog…"));
     api_->getJson(QStringLiteral("advisor/catalog"));
+    api_->getJson(QStringLiteral("models/catalog"));
+    api_->getJson(QStringLiteral("settings/model-storage"));
+    api_->getJson(QStringLiteral("settings/model-storage/diagnostics"));
     api_->getJson(QStringLiteral("advisor/setup"));
     api_->getJson(QStringLiteral("advisor/matrix"));
     api_->getJson(QStringLiteral("models/assignments"));
