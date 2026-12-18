@@ -33,6 +33,12 @@ func ObserveBackendExecution(ctx context.Context, endpoint string) ExecutionObse
 		Status: "unavailable", EnvironmentInspection: "unavailable", Devices: []DeviceActivity{}, Telemetry: []string{},
 		Limitations: []string{}, RuntimeIdentity: RuntimeIdentity{CoreUID: uint32(os.Geteuid()), Status: "unknown"},
 	}
+	if hardwareRuntimeProbesDisabled() {
+		out.Status = "not-checked"
+		out.Detail = "Live GPU runtime probes were skipped by ROMY_SKIP_HARDWARE_RUNTIME_PROBES"
+		out.Limitations = append(out.Limitations, "Process-to-device correlation was skipped for this sandboxed build/test run")
+		return out
+	}
 	parsed, err := url.Parse(endpoint)
 	if err != nil || parsed.Hostname() == "" {
 		out.Detail = "Backend endpoint is not a valid URL"
