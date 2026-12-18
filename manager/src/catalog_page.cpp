@@ -1357,7 +1357,7 @@ void CatalogPage::removeImportedSource()
     const QString id = record.value(QStringLiteral("id")).toString();
     if (id.isEmpty() || source.isEmpty()) return;
     const auto answer = QMessageBox::warning(this, tr("Remove original source file?"),
-        tr("Romy has verified the managed copy. Remove the original source as a separate operation?\\n\\nOriginal: %1\\nRomy copy: %2\\n\\nThis cannot be undone.")
+        tr("Romy has verified the managed copy. Remove the original source as a separate operation?\n\nOriginal: %1\nRomy copy: %2\n\nThis cannot be undone.")
             .arg(source, destination),
         QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
     if (answer != QMessageBox::Yes) return;
@@ -1578,10 +1578,10 @@ void CatalogPage::installSelectedItem(const QString &requestedBackendId)
 
     const QString reason = fit.value(QStringLiteral("reason")).toString(
         entry.value(QStringLiteral("reason")).toString());
-    QString confirmation = tr("Install %1 into Romy's managed model store?\\n\\nTarget: %2\\nEstimated size: %3\\n\\nRomy will use the provider adapter and verify the managed installation.")
+    QString confirmation = tr("Install %1 into Romy's managed model store?\n\nTarget: %2\nEstimated size: %3\n\nRomy will use the provider adapter and verify the managed installation.")
         .arg(name, backendId.isEmpty() ? tr("Automatic best fit") : backendId,
              fmtSize(item.value(QStringLiteral("weight_bytes")).toDouble()));
-    if (!reason.isEmpty()) confirmation += QStringLiteral("\\n\\n") + reason;
+    if (!reason.isEmpty()) confirmation += QStringLiteral("\n\n") + reason;
     if (QMessageBox::question(this, tr("Install model"), confirmation,
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
 
@@ -1644,7 +1644,7 @@ void CatalogPage::uninstallSelectedModel()
         return;
     }
 
-    const QString confirmation = tr("Remove this managed installation?\\n\\nProvider: %1\\nCompute target: %2\\nStore: %3\\n\\nCore checks active jobs, runtime residency, assignments and shared-store consumers before deleting.")
+    const QString confirmation = tr("Remove this managed installation?\n\nProvider: %1\nCompute target: %2\nStore: %3\n\nCore checks active jobs, runtime residency, assignments and shared-store consumers before deleting.")
         .arg(selectedStore.value(QStringLiteral("provider")).toString(), backendId,
              selectedStore.value(QStringLiteral("store_path")).toString());
     if (QMessageBox::warning(this, tr("Remove %1 from Romy?").arg(item.value(QStringLiteral("name")).toString(model)),
