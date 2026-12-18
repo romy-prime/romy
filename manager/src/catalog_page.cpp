@@ -7,6 +7,8 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFileDialog>
+#include <QFormLayout>
 #include <QAction>
 #include <QMenu>
 #include <QSet>
@@ -92,11 +94,14 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     targetPipeLabel_ = new QLabel(tr("Install via:"), this);
     targetPipeCombo_ = new QComboBox(this);
     auto *refreshBtn = new QPushButton(tr("Refresh"), this);
+    auto *importLocalBtn = new QPushButton(tr("Import from disk…"), this);
+    importLocalBtn->setToolTip(tr("Preview and safely copy a local GGUF or checkpoint into Romy's managed store."));
 
     controls->addWidget(categoryCombo_);
     controls->addWidget(filterEdit_, 1);
     controls->addWidget(targetPipeLabel_);
     controls->addWidget(targetPipeCombo_);
+    controls->addWidget(importLocalBtn);
     controls->addWidget(refreshBtn);
     layout->addLayout(controls);
 
@@ -126,6 +131,7 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     layout->addWidget(statusLabel_);
 
     connect(refreshBtn, &QPushButton::clicked, this, &CatalogPage::refresh);
+    connect(importLocalBtn, &QPushButton::clicked, this, &CatalogPage::openLocalImportDialog);
     connect(categoryCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
             this, [this](int) { populateCatalog(); });
     connect(filterEdit_, &QLineEdit::textChanged,
@@ -330,6 +336,38 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         }
         return;
     }
+    if (endpoint == QStringLiteral("manage/imports/preview")) {
+        localImportPreview_ = response.value(QStringLiteral("preview")).toObject();
+        const bool safe = localImportPreview_.value(QStringLiteral("safe_to_import")).toBool();
+        const QJsonObject inspection = localImportPreview_.value(QStringLiteral("inspection")).toObject();
+        const QString format = localImportPreview_.value(QStringLiteral("format")).toString();
+        const QString destination = localImportPreview_.value(QStringLiteral("destination_path")).toString();
+        const QString detail = inspection.value(QStringLiteral("detail")).toString();
+        QString summary = tr("Format: %1\nDestination: %2\n%3")
+            .arg(format, destination, detail);
+        localImportPreviewLabel_->setText(summary);
+        confirmLocalImportButton_->setEnabled(safe);
+        statusLabel_->setText(safe
+            ? tr("Local model preview passed. The original file will remain untouched.")
+            : tr("This file cannot be imported safely. No files were changed."));
+        return;
+    }
+    if (endpoint == QStringLiteral("manage/imports")) {
+        const QJsonObject imported = response.value(QStringLiteral("import")).toObject();
+        statusLabel_->setText(tr("Import queued (%1). Romy is copying and verifying the managed copy; the original remains untouched.")
+            .arg(imported.value(QStringLiteral("id")).toString()));
+        localImportPreview_ = {};
+        if (confirmLocalImportButton_) confirmLocalImportButton_->setEnabled(false);
+        refresh();
+        if (localImportDialog_) localImportDialog_->accept();
+        return;
+    }
+    if (endpoint.startsWith(QStringLiteral("runtime/providers/"))) {
+        statusLabel_->setText(tr("Compute pipe operation accepted. Refreshing live status…"));
+        api_->getJson(QStringLiteral("advisor/setup"));
+        api_->getJson(QStringLiteral("advisor/matrix"));
+        return;
+    }
     if (endpoint == QStringLiteral("advisor/matrix")) {
         const QJsonObject matrix = response.value(QStringLiteral("matrix")).toObject();
         pipelineEvaluations_ = matrix.value(QStringLiteral("pipelines")).toArray();
@@ -366,6 +404,18 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         backends_ = response.value(QStringLiteral("backends")).toArray();
         populateTargetPipes();
         if (!modelInventoryBackends_.isEmpty()) rebuildInstalledInventory();
+        return;
+    }
+    if (endpoint == QStringLiteral("manage/imports/preview")
+        || endpoint == QStringLiteral("manage/imports")) {
+        if (localImportPreviewLabel_) localImportPreviewLabel_->setText(tr("Import operation failed: %1").arg(message));
+        if (confirmLocalImportButton_) confirmLocalImportButton_->setEnabled(false);
+        statusLabel_->setText(tr("Local model import failed: %1").arg(message));
+        return;
+    }
+    if (endpoint.startsWith(QStringLiteral("runtime/providers/"))) {
+        statusLabel_->setText(tr("Compute pipe operation failed: %1").arg(message));
+        QMessageBox::warning(this, tr("Compute pipe operation failed"), message);
         return;
     }
     if (endpoint == QStringLiteral("models")) {
@@ -902,6 +952,131 @@ void CatalogPage::cancelSelectedDownload()
     }
     statusLabel_->setText(tr("Cancelling download for %1…").arg(name));
     api_->postJson(QStringLiteral("jobs/") + jobId + QStringLiteral("/cancel"), {});
+}
+
+void CatalogPage::openLocalImportDialog()
+{
+    if (localImportDialog_) {
+        localImportDialog_->raise();
+        localImportDialog_->activateWindow();
+        return;
+    }
+
+    localImportDialog_ = new QDialog(this);
+    localImportDialog_->setWindowTitle(tr("Import a local model into Romy"));
+    localImportDialog_->setMinimumWidth(620);
+    auto *layout = new QVBoxLayout(localImportDialog_);
+    auto *form = new QFormLayout;
+    localImportProvider_ = new QComboBox(localImportDialog_);
+    localImportProvider_->addItem(tr("llama.cpp · GGUF"), QStringLiteral("llama.cpp"));
+    localImportProvider_->addItem(tr("ComfyUI · Safetensors / checkpoint"), QStringLiteral("comfyui"));
+    localImportPath_ = new QLineEdit(localImportDialog_);
+    localImportPath_->setClearButtonEnabled(true);
+    localImportPath_->setPlaceholderText(tr("Choose a local .gguf, .safetensors or checkpoint file"));
+    auto *browse = new QPushButton(tr("Browse…"), localImportDialog_);
+    auto *pathRow = new QWidget(localImportDialog_);
+    auto *pathLayout = new QHBoxLayout(pathRow);
+    pathLayout->setContentsMargins(0, 0, 0, 0);
+    pathLayout->addWidget(localImportPath_, 1);
+    pathLayout->addWidget(browse);
+    localImportSubdir_ = new QLineEdit(localImportDialog_);
+    localImportSubdir_->setClearButtonEnabled(true);
+    localImportSubdir_->setPlaceholderText(tr("Optional managed-store subfolder"));
+    form->addRow(tr("Resource type"), localImportProvider_);
+    form->addRow(tr("Source file"), pathRow);
+    form->addRow(tr("Destination folder"), localImportSubdir_);
+    layout->addLayout(form);
+
+    localImportPreviewLabel_ = new QLabel(
+        tr("Preview is read-only. Romy verifies format and destination before copying. The original is never removed by the import."),
+        localImportDialog_);
+    localImportPreviewLabel_->setWordWrap(true);
+    localImportPreviewLabel_->setMinimumHeight(72);
+    layout->addWidget(localImportPreviewLabel_);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, localImportDialog_);
+    auto *preview = buttons->addButton(tr("Preview import"), QDialogButtonBox::ActionRole);
+    confirmLocalImportButton_ = buttons->addButton(tr("Import and keep original"), QDialogButtonBox::AcceptRole);
+    confirmLocalImportButton_->setObjectName(QStringLiteral("primaryBtn"));
+    confirmLocalImportButton_->setEnabled(false);
+    layout->addWidget(buttons);
+
+    connect(browse, &QPushButton::clicked, localImportDialog_, [this]() {
+        const QString path = QFileDialog::getOpenFileName(localImportDialog_,
+            tr("Select a local model file"),
+            localImportPath_->text(),
+            tr("Model files (*.gguf *.safetensors *.ckpt *.pt *.pth *.bin *.onnx);;All files (*)"));
+        if (path.isEmpty()) return;
+        localImportPath_->setText(path);
+        if (path.endsWith(QStringLiteral(".gguf"), Qt::CaseInsensitive))
+            localImportProvider_->setCurrentIndex(0);
+        else if (path.endsWith(QStringLiteral(".safetensors"), Qt::CaseInsensitive)
+                 || path.endsWith(QStringLiteral(".ckpt"), Qt::CaseInsensitive))
+            localImportProvider_->setCurrentIndex(1);
+        localImportPreview_ = {};
+        confirmLocalImportButton_->setEnabled(false);
+    });
+    connect(localImportPath_, &QLineEdit::textChanged, localImportDialog_, [this]() {
+        localImportPreview_ = {};
+        confirmLocalImportButton_->setEnabled(false);
+    });
+    connect(preview, &QPushButton::clicked, this, &CatalogPage::previewLocalImport);
+    connect(confirmLocalImportButton_, &QPushButton::clicked, this, &CatalogPage::confirmLocalImport);
+    connect(buttons, &QDialogButtonBox::rejected, localImportDialog_, &QDialog::reject);
+    connect(localImportDialog_, &QDialog::finished, this, [this]() {
+        localImportDialog_ = nullptr;
+        localImportProvider_ = nullptr;
+        localImportPath_ = nullptr;
+        localImportSubdir_ = nullptr;
+        localImportPreviewLabel_ = nullptr;
+        confirmLocalImportButton_ = nullptr;
+        localImportPreview_ = {};
+    });
+    localImportDialog_->show();
+}
+
+void CatalogPage::previewLocalImport()
+{
+    if (!api_ || !localImportPath_) return;
+    const QString source = localImportPath_->text().trimmed();
+    if (source.isEmpty()) {
+        localImportPreviewLabel_->setText(tr("Choose a local model file first."));
+        return;
+    }
+    localImportPreview_ = {};
+    confirmLocalImportButton_->setEnabled(false);
+    localImportPreviewLabel_->setText(tr("Inspecting file and managed destination (read-only)…"));
+    QJsonObject payload{
+        {QStringLiteral("provider"), localImportProvider_->currentData().toString()},
+        {QStringLiteral("source_path"), source}
+    };
+    const QString subdir = localImportSubdir_->text().trimmed();
+    if (!subdir.isEmpty()) payload.insert(QStringLiteral("target_subdir"), subdir);
+    api_->postJson(QStringLiteral("manage/imports/preview"), payload);
+}
+
+void CatalogPage::confirmLocalImport()
+{
+    if (!api_ || localImportPreview_.isEmpty()
+        || !localImportPreview_.value(QStringLiteral("safe_to_import")).toBool()) return;
+
+    const QString source = localImportPreview_.value(QStringLiteral("source_path")).toString();
+    const QString destination = localImportPreview_.value(QStringLiteral("destination_path")).toString();
+    if (QMessageBox::question(localImportDialog_, tr("Confirm local model import"),
+            tr("Copy and verify this file in Romy's managed store?\n\nSource (left untouched): %1\nManaged copy: %2")
+                .arg(source, destination),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
+
+    QJsonObject payload{
+        {QStringLiteral("provider"), localImportPreview_.value(QStringLiteral("provider")).toString()},
+        {QStringLiteral("source_path"), source},
+        {QStringLiteral("approved"), true}
+    };
+    const QString subdir = localImportSubdir_->text().trimmed();
+    if (!subdir.isEmpty()) payload.insert(QStringLiteral("target_subdir"), subdir);
+    confirmLocalImportButton_->setEnabled(false);
+    localImportPreviewLabel_->setText(tr("Import queued. Copying and SHA-256 verification are in progress…"));
+    api_->postJson(QStringLiteral("manage/imports"), payload);
 }
 
 void CatalogPage::assignModelToCapability(const QString &capabilityId)
