@@ -13,7 +13,9 @@ class QDialog;
 class QLabel;
 class QLineEdit;
 class QPushButton;
-class QTableWidget;
+class QScrollArea;
+class QVBoxLayout;
+class QWidget;
 class QTimer;
 
 class CatalogPage final : public QWidget
@@ -30,7 +32,6 @@ private:
     void handleFailure(const QString &endpoint, const QString &message);
 
     void populateCatalog();
-    void updateActionButtons();
     void assignModelToCapability(const QString &capabilityId);
     void clearModelAssignment(const QString &capabilityId);
     void openLocalImportDialog();
@@ -50,7 +51,13 @@ private:
     QLabel *statusLabel_ = nullptr;
     QComboBox *categoryCombo_ = nullptr;
     QLineEdit *filterEdit_ = nullptr;
-    QTableWidget *catalogTable_ = nullptr;
+    QScrollArea *resourceScroll_ = nullptr;
+    QWidget *resourceListWidget_ = nullptr;
+    QVBoxLayout *resourceListLayout_ = nullptr;
+    QComboBox *collectionCombo_ = nullptr;
+    QPushButton *importLocalButton_ = nullptr;
+    QJsonObject selectedEntry_;
+    bool expertMode_ = false;
     QDialog *localImportDialog_ = nullptr;
     QComboBox *localImportProvider_ = nullptr;
     QLineEdit *localImportPath_ = nullptr;
