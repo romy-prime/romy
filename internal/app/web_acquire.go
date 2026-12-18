@@ -17,26 +17,7 @@ import (
 	"romy/internal/webacquire"
 )
 
-var managedWGIfaceRe = regexp.MustCompile(`^romy-wg[0-9]{1,2}package app
-
-import (
-	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
-	"regexp"
-	"strings"
-	"time"
-
-	"romy/internal/credentials"
-	"romy/internal/jobs"
-	"romy/internal/memory"
-	"romy/internal/webacquire"
-)
-
-)
+var managedWGIfaceRe = regexp.MustCompile(`^romy-wg[0-9]{1,2}$`)
 
 const maxConcurrentWebCrawls = 4
 
