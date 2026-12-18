@@ -68,7 +68,7 @@ func TestDiscoverSkipsLiveRuntimeCommandsWhenRequested(t *testing.T) {
 	root := t.TempDir()
 	probeLog := filepath.Join(root, "probes.log")
 	for _, name := range []string{"nvidia-smi", "rocminfo", "vulkaninfo", "clinfo"} {
-		script := "#!/bin/sh\\nprintf '%s\\n' \\"" + name + "\\" >> \\"$ROMY_HARDWARE_PROBE_TEST_LOG\\"\\n"
+		script := "#!/bin/sh\nprintf '%s\\n' \"" + name + "\" >> \"$ROMY_HARDWARE_PROBE_TEST_LOG\"\n"
 		if err := os.WriteFile(filepath.Join(root, name), []byte(script), 0o755); err != nil {
 			t.Fatalf("write fake %s: %v", name, err)
 		}
@@ -97,7 +97,7 @@ func TestDiscoverSkipsLiveRuntimeCommandsWhenRequested(t *testing.T) {
 func TestEnrichGPUVRAMSkipsNVIDIAUtilityWhenRequested(t *testing.T) {
 	root := t.TempDir()
 	probeLog := filepath.Join(root, "nvidia-smi.log")
-	script := "#!/bin/sh\\nprintf 'called\\n' >> \\"$ROMY_HARDWARE_PROBE_TEST_LOG\\"\\n"
+	script := "#!/bin/sh\nprintf 'called\\n' >> \"$ROMY_HARDWARE_PROBE_TEST_LOG\"\n"
 	if err := os.WriteFile(filepath.Join(root, "nvidia-smi"), []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake nvidia-smi: %v", err)
 	}
