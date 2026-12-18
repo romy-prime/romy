@@ -59,29 +59,58 @@ func (s *Server) startVideoGenerationFromPrompt(ctx context.Context, request app
 		}
 		return app.PipelineExecuteResponse{}, true, fmt.Errorf("video render not started: %s", reason)
 	}
-	// A text-only request needs Wan T2V. An I2V-only installation needs a
-	// canonical starting image; this chat request did not supply one, so do not
-	// enqueue a job which can only fail when the worker tries to render it.
-	if !status.HasWanT2V13B {
-		return app.PipelineExecuteResponse{}, true, fmt.Errorf(
-			"video render not started: ComfyUI is reachable, but no Wan 2.1 Text-to-Video model is available for a text-only request. Install/enable Wan 2.1 T2V 1.3B, or provide a canonical image reference for an I2V render. Detected status: %s",
-			strings.TrimSpace(status.Note),
-		)
-	}
-
 	title := "Romy Video"
 	if len([]rune(prompt)) > 56 {
 		title = string([]rune(prompt)[:56]) + "…"
 	} else if strings.TrimSpace(prompt) != "" {
 		title = prompt
 	}
+
+	engine := "wan21_t2v_13b"
+	continuity := "fresh_t2v"
+	characterIDs := []string(nil)
+	modelLabel := firstNonEmptyVideoValue(status.WanT2VModel, "Wan 2.1 T2V")
+	if !status.HasWanT2V13B {
+		// I2V needs an actual starting frame. If this request has none, let
+		// Romy create and save a canonical Flux frame before queuing Wan I2V.
+		if !status.HasWanI2V14B || !status.HasFluxSchnell {
+			return app.PipelineExecuteResponse{}, true, fmt.Errorf(
+				"video render not started: no usable text-to-video model was found, and the Flux Schnell + Wan I2V pair needed to create a starting frame is incomplete. Detected status: %s",
+				strings.TrimSpace(status.Note),
+			)
+		}
+		sheetCtx, sheetCancel := context.WithTimeout(ctx, 4*time.Minute)
+		sheet, err := s.app.UpsertVideoSheet(sheetCtx, videogen.UpsertSheetRequest{
+			Kind:             "character",
+			Name:             title,
+			Collection:       "video-bibles",
+			Description:      "Automatically created as the visual starting frame for a chat-requested video.",
+			AppearancePrompt: prompt,
+			StylePreset:      "cinematic",
+		})
+		if err == nil {
+			sheet, err = s.app.GenerateVideoSheetImage(sheetCtx, sheet.ID)
+		}
+		sheetCancel()
+		if err != nil {
+			return app.PipelineExecuteResponse{}, true, fmt.Errorf("video render not started: the Flux starting frame could not be generated: %w", err)
+		}
+		if !sheet.HasImage {
+			return app.PipelineExecuteResponse{}, true, errors.New("video render not started: Flux did not return a usable starting image")
+		}
+		engine = "wan21_i2v_14b"
+		continuity = "kontext_lock"
+		characterIDs = []string{sheet.ID}
+		modelLabel = firstNonEmptyVideoValue(status.WanI2VModel, "Wan 2.1 I2V")
+	}
+
 	renderPrompt := "Photorealistic cinematic video. " + prompt +
 		" Show the requested action as one continuous, physically coherent shot. " +
 		"Preserve the described character, clothing, props, and environment throughout the motion; " +
 		"natural human movement, believable object contact, stable anatomy, no cuts, no morphing."
 	job, err := s.app.StartVideoGenJob(videogen.StartJobRequest{
 		Title:       title,
-		Engine:      "wan21_t2v_13b",
+		Engine:      engine,
 		StylePreset: "cinematic",
 		Width:       832,
 		Height:      480,
@@ -91,7 +120,8 @@ func (s *Server) startVideoGenerationFromPrompt(ctx context.Context, request app
 			Prompt:         renderPrompt,
 			CameraMotion:   "slow cinematic tracking push-in, steady camera, natural movement",
 			DurationSec:    5,
-			ContinuityMode: "fresh_t2v",
+			CharacterIDs:   characterIDs,
+			ContinuityMode: continuity,
 			AudioPrompt:    "natural environmental ambience and subtle physical movement sounds",
 		}},
 	})
@@ -111,9 +141,9 @@ func (s *Server) startVideoGenerationFromPrompt(ctx context.Context, request app
 		OperationID:     "video.generate",
 		BackendID:       status.ComfyURL,
 		Provider:        "comfyui",
-		Model:           firstNonEmptyVideoValue(status.WanT2VModel, "Wan 2.1 T2V"),
+		Model:           modelLabel,
 		SelectionMode:   "tool-execution",
-		SelectionReason: "Explicit video-generation request routed to the local ComfyUI/Wan renderer; artifact availability is checked by the render job.",
+		SelectionReason: "Explicit video-generation request routed to the local ComfyUI/Wan renderer; uses T2V directly or creates a Flux first-frame for I2V, then verifies the final MP4 artifact.",
 		Output:          message,
 		Message:         &chatMessage,
 		Done:            true,
