@@ -23,6 +23,23 @@ import (
 	"romy/internal/config"
 )
 
+// TestMain removes ComfyUI's process flags before the Go test flag parser runs.
+// The subprocess keeps the actual bind address in COMFYUI_TEST_HOST/PORT.
+func TestMain(m *testing.M) {
+	if os.Getenv("COMFYUI_TEST_CHILD") == "1" {
+		filtered := []string{os.Args[0]}
+		for i := 1; i < len(os.Args); i++ {
+			if (os.Args[i] == "--listen" || os.Args[i] == "--port") && i+1 < len(os.Args) {
+				i++
+				continue
+			}
+			filtered = append(filtered, os.Args[i])
+		}
+		os.Args = filtered
+	}
+	os.Exit(m.Run())
+}
+
 func TestChatVideoPromptStartsVerifiedLocalRender(t *testing.T) {
 	var mmaudioWorkflowSeen atomic.Bool
 	comfy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -448,17 +465,9 @@ func TestComfyManagedRuntimeSubprocessHelper(t *testing.T) {
 	if os.Getenv("COMFYUI_TEST_CHILD") != "1" {
 		return
 	}
-	argValue := func(name string) string {
-		for i := 0; i+1 < len(os.Args); i++ {
-			if os.Args[i] == name {
-				return os.Args[i+1]
-			}
-		}
-		return ""
-	}
-	host, port := argValue("--listen"), argValue("--port")
+	host, port := os.Getenv("COMFYUI_TEST_HOST"), os.Getenv("COMFYUI_TEST_PORT")
 	if host == "" || port == "" {
-		os.Exit(2)
+		t.Fatal("test ComfyUI subprocess did not receive its bind address")
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/system_stats", func(w http.ResponseWriter, _ *http.Request) {
@@ -477,6 +486,10 @@ func TestEnsureVideoGenRuntimeStartsManagedComfyUIOnDemand(t *testing.T) {
 		t.Fatal(err)
 	}
 	endpoint := "http://" + listener.Addr().String()
+	host, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +521,11 @@ func TestEnsureVideoGenRuntimeStartsManagedComfyUIOnDemand(t *testing.T) {
 		Management: "managed",
 		Executable: os.Args[0],
 		Args: []string{"-test.run=TestComfyManagedRuntimeSubprocessHelper"},
-		Environment: map[string]string{"COMFYUI_TEST_CHILD": "1"},
+		Environment: map[string]string{
+			"COMFYUI_TEST_CHILD": "1",
+			"COMFYUI_TEST_HOST": host,
+			"COMFYUI_TEST_PORT": port,
+		},
 		LogPath: filepath.Join(dir, "comfyui.log"),
 		AutoStart: false,
 	}); err != nil {
