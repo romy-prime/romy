@@ -345,6 +345,14 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         populateCatalog();
 
         bool anyInstalling = false;
+        for (const QJsonValue &importValue : importRecords_) {
+            const QString state = importValue.toObject().value(QStringLiteral("status")).toString();
+            if (state == QStringLiteral("queued") || state == QStringLiteral("copying")
+                || state == QStringLiteral("verifying")) {
+                anyInstalling = true;
+                break;
+            }
+        }
         for (const QJsonValue &value : catalogItems_) {
             const QString st = value.toObject().value(QStringLiteral("install_state")).toString();
             if (st == QStringLiteral("installing") || st == QStringLiteral("cancelling")) {
@@ -1245,10 +1253,23 @@ void CatalogPage::updateDetailPanel()
         if (id.isEmpty()) continue;
         const QString label = cap.value(QStringLiteral("name")).toString(id);
         const QJsonObject assignment = assignments_.value(id).toObject();
-        const bool assignedHere = assignment.value(QStringLiteral("model")).toString().compare(
-            installed.value(QStringLiteral("model_id")).toString(), Qt::CaseInsensitive) == 0
-            && assignment.value(QStringLiteral("backend_id")).toString()
-                == installed.value(QStringLiteral("delete_backend_id")).toString();
+        bool assignedHere = false;
+        for (const QJsonValue &installationValue : installations) {
+            const QJsonObject installation = installationValue.toObject();
+            if (assignment.value(QStringLiteral("model")).toString().compare(
+                    installation.value(QStringLiteral("model_id")).toString(), Qt::CaseInsensitive) == 0
+                && assignment.value(QStringLiteral("backend_id")).toString()
+                    == installation.value(QStringLiteral("backend_id")).toString()) {
+                assignedHere = true;
+                break;
+            }
+        }
+        if (installations.isEmpty()) {
+            assignedHere = assignment.value(QStringLiteral("model")).toString().compare(
+                installed.value(QStringLiteral("model_id")).toString(), Qt::CaseInsensitive) == 0
+                && assignment.value(QStringLiteral("backend_id")).toString()
+                    == installed.value(QStringLiteral("delete_backend_id")).toString();
+        }
         assignmentCombo_->addItem(assignedHere ? tr("%1 · assigned here").arg(label) : label, id);
     }
     const int capabilityIndex = assignmentCombo_->findData(previousCapability);
@@ -1264,6 +1285,7 @@ void CatalogPage::updateDetailPanel()
     installButton_->setVisible(!isInstalled && !installing && !isImport);
     installButton_->setEnabled(!isInstalled && !installing && !isImport && selectable && autoInstallable);
     installButton_->setText(source == QStringLiteral("ollama_library") ? tr("Download & install") : tr("Install model"));
+    uninstallButton_->setText(tr("Uninstall / delete"));
     cancelButton_->setVisible(installing);
     cancelButton_->setEnabled(installState == QStringLiteral("installing")
         && !entry.value(QStringLiteral("install_job_id")).toString().isEmpty());
@@ -1357,7 +1379,7 @@ void CatalogPage::openLocalImportDialog()
     }
 
     localImportDialog_ = new QDialog(this);
-    localImportDialog_->setWindowTitle(tr("Import a local model into Romy"));
+    localImportDialog_->setWindowTitle(tr("Migrate a local model into Romy's model store"));
     localImportDialog_->setMinimumWidth(620);
     auto *layout = new QVBoxLayout(localImportDialog_);
     auto *form = new QFormLayout;
@@ -1457,7 +1479,7 @@ void CatalogPage::confirmLocalImport()
     const QString source = localImportPreview_.value(QStringLiteral("source_path")).toString();
     const QString destination = localImportPreview_.value(QStringLiteral("destination_path")).toString();
     if (QMessageBox::question(localImportDialog_, tr("Confirm local model import"),
-            tr("Copy and verify this file in Romy's managed store?\n\nSource (left untouched): %1\nManaged copy: %2")
+            tr("Copy and verify this file into Romy's managed model store?\n\nSource (left untouched): %1\nManaged copy: %2\n\nThe original can only be removed later, as a separate operation, after Romy verifies the copy.")
                 .arg(source, destination),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
 
