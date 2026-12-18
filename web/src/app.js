@@ -1636,7 +1636,7 @@ function normalizeUnifiedJobs(coreJobs, restoreJobs, webJobs, visionJobs, cinema
       uid: `core:${cj.id}`,
       id: cj.id,
       category: "core",
-      categoryLabel: "⚙ Core",
+      categoryLabel: t === "agent.run" ? "🤖 Agent Run" : "⚙ Core",
       title: cj.name || cj.type || cj.id,
       status: cj.status || "unknown",
       active,
