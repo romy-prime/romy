@@ -146,6 +146,7 @@ type ArenaStoredRun struct {
 	Role                  string    `json:"role"`
 	CandidateIDs          []string  `json:"candidate_ids"`
 	ResultCount           int       `json:"result_count"`
+	Report                ArenaRunReport `json:"report"`
 }
 
 type ArenaScorecard struct {
@@ -425,6 +426,159 @@ func arenaSnapshotFingerprint(snapshot ArenaSnapshot) (string, error) {
 	if err != nil { return "", fmt.Errorf("encode hive snapshot fingerprint: %w", err) }
 	sum := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+
+func (s *Service) arenaRunPath() (string, error) {
+	if strings.TrimSpace(s.stateDir) == "" {
+		return "", errors.New("persistent Romy state directory is not configured; Arena evidence cannot be registered safely")
+	}
+	return filepath.Join(s.stateDir, "arena-runs.json"), nil
+}
+
+func arenaRunDigest(report ArenaRunReport) (string, error) {
+	report.EvidenceDigest = ""
+	data, err := json.Marshal(report)
+	if err != nil { return "", fmt.Errorf("encode Arena evidence digest: %w", err) }
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+func (s *Service) readArenaRunsLocked() ([]ArenaStoredRun, error) {
+	path, err := s.arenaRunPath()
+	if err != nil { return nil, err }
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) { return []ArenaStoredRun{}, nil }
+	if err != nil { return nil, fmt.Errorf("read Arena evidence: %w", err) }
+	var runs []ArenaStoredRun
+	if err := json.Unmarshal(data, &runs); err != nil {
+		return nil, fmt.Errorf("decode persisted Arena evidence: %w", err)
+	}
+	return runs, nil
+}
+
+func (s *Service) writeArenaRunsLocked(runs []ArenaStoredRun) error {
+	path, err := s.arenaRunPath()
+	if err != nil { return err }
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create Arena evidence directory: %w", err)
+	}
+	data, err := json.MarshalIndent(runs, "", "  ")
+	if err != nil { return fmt.Errorf("encode Arena evidence: %w", err) }
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
+		return fmt.Errorf("write Arena evidence temporary file: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("commit Arena evidence: %w", err)
+	}
+	return nil
+}
+
+// RegisterArenaRun stores the exact prompts and responses that will be reviewed
+// externally. The run is accepted only when its full hive snapshot still matches
+// Core's live state at registration time.
+func (s *Service) RegisterArenaRun(ctx context.Context, report ArenaRunReport) (ArenaStoredRun, error) {
+	if report.SchemaVersion != arenaSnapshotSchemaVersion {
+		return ArenaStoredRun{}, fmt.Errorf("unsupported Arena evidence schema %d", report.SchemaVersion)
+	}
+	if strings.TrimSpace(report.Run.ID) == "" || report.Run.StartedAt.IsZero() || report.Run.FinishedAt.IsZero() {
+		return ArenaStoredRun{}, errors.New("Arena run id, start time and finish time are required")
+	}
+	if report.Run.FinishedAt.Before(report.Run.StartedAt) {
+		return ArenaStoredRun{}, errors.New("Arena run finish time precedes its start time")
+	}
+	if report.Run.Role != "coach" && report.Run.Role != "coding" && report.Run.Role != "reasoning" && report.Run.Role != "general" {
+		return ArenaStoredRun{}, fmt.Errorf("unsupported Arena evaluation role %q", report.Run.Role)
+	}
+	if !report.Snapshot.Complete || !report.Snapshot.HiveStatus.CanBenchmark {
+		return ArenaStoredRun{}, errors.New("Arena evidence snapshot is incomplete or not benchmark-ready")
+	}
+	fingerprint, err := arenaSnapshotFingerprint(report.Snapshot)
+	if err != nil { return ArenaStoredRun{}, err }
+	if fingerprint != report.Snapshot.Fingerprint ||
+		report.Snapshot.SnapshotID != "hive-"+strings.TrimPrefix(fingerprint, "sha256:")[:16] {
+		return ArenaStoredRun{}, errors.New("Arena evidence snapshot fingerprint is invalid")
+	}
+	if report.HiveStatus.GPUCount != report.Snapshot.HiveStatus.GPUCount ||
+		report.HiveStatus.WorkingPipeCount != report.Snapshot.HiveStatus.WorkingPipeCount ||
+		report.HiveStatus.InstalledModelCopies != report.Snapshot.HiveStatus.InstalledModelCopies {
+		return ArenaStoredRun{}, errors.New("top-level hive status does not match the captured snapshot")
+	}
+	if len(report.Run.Candidates) < 2 || len(report.Run.Prompts) == 0 {
+		return ArenaStoredRun{}, errors.New("Arena evidence requires at least two candidates and one prompt")
+	}
+
+	snapshotCandidates := make(map[string]ArenaCandidate, len(report.Snapshot.Candidates))
+	for _, candidate := range report.Snapshot.Candidates { snapshotCandidates[candidate.ID] = candidate }
+	selected := make(map[string]bool, len(report.Run.Candidates))
+	candidateIDs := make([]string, 0, len(report.Run.Candidates))
+	for _, candidate := range report.Run.Candidates {
+		current, ok := snapshotCandidates[candidate.ID]
+		if !ok || current.BackendID != candidate.BackendID || current.ModelID != candidate.ModelID ||
+			current.Provider != candidate.Provider || current.ArtifactDigest != candidate.ArtifactDigest ||
+			current.Format != candidate.Format {
+			return ArenaStoredRun{}, fmt.Errorf("Arena run candidate %q does not match an installed copy in its captured snapshot", candidate.ID)
+		}
+		if selected[candidate.ID] { return ArenaStoredRun{}, fmt.Errorf("Arena run repeats candidate %q", candidate.ID) }
+		selected[candidate.ID] = true
+		candidateIDs = append(candidateIDs, candidate.ID)
+	}
+	promptIDs := make(map[string]bool, len(report.Run.Prompts))
+	for _, prompt := range report.Run.Prompts {
+		if strings.TrimSpace(prompt.ID) == "" || strings.TrimSpace(prompt.Prompt) == "" {
+			return ArenaStoredRun{}, errors.New("Arena prompt id and text are required")
+		}
+		if promptIDs[prompt.ID] { return ArenaStoredRun{}, fmt.Errorf("Arena run repeats prompt %q", prompt.ID) }
+		promptIDs[prompt.ID] = true
+	}
+	if len(report.Run.Results) != len(report.Run.Candidates)*len(report.Run.Prompts) {
+		return ArenaStoredRun{}, fmt.Errorf("Arena evidence has %d results; expected %d candidate/prompt results", len(report.Run.Results), len(report.Run.Candidates)*len(report.Run.Prompts))
+	}
+	seenPairs := make(map[string]bool, len(report.Run.Results))
+	for _, result := range report.Run.Results {
+		if !selected[result.Candidate.ID] || !promptIDs[result.PromptID] {
+			return ArenaStoredRun{}, errors.New("Arena result references a candidate or prompt outside this run")
+		}
+		pair := result.Candidate.ID + "\x00" + result.PromptID
+		if seenPairs[pair] { return ArenaStoredRun{}, fmt.Errorf("Arena run repeats result for candidate %s prompt %s", result.Candidate.ID, result.PromptID) }
+		seenPairs[pair] = true
+		if result.ElapsedMS < 0 { return ArenaStoredRun{}, errors.New("Arena result elapsed time cannot be negative") }
+		if result.OK && strings.TrimSpace(result.Response) == "" { return ArenaStoredRun{}, fmt.Errorf("successful Arena result %s/%s has no response", result.Candidate.ID, result.PromptID) }
+		if !result.OK && strings.TrimSpace(result.Error) == "" { return ArenaStoredRun{}, fmt.Errorf("failed Arena result %s/%s has no error detail", result.Candidate.ID, result.PromptID) }
+	}
+
+	current, err := s.CaptureArenaSnapshot(ctx)
+	if err != nil { return ArenaStoredRun{}, err }
+	if current.Fingerprint != report.Snapshot.Fingerprint {
+		return ArenaStoredRun{}, fmt.Errorf("hive changed during the Arena run: evidence is %s but current hive is %s; rerun before review", report.Snapshot.SnapshotID, current.SnapshotID)
+	}
+	digest, err := arenaRunDigest(report)
+	if err != nil { return ArenaStoredRun{}, err }
+	if report.EvidenceDigest != "" && report.EvidenceDigest != digest {
+		return ArenaStoredRun{}, errors.New("Arena evidence digest does not match the submitted prompts and responses")
+	}
+	report.EvidenceDigest = digest
+
+	record := ArenaStoredRun{
+		RunID: report.Run.ID, SnapshotID: report.Snapshot.SnapshotID,
+		SnapshotFingerprint: report.Snapshot.Fingerprint, EvidenceDigest: digest,
+		StoredAt: time.Now().UTC(), Role: report.Run.Role,
+		CandidateIDs: candidateIDs, ResultCount: len(report.Run.Results), Report: report,
+	}
+
+	s.arenaMu.Lock()
+	defer s.arenaMu.Unlock()
+	runs, err := s.readArenaRunsLocked()
+	if err != nil { return ArenaStoredRun{}, err }
+	for _, existing := range runs {
+		if existing.RunID == record.RunID { return ArenaStoredRun{}, fmt.Errorf("Arena run %q is already registered", record.RunID) }
+	}
+	runs = append(runs, record)
+	if len(runs) > 25 { runs = append([]ArenaStoredRun(nil), runs[len(runs)-25:]...) }
+	if err := s.writeArenaRunsLocked(runs); err != nil { return ArenaStoredRun{}, err }
+	return record, nil
 }
 
 func (s *Service) arenaScorecardPath() (string, error) {
