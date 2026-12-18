@@ -140,11 +140,11 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(pipelinesPage_, &PipelinesPage::openCatalogRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(3);
-        if (pages_) pages_->setCurrentIndex(4);
+        if (pages_) pages_->setCurrentIndex(0);
     });
     connect(modelsJobsPage_, &ModelsJobsPage::openCatalogRequested, this, [this]() {
         if (navList_) navList_->setCurrentRow(3);
-        if (pages_) pages_->setCurrentIndex(4);
+        if (pages_) pages_->setCurrentIndex(0);
     });
     connect(modelsJobsPage_, &ModelsJobsPage::statusMessage, this,
             [this](const QString &msg, int timeoutMs) {
