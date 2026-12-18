@@ -128,6 +128,53 @@ func TestChatVideoPromptStartsVerifiedLocalRender(t *testing.T) {
 	t.Fatalf("video job did not finish with a verified MP4; job=%s", jobID)
 }
 
+func TestChatVideoPromptReportsNotStartedWhenWanT2VMissing(t *testing.T) {
+	comfy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/system_stats":
+			_ = json.NewEncoder(w).Encode(map[string]any{"system": map[string]any{"comfyui_version": "test"}})
+		case "/object_info":
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer comfy.Close()
+
+	dir := t.TempDir()
+	svc, err := app.NewService(filepath.Join(dir, "config.json"), filepath.Join(dir, "jobs.json"))
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close(context.Background())
+	if err := svc.Config.Update(func(c *config.Config) error {
+		c.Backends = append(c.Backends, config.Backend{
+			ID: "test-comfy", Name: "Test ComfyUI", Provider: "comfyui",
+			BaseURL: comfy.URL, Enabled: true, ExecutionTarget: "gpu",
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("configure mock ComfyUI: %v", err)
+	}
+
+	handler := New(svc, nil)
+	body := map[string]any{
+		"pipeline_id": "chat.general",
+		"prompt": "make me a short video of a Viking ship at sea",
+	}
+	resp := requestJSON(t, handler, http.MethodPost, "/api/v1/pipelines/execute/stream", body)
+	if resp.Code != http.StatusConflict {
+		t.Fatalf("missing Wan T2V status = %d, want 409: %s", resp.Code, resp.Body.String())
+	}
+	if !strings.Contains(strings.ToLower(resp.Body.String()), "video render not started") ||
+		!strings.Contains(resp.Body.String(), "Wan 2.1 Text-to-Video") {
+		t.Fatalf("video-unavailable response did not explain the red/not-started state: %s", resp.Body.String())
+	}
+	if jobs := svc.ListVideoGenJobs(); len(jobs) != 0 {
+		t.Fatalf("video job was queued despite missing model: %+v", jobs)
+	}
+}
+
 func TestExplicitVideoPromptDetection(t *testing.T) {
 	for _, prompt := range []string{
 		"make me a short video of a Viking",
