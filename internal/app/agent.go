@@ -372,7 +372,33 @@ func firstNonEmpty(values ...string) string {
 
 func intPtr(v int) *int { return &v }
 
-
+// agentJobProgressUpdater persists meaningful, monotonic stage updates while
+// keeping the generic job state ("running") stable until terminal completion.
+func agentJobProgressUpdater(manager *jobs.Manager, jobID string) func(int, string) {
+	lastPercent := 1
+	lastMessage := "THINK: starting context retrieval"
+	return func(percent int, message string) {
+		if percent < lastPercent {
+			percent = lastPercent
+		}
+		if percent > 99 {
+			percent = 99
+		}
+		if percent == lastPercent && message == lastMessage {
+			return
+		}
+		lastPercent, lastMessage = percent, message
+		_ = manager.Update(jobID, func(j *jobs.Job) {
+			if j.Status != "running" {
+				return
+			}
+			if float64(percent) > j.Progress {
+				j.Progress = float64(percent)
+			}
+			j.Message = message
+		})
+	}
+}
 
 // StartAgentJob persists the requested goal before launching execution. The
 // job result and terminal state are written back to the existing durable job
@@ -414,25 +440,7 @@ func (s *Service) StartAgentJob(req AgentRunRequest) (jobs.Job, error) {
 			j.StartedAt = time.Now().UTC()
 			j.Message = "THINK: starting context retrieval"
 		})
-		lastPercent, lastMessage := 1, "THINK: starting context retrieval"
-		reportProgress := func(percent int, message string) {
-			if percent < lastPercent {
-				percent = lastPercent
-			}
-			if percent == lastPercent && message == lastMessage {
-				return
-			}
-			lastPercent, lastMessage = percent, message
-			_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
-				if j.Status != "running" {
-					return
-				}
-				if float64(percent) > j.Progress {
-					j.Progress = float64(percent)
-				}
-				j.Message = message
-			})
-		}
+		reportProgress := agentJobProgressUpdater(s.Jobs, job.ID)
 		result, runErr := s.runAgent(ctx, req, reportProgress)
 		raw, marshalErr := json.Marshal(result)
 		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
