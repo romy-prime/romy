@@ -86,6 +86,7 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
     categoryCombo_->addItem(tr("Embeddings"), QStringLiteral("embeddings"));
     categoryCombo_->addItem(tr("Speech"), QStringLiteral("speech"));
     categoryCombo_->addItem(tr("Runtimes & Tools"), QStringLiteral("runtime"));
+    categoryCombo_->addItem(tr("Local Imports"), QStringLiteral("import"));
 
     filterEdit_ = new QLineEdit(this);
     filterEdit_->setClearButtonEnabled(true);
@@ -179,6 +180,14 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
                     if (api_) api_->postJson(QStringLiteral("runtime/providers/")
                         + QString::fromUtf8(QUrl::toPercentEncoding(backendId))
                         + QStringLiteral("/start"), {});
+                });
+            }
+            if (managed) {
+                QAction *verify = menu.addAction(tr("Verify Romy ownership"));
+                connect(verify, &QAction::triggered, this, [this, backendId]() {
+                    if (api_) api_->postJson(QStringLiteral("ownership/runtimes/")
+                        + QString::fromUtf8(QUrl::toPercentEncoding(backendId))
+                        + QStringLiteral("/attest"), {});
                 });
             }
         } else if (isImport) {
@@ -375,8 +384,8 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         const QString detail = inspection.value(QStringLiteral("detail")).toString();
         QString summary = tr("Format: %1\nDestination: %2\n%3")
             .arg(format, destination, detail);
-        localImportPreviewLabel_->setText(summary);
-        confirmLocalImportButton_->setEnabled(safe);
+        if (localImportPreviewLabel_) localImportPreviewLabel_->setText(summary);
+        if (confirmLocalImportButton_) confirmLocalImportButton_->setEnabled(safe);
         statusLabel_->setText(safe
             ? tr("Local model preview passed. The original file will remain untouched.")
             : tr("This file cannot be imported safely. No files were changed."));
@@ -399,11 +408,22 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
             return;
         }
     }
+    if (endpoint.startsWith(QStringLiteral("ownership/runtimes/"))) {
+        statusLabel_->setText(tr("Romy ownership verification completed for the selected compute pipe."));
+        api_->getJson(QStringLiteral("manage/imports"));
+        api_->getJson(QStringLiteral("advisor/matrix"));
+        return;
+    }
     if (endpoint.endsWith(QStringLiteral("/remove-source"))
         && endpoint.startsWith(QStringLiteral("manage/imports/"))) {
         statusLabel_->setText(tr("Original source removed after Core verified the managed copy."));
         api_->getJson(QStringLiteral("manage/imports"));
         refreshInstalledInventory();
+        return;
+    }
+    if (endpoint.startsWith(QStringLiteral("ownership/runtimes/"))) {
+        statusLabel_->setText(tr("Ownership verification failed: %1").arg(message));
+        QMessageBox::warning(this, tr("Ownership verification failed"), message);
         return;
     }
     if (endpoint.startsWith(QStringLiteral("runtime/providers/"))) {
@@ -786,6 +806,7 @@ void CatalogPage::populateCatalog()
         catalogTable_->insertRow(row);
 
         const bool isRuntime = entry.value(QStringLiteral("source")).toString() == QStringLiteral("runtime");
+        const bool isImport = entry.value(QStringLiteral("source")).toString() == QStringLiteral("import");
         const QJsonObject livePipe = entry.value(QStringLiteral("live_pipe")).toObject();
         const bool isInstalled = entry.value(QStringLiteral("already_installed")).toBool();
         const QString installState = entry.value(QStringLiteral("install_state")).toString();
