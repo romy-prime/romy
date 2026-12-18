@@ -1304,26 +1304,41 @@ void CatalogPage::updateDetailPanel()
 
 void CatalogPage::cancelSelectedDownload()
 {
-    if (!api_) {
-        return;
-    }
+    if (!api_) return;
     const QJsonObject entry = selectedCatalogEntry();
     const QString jobId = entry.value(QStringLiteral("install_job_id")).toString();
     const QString name = entry.value(QStringLiteral("item")).toObject().value(QStringLiteral("name")).toString();
-    if (jobId.isEmpty()) {
-        return;
-    }
-    const auto ans = QMessageBox::question(
-        this,
-        tr("Cancel Active Download"),
-        tr("Stop downloading %1 right now?\n\nPartial download files will be cleaned up safely.").arg(name),
-        QMessageBox::Yes | QMessageBox::No,
-        QMessageBox::Yes);
-    if (ans != QMessageBox::Yes) {
-        return;
-    }
-    statusLabel_->setText(tr("Cancelling download for %1…").arg(name));
+    if (jobId.isEmpty()) return;
+    if (QMessageBox::question(this, tr("Cancel download"),
+            tr("Cancel the active download for %1?").arg(name),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
+    statusLabel_->setText(tr("Cancelling %1…").arg(name));
     api_->postJson(QStringLiteral("jobs/") + jobId + QStringLiteral("/cancel"), {});
+}
+
+void CatalogPage::removeImportedSource()
+{
+    if (!api_) return;
+    const QJsonObject entry = selectedCatalogEntry();
+    const QJsonObject record = entry.value(QStringLiteral("import_record")).toObject();
+    if (entry.value(QStringLiteral("source")).toString() != QStringLiteral("import")
+        || record.value(QStringLiteral("status")).toString() != QStringLiteral("verified_retained")) return;
+    const QString source = record.value(QStringLiteral("source_path")).toString();
+    const QString destination = record.value(QStringLiteral("destination_path")).toString();
+    const QString id = record.value(QStringLiteral("id")).toString();
+    if (id.isEmpty() || source.isEmpty()) return;
+    const auto answer = QMessageBox::warning(this, tr("Remove original source file?"),
+        tr("Romy has verified the managed copy. Remove the original source as a separate operation?\\n\\nOriginal: %1\\nRomy copy: %2\\n\\nThis cannot be undone.")
+            .arg(source, destination),
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+    if (answer != QMessageBox::Yes) return;
+    removeOriginalButton_->setEnabled(false);
+    statusLabel_->setText(tr("Rechecking the managed copy before removing the original…"));
+    api_->postJson(QStringLiteral("manage/imports/")
+        + QString::fromUtf8(QUrl::toPercentEncoding(id))
+        + QStringLiteral("/remove-source"),
+        QJsonObject{{QStringLiteral("approved"), true},
+                    {QStringLiteral("confirm_source_path"), source}});
 }
 
 void CatalogPage::openLocalImportDialog()
@@ -1457,20 +1472,22 @@ void CatalogPage::assignModelToCapability(const QString &capabilityId)
     const QJsonObject entry = selectedCatalogEntry();
     if (!entry.value(QStringLiteral("already_installed")).toBool()) return;
     const QJsonObject installed = entry.value(QStringLiteral("installed_model")).toObject();
-    const QString backendId = installed.value(QStringLiteral("delete_backend_id")).toString();
-    const QString modelId = installed.value(QStringLiteral("model_id")).toString();
+    const QString target = targetCombo_ ? targetCombo_->currentData().toString() : QString();
+    QString backendId = installed.value(QStringLiteral("delete_backend_id")).toString();
+    QString modelId = installed.value(QStringLiteral("model_id")).toString();
+    if (target.contains(QLatin1Char('\n'))) {
+        const QStringList parts = target.split(QLatin1Char('\n'));
+        if (parts.size() >= 2) { backendId = parts.at(0); modelId = parts.at(1); }
+    }
     if (backendId.isEmpty() || modelId.isEmpty()) {
         QMessageBox::warning(this, tr("Cannot assign model"),
-            tr("Core did not report a managed compute pipe and model identifier for this installation."));
+            tr("Select one managed installation of this model before assigning it."));
         return;
     }
-
     api_->putJson(QStringLiteral("models/assignments/")
-                      + QString::fromUtf8(QUrl::toPercentEncoding(capabilityId)),
-                  QJsonObject{
-                      {QStringLiteral("backend_id"), backendId},
-                      {QStringLiteral("model"), modelId}
-                  });
+        + QString::fromUtf8(QUrl::toPercentEncoding(capabilityId)),
+        QJsonObject{{QStringLiteral("backend_id"), backendId},
+                    {QStringLiteral("model"), modelId}});
     statusLabel_->setText(tr("Assigning %1 to %2…")
         .arg(entry.value(QStringLiteral("item")).toObject().value(QStringLiteral("name")).toString(),
              capabilityId));
@@ -1483,25 +1500,33 @@ void CatalogPage::clearModelAssignment(const QString &capabilityId)
     const QJsonObject installed = entry.value(QStringLiteral("installed_model")).toObject();
     const QJsonObject assignment = assignments_.value(capabilityId).toObject();
     if (assignment.isEmpty()) return;
-    if (assignment.value(QStringLiteral("model")).toString().compare(
-            installed.value(QStringLiteral("model_id")).toString(), Qt::CaseInsensitive) != 0) return;
 
-    const QString capabilityName = [&]() {
-        for (const QJsonValue &value : functionCapabilities_) {
-            const QJsonObject capability = value.toObject();
-            if (capability.value(QStringLiteral("id")).toString() == capabilityId)
-                return capability.value(QStringLiteral("name")).toString(capabilityId);
+    const QString target = targetCombo_ ? targetCombo_->currentData().toString() : QString();
+    QString backendId = installed.value(QStringLiteral("delete_backend_id")).toString();
+    QString modelId = installed.value(QStringLiteral("model_id")).toString();
+    if (target.contains(QLatin1Char('\n'))) {
+        const QStringList parts = target.split(QLatin1Char('\n'));
+        if (parts.size() >= 2) { backendId = parts.at(0); modelId = parts.at(1); }
+    }
+    if (assignment.value(QStringLiteral("backend_id")).toString() != backendId
+        || assignment.value(QStringLiteral("model")).toString().compare(modelId, Qt::CaseInsensitive) != 0)
+        return;
+
+    QString capabilityName = capabilityId;
+    for (const QJsonValue &value : functionCapabilities_) {
+        const QJsonObject capability = value.toObject();
+        if (capability.value(QStringLiteral("id")).toString() == capabilityId) {
+            capabilityName = capability.value(QStringLiteral("name")).toString(capabilityId);
+            break;
         }
-        return capabilityId;
-    }();
-    if (QMessageBox::question(this, tr("Remove function assignment"),
+    }
+    if (QMessageBox::question(this, tr("Remove assignment"),
             tr("Remove %1 from %2?").arg(
                 entry.value(QStringLiteral("item")).toObject().value(QStringLiteral("name")).toString(),
                 capabilityName),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
-
     api_->deleteJson(QStringLiteral("models/assignments/")
-                         + QString::fromUtf8(QUrl::toPercentEncoding(capabilityId)));
+        + QString::fromUtf8(QUrl::toPercentEncoding(capabilityId)));
     statusLabel_->setText(tr("Removing the %1 assignment…").arg(capabilityName));
 }
 
@@ -1513,20 +1538,23 @@ void CatalogPage::installSelectedItem(const QString &requestedBackendId)
         || !entry.value(QStringLiteral("selectable")).toBool()) return;
 
     const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
+    const QJsonObject fit = entry.value(QStringLiteral("catalog_fit")).toObject();
+    const QJsonObject catalogItem = entry.value(QStringLiteral("catalog_item")).toObject();
     const QString source = entry.value(QStringLiteral("source")).toString();
     const QString name = item.value(QStringLiteral("name")).toString().trimmed();
     QString backendId = requestedBackendId.trimmed();
+    if (backendId.isEmpty() && targetCombo_) backendId = targetCombo_->currentData().toString();
     if (backendId.isEmpty()) backendId = entry.value(QStringLiteral("best_pipe_id")).toString();
     if (name.isEmpty()) return;
 
-    const auto answer = QMessageBox::question(
-        this,
-        tr("Install %1").arg(name),
-        tr("Add %1 to Romy's managed model/tool inventory?\n\n%2\n\nRomy will download, verify, and register it. Existing assignments will not be changed.")
-            .arg(name, entry.value(QStringLiteral("reason")).toString()),
-        QMessageBox::Yes | QMessageBox::Cancel,
-        QMessageBox::Cancel);
-    if (answer != QMessageBox::Yes) return;
+    const QString reason = fit.value(QStringLiteral("reason")).toString(
+        entry.value(QStringLiteral("reason")).toString());
+    QString confirmation = tr("Install %1 into Romy's managed model store?\\n\\nTarget: %2\\nEstimated size: %3\\n\\nRomy will use the provider adapter and verify the managed installation.")
+        .arg(name, backendId.isEmpty() ? tr("Automatic best fit") : backendId,
+             fmtSize(item.value(QStringLiteral("weight_bytes")).toDouble()));
+    if (!reason.isEmpty()) confirmation += QStringLiteral("\\n\\n") + reason;
+    if (QMessageBox::question(this, tr("Install model"), confirmation,
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
 
     QJsonObject payload{{QStringLiteral("approved"), true}};
     if (source == QStringLiteral("ollama_library")) {
@@ -1535,16 +1563,19 @@ void CatalogPage::installSelectedItem(const QString &requestedBackendId)
         payload.insert(QStringLiteral("summary_hint"), result.value(QStringLiteral("summary")).toString());
         payload.insert(QStringLiteral("estimated_bytes"), result.value(QStringLiteral("estimated_bytes")).toDouble());
     } else {
-        payload.insert(QStringLiteral("item_id"), item.value(QStringLiteral("id")).toString());
+        QString itemId = catalogItem.value(QStringLiteral("id")).toString();
+        if (itemId.isEmpty()) itemId = item.value(QStringLiteral("id")).toString();
+        if (itemId.isEmpty()) itemId = fit.value(QStringLiteral("item")).toObject()
+            .value(QStringLiteral("id")).toString();
+        payload.insert(QStringLiteral("item_id"), itemId);
     }
-    if (!backendId.isEmpty() && item.value(QStringLiteral("provider")).toString() == QStringLiteral("ollama")) {
+    if (!backendId.isEmpty() && item.value(QStringLiteral("provider")).toString() == QStringLiteral("ollama"))
         payload.insert(QStringLiteral("backend_id"), backendId);
-    }
 
     pendingHighlightId_ = source == QStringLiteral("ollama_library")
         ? QStringLiteral("model:") + name.toLower()
         : item.value(QStringLiteral("id")).toString().toLower();
-    statusLabel_->setText(tr("Starting install for %1…").arg(name));
+    statusLabel_->setText(tr("Starting installation for %1…").arg(name));
     api_->postJson(QStringLiteral("advisor/catalog/install"), payload);
 }
 
@@ -1554,30 +1585,48 @@ void CatalogPage::uninstallSelectedModel()
     const QJsonObject entry = selectedCatalogEntry();
     const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
     const QJsonObject installed = entry.value(QStringLiteral("installed_model")).toObject();
-    if (!entry.value(QStringLiteral("already_installed")).toBool()
-        || !installed.value(QStringLiteral("can_delete")).toBool()) return;
+    if (!entry.value(QStringLiteral("already_installed")).toBool()) return;
 
-    const QString model = installed.value(QStringLiteral("model_id")).toString();
-    const QString backendId = installed.value(QStringLiteral("delete_backend_id")).toString();
-    if (model.isEmpty() || backendId.isEmpty()) return;
+    const QString target = targetCombo_ ? targetCombo_->currentData().toString() : QString();
+    QString backendId = installed.value(QStringLiteral("delete_backend_id")).toString();
+    QString model = installed.value(QStringLiteral("model_id")).toString();
+    if (target.contains(QLatin1Char('\n'))) {
+        const QStringList parts = target.split(QLatin1Char('\n'));
+        if (parts.size() >= 2) { backendId = parts.at(0); model = parts.at(1); }
+    }
 
-    const auto answer = QMessageBox::warning(
-        this,
-        tr("Uninstall %1").arg(item.value(QStringLiteral("name")).toString(model)),
-        tr("Remove %1 from Romy's managed model store?\n\nProvider: %2\nUsed by: %3\nStore: %4\n\nRomy Core will refuse removal while the model is loaded or assigned to a capability.")
-            .arg(model,
-                 installed.value(QStringLiteral("provider")).toString(),
-                 installed.value(QStringLiteral("consumer_pipes")).toString(),
-                 installed.value(QStringLiteral("store_path")).toString()),
-        QMessageBox::Yes | QMessageBox::Cancel,
-        QMessageBox::Cancel);
-    if (answer != QMessageBox::Yes) return;
+    QJsonObject selectedStore;
+    for (const QJsonValue &value : installedRows_) {
+        const QJsonObject row = value.toObject();
+        QStringList consumers;
+        for (const QJsonValue &id : row.value(QStringLiteral("consumer_backend_ids")).toArray())
+            consumers.append(id.toString());
+        if (row.value(QStringLiteral("model_id")).toString().compare(model, Qt::CaseInsensitive) == 0
+            && (consumers.contains(backendId)
+                || row.value(QStringLiteral("delete_backend_id")).toString() == backendId)) {
+            selectedStore = row;
+            break;
+        }
+    }
+    if (backendId.isEmpty() || model.isEmpty() || selectedStore.isEmpty()
+        || !selectedStore.value(QStringLiteral("can_delete")).toBool()) {
+        QMessageBox::information(this, tr("Model is protected"),
+            tr("Romy Core has not confirmed that this installation can be removed. It may be active, assigned, or not managed by Romy."));
+        return;
+    }
+
+    const QString confirmation = tr("Remove this managed installation?\\n\\nProvider: %1\\nCompute target: %2\\nStore: %3\\n\\nCore checks active jobs, runtime residency, assignments and shared-store consumers before deleting.")
+        .arg(selectedStore.value(QStringLiteral("provider")).toString(), backendId,
+             selectedStore.value(QStringLiteral("store_path")).toString());
+    if (QMessageBox::warning(this, tr("Remove %1 from Romy?").arg(item.value(QStringLiteral("name")).toString(model)),
+            confirmation, QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
 
     pendingDeleteBackendId_ = backendId;
     pendingDeleteModelId_ = model;
-    statusLabel_->setText(tr("Uninstalling %1…").arg(model));
-    api_->postJson(QStringLiteral("backends/") + backendId + QStringLiteral("/models/delete"),
-                   QJsonObject{{QStringLiteral("model"), model}, {QStringLiteral("approved"), true}});
+    statusLabel_->setText(tr("Removing %1…").arg(model));
+    api_->postJson(QStringLiteral("backends/") + QString::fromUtf8(QUrl::toPercentEncoding(backendId))
+        + QStringLiteral("/models/delete"),
+        QJsonObject{{QStringLiteral("model"), model}, {QStringLiteral("approved"), true}});
 }
 
 void CatalogPage::searchOllamaLibrary()
