@@ -111,7 +111,7 @@ func (s *Server) startVideoGenerationFromPrompt(ctx context.Context, request app
 		OperationID:     "video.generate",
 		BackendID:       status.ComfyURL,
 		Provider:        "comfyui",
-		Model:           firstNonEmpty(status.WanT2VModel, "Wan 2.1 T2V"),
+		Model:           firstNonEmptyVideoValue(status.WanT2VModel, "Wan 2.1 T2V"),
 		SelectionMode:   "tool-execution",
 		SelectionReason: "Explicit video-generation request routed to the local ComfyUI/Wan renderer; artifact availability is checked by the render job.",
 		Output:          message,
@@ -122,7 +122,7 @@ func (s *Server) startVideoGenerationFromPrompt(ctx context.Context, request app
 	}, true, nil
 }
 
-func firstNonEmpty(values ...string) string {
+func firstNonEmptyVideoValue(values ...string) string {
 	for _, value := range values {
 		if value = strings.TrimSpace(value); value != "" {
 			return value
