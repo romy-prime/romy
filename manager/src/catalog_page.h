@@ -2,19 +2,25 @@
 
 #include "core_api_client.h"
 
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QWidget>
 
 #include <QStringList>
 
+class QCheckBox;
 class QComboBox;
 class QDialog;
+class QGroupBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
 class QTableWidget;
 class QProgressBar;
+class QStackedWidget;
+class QTabBar;
+class QPlainTextEdit;
 class QTimer;
 
 class CatalogPage final : public QWidget
@@ -44,6 +50,13 @@ private:
     void uninstallSelectedModel();
     void refreshInstalledInventory();
     void rebuildInstalledInventory();
+    void refreshArenaCandidates();
+    void startArenaRun();
+    void runNextArenaPrompt();
+    void finishArenaRun();
+    void handleArenaResponse(const QString &endpoint, const QJsonObject &response);
+    void handleArenaFailure(const QString &endpoint, const QString &message);
+    void exportArenaReport();
 
     QJsonObject selectedCatalogEntry() const;
 
@@ -60,6 +73,18 @@ private:
     QComboBox *categoryCombo_ = nullptr;
     QLineEdit *filterEdit_ = nullptr;
     QTableWidget *catalogTable_ = nullptr;
+    QTabBar *catalogTabs_ = nullptr;
+    QStackedWidget *catalogViewStack_ = nullptr;
+    QWidget *arenaPage_ = nullptr;
+    QGroupBox *detailGroup_ = nullptr;
+    QCheckBox *hideIncompatibleCheck_ = nullptr;
+    QTableWidget *arenaCandidatesTable_ = nullptr;
+    QComboBox *arenaRoleCombo_ = nullptr;
+    QPushButton *arenaRunButton_ = nullptr;
+    QPushButton *arenaExportButton_ = nullptr;
+    QLabel *arenaStatusLabel_ = nullptr;
+    QProgressBar *arenaProgress_ = nullptr;
+    QPlainTextEdit *arenaResultsView_ = nullptr;
     QComboBox *targetCombo_ = nullptr;
     QComboBox *assignmentCombo_ = nullptr;
     QPushButton *installButton_ = nullptr;
@@ -76,7 +101,6 @@ private:
     QLabel *localImportPreviewLabel_ = nullptr;
     QPushButton *confirmLocalImportButton_ = nullptr;
     QJsonObject localImportPreview_;
-
 
     QJsonObject hardwareProfile_;
     QJsonObject modelStorageSettings_;
@@ -98,4 +122,14 @@ private:
     QString pendingHighlightId_;
     QString pendingDeleteBackendId_;
     QString pendingDeleteModelId_;
+
+    QJsonArray arenaQueue_;
+    QJsonArray arenaRunResults_;
+    QElapsedTimer arenaRequestTimer_;
+    QString arenaPendingEndpoint_;
+    int arenaCandidateIndex_ = 0;
+    int arenaPromptIndex_ = 0;
+    int arenaFinishedCalls_ = 0;
+    int arenaTotalCalls_ = 0;
+    bool arenaRunActive_ = false;
 };
