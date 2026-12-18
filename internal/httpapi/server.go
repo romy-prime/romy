@@ -788,6 +788,14 @@ func (s *Server) executePipeline(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": research})
 		return
 	}
+	if video, handled, videoErr := s.startVideoGenerationFromPrompt(r.Context(), request); handled {
+		if videoErr != nil {
+			writeError(w, http.StatusConflict, videoErr.Error())
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "result": video})
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
 	response, err := s.app.ExecutePipeline(ctx, request)
@@ -1319,6 +1327,34 @@ func (s *Server) executePipelineStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = writeSSE(w, flusher, "done", research)
+		return
+	}
+	if video, handled, videoErr := s.startVideoGenerationFromPrompt(r.Context(), request); handled {
+		if videoErr != nil {
+			writeError(w, http.StatusConflict, videoErr.Error())
+			return
+		}
+		flusher, ok := prepareSSE(w)
+		if !ok {
+			writeError(w, http.StatusInternalServerError, "streaming is not supported by HTTP writer")
+			return
+		}
+		selection := app.PipelineSelection{
+			PipelineID:      video.PipelineID,
+			OperationID:     video.OperationID,
+			BackendID:       video.BackendID,
+			Provider:        video.Provider,
+			Model:           video.Model,
+			SelectionMode:   video.SelectionMode,
+			SelectionReason: video.SelectionReason,
+		}
+		if err := writeSSE(w, flusher, "selected", selection); err != nil {
+			return
+		}
+		if err := writeSSE(w, flusher, "delta", map[string]string{"delta": video.Output}); err != nil {
+			return
+		}
+		_ = writeSSE(w, flusher, "done", video)
 		return
 	}
 
