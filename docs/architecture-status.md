@@ -47,6 +47,10 @@ See [the ecosystem API scope](ai-ecosystem-api-scope.md),
 [the model manager contract](model-manager.md) and
 [the task router contract](task-routing.md).
 
+- Native Manager **Connections & Network Hub** page for inbound `wg-admin` peer/status visibility, managed outbound `romy-wgN` interface operations, the encrypted outbound credential vault, and read-only hub route/forwarding diagnostics. Romy-Face no longer owns network administration controls.
+- Core-owned outbound WGPool proxy starts and stops with Romy Core; systemd orders a root-owned `romy-wg-pool.service` reconcile before Core startup/restart, leaving already-active routes undisturbed and never touching `wg-admin`.
+- Web absorption jobs can be launched independently from Romy-Face; up to four jobs run concurrently across different hosts, with a process-wide per-host gate enforcing one request at a time and the effective polite delay across all jobs.
+
 ## Current foundation
 
 - Go application service and versioned HTTP API, with API-only `romyctl` client.

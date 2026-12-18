@@ -18,6 +18,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QTableWidget>
 #include <QTableWidgetItem>
@@ -281,7 +282,8 @@ void ConnectionsPage::showWireGuard(const QJsonObject &response)
                 connectButton->setEnabled(false);
                 api_->postJson(QStringLiteral("network/wireguard/connect"),
                                QJsonObject{{QStringLiteral("interface"), name}});
-                QTimer::singleShot(5000, this, [connectButton]() { connectButton->setEnabled(true); });
+                const QPointer<QPushButton> safeButton(connectButton);
+            QTimer::singleShot(5000, this, [safeButton]() { if (safeButton) safeButton->setEnabled(true); });
             });
             auto *removeButton = new QPushButton(tr("Teardown"), actions);
             removeButton->setProperty("interfaceName", name);
@@ -409,7 +411,8 @@ void ConnectionsPage::showCredentials(const QJsonObject &response)
         connect(testButton, &QPushButton::clicked, this, [this, id, testButton]() {
             testButton->setEnabled(false);
             api_->postJson(QStringLiteral("credentials/%1/test").arg(id), QJsonObject{});
-            QTimer::singleShot(15000, this, [testButton]() { testButton->setEnabled(true); });
+            const QPointer<QPushButton> safeButton(testButton);
+            QTimer::singleShot(15000, this, [safeButton]() { if (safeButton) safeButton->setEnabled(true); });
         });
         auto *removeButton = new QPushButton(tr("Remove"), actions);
         connect(removeButton, &QPushButton::clicked, this, [this, id, item]() {
@@ -461,8 +464,9 @@ void ConnectionsPage::saveCredential()
 
 void ConnectionsPage::showFailure(const QString &endpoint, const QString &message)
 {
-    if (endpoint.startsWith(QStringLiteral("network/"))) {
+    if (endpoint.startsWith(QStringLiteral("network/")) || endpoint.startsWith(QStringLiteral("credentials"))) {
         statusLabel_->setText(tr("%1: %2").arg(endpoint, message));
+        if (endpoint == QStringLiteral("credentials")) api_->getJson(QStringLiteral("credentials"));
     }
 }
 

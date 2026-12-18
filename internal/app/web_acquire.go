@@ -498,15 +498,12 @@ func (s *Service) StartWebCrawl(req webacquire.CrawlRequest) (jobs.Job, error) {
 		return jobs.Job{}, err
 	}
 
-	slots := s.webCrawlSlots
-	if slots == nil {
-		s.pullsMu.Lock()
-		if s.webCrawlSlots == nil {
-			s.webCrawlSlots = make(chan struct{}, maxConcurrentWebCrawls)
-		}
-		slots = s.webCrawlSlots
-		s.pullsMu.Unlock()
+	s.pullsMu.Lock()
+	if s.webCrawlSlots == nil {
+		s.webCrawlSlots = make(chan struct{}, maxConcurrentWebCrawls)
 	}
+	slots := s.webCrawlSlots
+	s.pullsMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 	s.pullsMu.Lock()
 	if s.pullCancels == nil {
