@@ -1225,6 +1225,14 @@ type CatalogResult struct {
 	Reason          string `json:"reason,omitempty"`
 }
 
+func ollamaCatalogURL(query string) string {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return "https://ollama.com/library"
+	}
+	return "https://ollama.com/search?q=" + url.QueryEscape(query)
+}
+
 var catalogAnchorRE = regexp.MustCompile(`(?is)<a[^>]+href=["'](/library/[^"'?#]+)["'][^>]*>(.*?)</a>`)
 var htmlTagRE = regexp.MustCompile(`(?s)<[^>]*>`)
 
@@ -1233,10 +1241,7 @@ func (s *Service) SearchCatalog(ctx context.Context, query string) ([]CatalogRes
 	// An empty query browses the Ollama Library's default featured/popular
 	// listing. A non-empty query uses the search page. This keeps the
 	// catalogue useful before the user types while preserving explicit search.
-	u := "https://ollama.com/library"
-	if query != "" {
-		u = "https://ollama.com/search?q=" + url.QueryEscape(query)
-	}
+	u := ollamaCatalogURL(query)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
