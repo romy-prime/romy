@@ -1050,10 +1050,7 @@ void ConnectionsPage::addCredentialDialog()
 
     auto *form = new QFormLayout;
     auto *preset = new QComboBox(&dialog);
-    preset->addItem(tr("hide.me WireGuard interface"), QStringLiteral("hideme_wg"));
     preset->addItem(tr("Custom WireGuard interface"), QStringLiteral("custom_wg"));
-    preset->addItem(tr("hide.me SOCKS5 proxy"), QStringLiteral("hideme_socks5"));
-    preset->addItem(tr("hide.me HTTP proxy"), QStringLiteral("hideme_http"));
     preset->addItem(tr("Custom SOCKS5 proxy"), QStringLiteral("custom_socks5"));
     preset->addItem(tr("Custom HTTP proxy"), QStringLiteral("custom_http"));
 
@@ -1091,10 +1088,7 @@ void ConnectionsPage::addCredentialDialog()
         const bool proxy = !wireguard;
 
         if (name->text().isEmpty() || name->property("presetDefault").toBool()) {
-            if (value == QStringLiteral("hideme_wg")) name->setText(tr("hide.me WireGuard"));
             else if (value == QStringLiteral("custom_wg")) name->setText(tr("Custom WireGuard"));
-            else if (value == QStringLiteral("hideme_socks5")) name->setText(tr("hide.me SOCKS5"));
-            else if (value == QStringLiteral("hideme_http")) name->setText(tr("hide.me HTTP Proxy"));
             else if (value == QStringLiteral("custom_socks5")) name->setText(tr("Custom SOCKS5"));
             else name->setText(tr("Custom HTTP Proxy"));
             name->setProperty("presetDefault", true);
@@ -1102,7 +1096,7 @@ void ConnectionsPage::addCredentialDialog()
         if (wireguard) {
             endpointLabel->setText(tr("WireGuard interface"));
             endpoint->setPlaceholderText(tr("romy-wgN"));
-            if (value == QStringLiteral("hideme_wg")) {
+            if (endpoint->text().isEmpty()) {
                 int next = 0;
                 QSet<QString> used;
                 for (const QJsonValue &v : interfaces_) used.insert(v.toObject().value(QStringLiteral("name")).toString());
@@ -1115,9 +1109,6 @@ void ConnectionsPage::addCredentialDialog()
         } else {
             endpointLabel->setText(tr("Proxy endpoint"));
             endpoint->setPlaceholderText(socks ? tr("socks.example.com:1080") : tr("proxy.example.com:8080"));
-            if (value == QStringLiteral("hideme_socks5")) endpoint->setText(QStringLiteral("socks.hide.me:1080"));
-            else if (value == QStringLiteral("hideme_http")) endpoint->setText(QStringLiteral("proxy.hide.me:8080"));
-            else if (endpoint->text().contains(QStringLiteral("hide.me"))) endpoint->clear();
         }
         dns->setVisible(wireguard);
         dnsLabel->setVisible(wireguard);
@@ -1129,7 +1120,7 @@ void ConnectionsPage::addCredentialDialog()
             ? tr("WireGuard profiles are restricted to Romy-managed romy-wgN outbound interfaces. The inbound wg-admin interface is never accepted.")
             : custom
                 ? tr("Proxy credentials are stored in Core's encrypted vault. The proxy is used only when a task selects this profile.")
-                : tr("hide.me proxy endpoints require the corresponding hide.me subscription and may require an active VPN tunnel."));
+                : tr("Proxy credentials are stored in Core's encrypted vault and used only when a task selects this profile."));
     };
     connect(preset, &QComboBox::currentTextChanged, &dialog, [updatePreset](const QString &) { updatePreset(); });
     updatePreset();
@@ -1158,7 +1149,7 @@ void ConnectionsPage::addCredentialDialog()
         const QString kind = wireguard ? QStringLiteral("wireguard_iface")
             : value.endsWith(QStringLiteral("_socks5")) ? QStringLiteral("socks5_proxy")
                                                         : QStringLiteral("http_proxy");
-        const QString provider = custom ? QStringLiteral("custom") : QStringLiteral("hide.me");
+        const QString provider = wireguard ? QStringLiteral("WireGuard") : QStringLiteral("custom");
         const QJsonObject payload{
             {QStringLiteral("name"), profileName},
             {QStringLiteral("provider"), provider},
