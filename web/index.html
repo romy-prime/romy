@@ -56,11 +56,10 @@
 
       <div class="sidebar-footer">
         <nav class="nav sidebar-core-nav" aria-label="Core Functions">
-          <button class="nav-btn" data-view="connections" type="button">
-            <span class="nav-icon" aria-hidden="true">☍</span>
-            <span>Connections</span>
-            <span class="nav-count" id="sidebar-conn-count">0</span>
-          </button>
+          <div class="muted small" style="padding:8px 10px;">
+            Network administration and routing are managed in Romy Manager.
+          </div>
+          <span class="hidden" id="sidebar-conn-count">0</span>
           <button class="nav-btn" data-view="system" type="button">
             <span class="nav-icon" aria-hidden="true">⚙</span>
             <span>Settings &amp; Jobs</span>
@@ -395,7 +394,7 @@
                   <div class="field">
                     <div class="status-row">
                       <label for="kbcc-web-cred" style="margin:0;">Outbound Route (WireGuard / VPN / Direct)</label>
-                      <button type="button" class="btn-link small" id="kbcc-manage-routes-btn">Manage Connections →</button>
+                      <span class="muted small">Manage routes in Romy Manager</span>
                     </div>
                     <select id="kbcc-web-cred">
                       <option value="">Direct (local host network)</option>

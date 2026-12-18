@@ -485,7 +485,6 @@ async function refreshAll() {
     loadSessions(),
     loadKnowledgeCollectionsForStudio(),
     loadWebCrawlJobsQuiet(),
-    loadConnectionsQuiet(),
     loadUnifiedJobs(true).catch(() => {}),
   ]);
   if (state.view === "system") {
@@ -1962,10 +1961,6 @@ function bindEvents() {
   bindLiveDubEvents();
   bindResearchBrowserEvents();
   initCoderWorkspace();
-
-  byId("kbcc-manage-routes-btn").addEventListener("click", () => {
-    setView("connections");
-  });
 
   byId("conn-refresh-btn").addEventListener("click", () => {
     void loadConnectionsData().then(() => showToast("Connections & WireGuard pool refreshed.", "ok"));
