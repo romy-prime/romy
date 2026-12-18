@@ -17,7 +17,28 @@ import (
 	"romy/internal/webacquire"
 )
 
-var managedWGIfaceRe = regexp.MustCompile(`^romy-wg[0-9]{1,2}$`)
+var managedWGIfaceRe = regexp.MustCompile(`^romy-wg[0-9]{1,2}package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"romy/internal/credentials"
+	"romy/internal/jobs"
+	"romy/internal/memory"
+	"romy/internal/webacquire"
+)
+
+)
+
+const maxConcurrentWebCrawls = 4
 
 // WebCrawlJobView combines Romy's durable Job metadata with live acquisition
 // progress and the transparent URL audit log.
@@ -477,11 +498,24 @@ func (s *Service) StartWebCrawl(req webacquire.CrawlRequest) (jobs.Job, error) {
 		return jobs.Job{}, err
 	}
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	slots := s.webCrawlSlots
+	if slots == nil {
 		s.pullsMu.Lock()
-		s.pullCancels[job.ID] = cancel
+		if s.webCrawlSlots == nil {
+			s.webCrawlSlots = make(chan struct{}, maxConcurrentWebCrawls)
+		}
+		slots = s.webCrawlSlots
 		s.pullsMu.Unlock()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	s.pullsMu.Lock()
+	if s.pullCancels == nil {
+		s.pullCancels = make(map[string]context.CancelFunc)
+	}
+	s.pullCancels[job.ID] = cancel
+	s.pullsMu.Unlock()
+
+	go func() {
 		defer func() {
 			cancel()
 			s.pullsMu.Lock()
@@ -490,8 +524,38 @@ func (s *Service) StartWebCrawl(req webacquire.CrawlRequest) (jobs.Job, error) {
 		}()
 
 		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+			j.Message = fmt.Sprintf("Queued for one of %d concurrent web absorption slots", maxConcurrentWebCrawls)
+		})
+
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		case <-ctx.Done():
+			_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+				if errors.Is(ctx.Err(), context.Canceled) {
+					j.Status = "cancelled"
+					j.Message = "Web absorption cancelled while queued"
+				} else {
+					j.Status = "failed"
+					j.Error = ctx.Err().Error()
+					j.Message = "Web absorption expired while waiting for a worker slot"
+				}
+				j.FinishedAt = time.Now().UTC()
+			})
+			return
+		}
+		if ctx.Err() != nil {
+			_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
+				j.Status = "cancelled"
+				j.Message = "Web absorption cancelled before crawling began"
+				j.FinishedAt = time.Now().UTC()
+			})
+			return
+		}
+		_ = s.Jobs.Update(job.ID, func(j *jobs.Job) {
 			j.Status = "running"
 			j.StartedAt = time.Now().UTC()
+			j.Message = "Started polite absorption"
 		})
 
 		saveProgress := func(p webacquire.CrawlProgress) {

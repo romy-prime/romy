@@ -3132,7 +3132,7 @@ function renderKBWebJobs() {
   const cards = state.webCrawlJobs.slice(0, 12).map((view) => {
     const job = view.job || {};
     const progress = view.progress || {};
-    const active = job.status === "queued" || job.status === "running";
+    const active = job.status === "queued" || job.status === "running" || job.status === "cancelling";
     const pct = Math.max(0, Math.min(100, Number(job.progress) || 0));
     const fetched = Number(progress.fetched) || 0;
     const maximum = Number(progress.max_pages) || Number(job.input?.max_pages) || 0;
