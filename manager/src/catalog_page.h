@@ -68,6 +68,7 @@ private:
     QJsonArray visibleItems_;
     QJsonArray livePipes_;
     QJsonArray libraryResults_;
+    QJsonArray importRecords_;
     QJsonArray installedRows_;
     QJsonArray pipelineEvaluations_;
     QJsonArray pipelinePairings_;
