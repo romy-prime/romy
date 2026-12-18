@@ -594,19 +594,20 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
         const QJsonArray snapshotCandidates = arenaSnapshot_.value(QStringLiteral("candidates")).toArray();
         for (const QJsonValue &queuedValue : arenaQueue_) {
             const QJsonObject queued = queuedValue.toObject();
+            const QString selectedCandidateId = queued.value(QStringLiteral("id")).toString();
+            if (selectedCandidateId.isEmpty()) continue;
             for (const QJsonValue &candidateValue : snapshotCandidates) {
                 const QJsonObject candidate = candidateValue.toObject();
-                if (candidate.value(QStringLiteral("backend_id")).toString() == queued.value(QStringLiteral("backend_id")).toString()
-                    && candidate.value(QStringLiteral("model_id")).toString() == queued.value(QStringLiteral("model_id")).toString()) {
+                if (candidate.value(QStringLiteral("id")).toString() == selectedCandidateId) {
                     resolvedQueue.append(candidate);
                     break;
                 }
             }
         }
-        if (resolvedQueue.size() < 2) {
+        if (resolvedQueue.size() != arenaQueue_.size() || resolvedQueue.size() < 2) {
             arenaRunActive_ = false;
             arenaRunButton_->setEnabled(true);
-            arenaStatusLabel_->setText(tr("Arena stopped: fewer than two selected model copies could be verified in the live hive snapshot."));
+            arenaStatusLabel_->setText(tr("Arena stopped: one or more selected artifact copies changed or disappeared after the selection snapshot. Refresh the hive inventory and select the copies again."));
             return;
         }
         arenaQueue_ = resolvedQueue;
@@ -651,11 +652,15 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
     if (endpoint == QStringLiteral("arena/review/status")) {
         const QJsonObject review = response.value(QStringLiteral("review")).toObject();
         const QString state = review.value(QStringLiteral("state")).toString(QStringLiteral("missing"));
+        // Reuse the snapshot returned with review status to populate Arena from
+        // Core's exact candidate identities. A later run still captures a new
+        // snapshot and must match these IDs exactly before any inference begins.
+        arenaSnapshot_ = review.value(QStringLiteral("current_snapshot")).toObject();
+        refreshArenaCandidates();
         arenaLatestScorecard_ = review.value(QStringLiteral("latest_scorecard")).toObject();
         const QJsonObject assignments = arenaLatestScorecard_.value(QStringLiteral("recommended_assignments")).toObject();
         arenaApplyButton_->setEnabled(state == QStringLiteral("fresh") && !assignments.isEmpty());
-        const QJsonObject hive = review.value(QStringLiteral("current_snapshot")).toObject()
-            .value(QStringLiteral("hive_status")).toObject();
+        const QJsonObject hive = arenaSnapshot_.value(QStringLiteral("hive_status")).toObject();
         arenaStatusLabel_->setText(
             tr("Hive: %1 GPU(s) · %2 working pipe(s) · %3 model copies   |   Review: %4 — %5")
                 .arg(hive.value(QStringLiteral("gpu_count")).toInt())
@@ -2132,54 +2137,56 @@ void CatalogPage::refreshArenaCandidates()
 {
     if (!arenaCandidatesTable_) return;
     arenaCandidatesTable_->setRowCount(0);
-    for (const QJsonValue &value : installedRows_) {
-        const QJsonObject installed = value.toObject();
-        const QString modelId = installed.value(QStringLiteral("model_id")).toString();
-        const QString modelName = installed.value(QStringLiteral("name")).toString(modelId);
-        const QString provider = installed.value(QStringLiteral("provider")).toString();
-        if (modelId.isEmpty()) continue;
 
-        QStringList backendIds;
-        for (const QJsonValue &idValue : installed.value(QStringLiteral("consumer_backend_ids")).toArray())
-            if (!idValue.toString().isEmpty()) backendIds.append(idValue.toString());
-        if (backendIds.isEmpty()) {
-            const QString fallback = installed.value(QStringLiteral("delete_backend_id")).toString();
-            if (!fallback.isEmpty()) backendIds.append(fallback);
-        }
+    // Build the selectable rows from Core's live hive snapshot, not from the
+    // aggregated inventory. The snapshot assigns a stable ID to each exact
+    // provider/backend/model/digest/format installation. Keeping that complete
+    // object in UserRole prevents two artifacts with the same model name on one
+    // pipe from being confused during evidence registration.
+    const QJsonArray snapshotCandidates = arenaSnapshot_.value(QStringLiteral("candidates")).toArray();
+    for (const QJsonValue &value : snapshotCandidates) {
+        const QJsonObject candidate = value.toObject();
+        const QString candidateId = candidate.value(QStringLiteral("id")).toString();
+        const QString modelId = candidate.value(QStringLiteral("model_id")).toString();
+        const QString modelName = candidate.value(QStringLiteral("name")).toString(modelId);
+        const QString provider = candidate.value(QStringLiteral("provider")).toString();
+        const QString backendId = candidate.value(QStringLiteral("backend_id")).toString();
+        const QString pipeName = candidate.value(QStringLiteral("backend_name")).toString(backendId);
+        if (candidateId.isEmpty() || modelId.isEmpty() || backendId.isEmpty()) continue;
 
-        for (const QString &backendId : backendIds) {
-            QString pipeName = backendId;
-            for (const QJsonValue &backendValue : backends_) {
-                const QJsonObject backend = backendValue.toObject();
-                if (backend.value(QStringLiteral("id")).toString() == backendId) {
-                    pipeName = backend.value(QStringLiteral("display_label")).toString(
-                        backend.value(QStringLiteral("name")).toString(backendId));
-                    break;
-                }
-            }
-
-            const int row = arenaCandidatesTable_->rowCount();
-            arenaCandidatesTable_->insertRow(row);
-            auto *include = new QTableWidgetItem;
-            include->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
-            include->setCheckState(Qt::Unchecked);
-            include->setToolTip(tr("Include this exact installed model copy in the comparison."));
-            include->setData(Qt::UserRole, QJsonDocument(QJsonObject{
-                {QStringLiteral("backend_id"), backendId},
-                {QStringLiteral("provider"), provider},
-                {QStringLiteral("model_id"), modelId},
-                {QStringLiteral("name"), modelName},
-                {QStringLiteral("size_bytes"), installed.value(QStringLiteral("size_bytes"))}
-            }).toJson(QJsonDocument::Compact));
-            arenaCandidatesTable_->setItem(row, 0, include);
-            arenaCandidatesTable_->setItem(row, 1, roItem(modelName));
-            arenaCandidatesTable_->setItem(row, 2, roItem(provider + QStringLiteral(" · ") + pipeName));
-            arenaCandidatesTable_->setItem(row, 3, roItem(fmtSize(installed.value(QStringLiteral("size_bytes")).toDouble())));
-        }
+        const int row = arenaCandidatesTable_->rowCount();
+        arenaCandidatesTable_->insertRow(row);
+        auto *include = new QTableWidgetItem;
+        include->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+        include->setCheckState(Qt::Unchecked);
+        include->setToolTip(tr("Include this exact installed artifact copy. Digest: %1 · Format: %2")
+            .arg(candidate.value(QStringLiteral("artifact_digest")).toString(),
+                 candidate.value(QStringLiteral("format")).toString()));
+        include->setData(Qt::UserRole, QJsonDocument(candidate).toJson(QJsonDocument::Compact));
+        arenaCandidatesTable_->setItem(row, 0, include);
+        arenaCandidatesTable_->setItem(row, 1, roItem(modelName));
+        arenaCandidatesTable_->setItem(row, 2, roItem(provider + QStringLiteral(" · ") + pipeName));
+        arenaCandidatesTable_->setItem(row, 3, roItem(fmtSize(candidate.value(QStringLiteral("size_bytes")).toDouble())));
     }
-    arenaStatusLabel_->setText(tr("%1 installed model copy/copies available for comparison. Select at least two.")
-        .arg(arenaCandidatesTable_->rowCount()));
-    arenaRunButton_->setEnabled(!arenaRunActive_ && arenaCandidatesTable_->rowCount() >= 2);
+
+    const bool haveSnapshot = !arenaSnapshot_.isEmpty();
+    const QJsonObject hive = arenaSnapshot_.value(QStringLiteral("hive_status")).toObject();
+    const bool benchmarkReady = haveSnapshot
+        && arenaSnapshot_.value(QStringLiteral("complete")).toBool()
+        && hive.value(QStringLiteral("can_benchmark")).toBool();
+    if (!haveSnapshot) {
+        arenaStatusLabel_->setText(tr("Loading the live hive inventory and exact installed model copies…"));
+    } else if (!benchmarkReady) {
+        QStringList blockers;
+        for (const QJsonValue &value : hive.value(QStringLiteral("blockers")).toArray())
+            blockers.append(value.toString());
+        arenaStatusLabel_->setText(tr("Arena is not ready: %1").arg(blockers.join(QStringLiteral("  "))));
+    } else {
+        arenaStatusLabel_->setText(tr("%1 exact installed model copy/copies available for comparison. Select at least two.")
+            .arg(arenaCandidatesTable_->rowCount()));
+    }
+    arenaRunButton_->setEnabled(!arenaRunActive_ && benchmarkReady
+        && arenaCandidatesTable_->rowCount() >= 2);
 }
 
 void CatalogPage::refreshArenaReviewStatus()
