@@ -141,12 +141,40 @@ CatalogPage::CatalogPage(CoreApiClient *api, QWidget *parent)
 
         const QJsonObject item = entry.value(QStringLiteral("item")).toObject();
         const QJsonObject installed = entry.value(QStringLiteral("installed_model")).toObject();
+        const bool isRuntime = entry.value(QStringLiteral("source")).toString() == QStringLiteral("runtime");
         const bool isInstalled = entry.value(QStringLiteral("already_installed")).toBool();
         const QString installState = entry.value(QStringLiteral("install_state")).toString();
         const QString name = item.value(QStringLiteral("name")).toString();
 
         QMenu menu(this);
-        if (installState == QStringLiteral("installing") || installState == QStringLiteral("cancelling")) {
+        if (isRuntime) {
+            const QJsonObject pipe = entry.value(QStringLiteral("live_pipe")).toObject();
+            const QString backendId = pipe.value(QStringLiteral("backend_id")).toString();
+            const QString state = pipe.value(QStringLiteral("state")).toString();
+            const bool managed = pipe.value(QStringLiteral("managed")).toBool();
+            const bool enabled = pipe.value(QStringLiteral("enabled")).toBool();
+            if (!managed) {
+                QAction *external = menu.addAction(tr("External runtime · read-only"));
+                external->setEnabled(false);
+            } else if (!enabled) {
+                QAction *disabled = menu.addAction(tr("Compute pipe is disabled"));
+                disabled->setEnabled(false);
+            } else if (state == QStringLiteral("running")) {
+                QAction *stop = menu.addAction(tr("Stop %1").arg(name));
+                connect(stop, &QAction::triggered, this, [this, backendId]() {
+                    if (api_) api_->postJson(QStringLiteral("runtime/providers/")
+                        + QString::fromUtf8(QUrl::toPercentEncoding(backendId))
+                        + QStringLiteral("/stop"), {});
+                });
+            } else {
+                QAction *start = menu.addAction(tr("Start %1").arg(name));
+                connect(start, &QAction::triggered, this, [this, backendId]() {
+                    if (api_) api_->postJson(QStringLiteral("runtime/providers/")
+                        + QString::fromUtf8(QUrl::toPercentEncoding(backendId))
+                        + QStringLiteral("/start"), {});
+                });
+            }
+        } else if (installState == QStringLiteral("installing") || installState == QStringLiteral("cancelling")) {
             QAction *cancel = menu.addAction(tr("Cancel download"));
             cancel->setEnabled(installState == QStringLiteral("installing")
                                && !entry.value(QStringLiteral("install_job_id")).toString().isEmpty());
@@ -561,6 +589,38 @@ void CatalogPage::populateCatalog()
             {QStringLiteral("already_installed"), true},
             {QStringLiteral("installed_model"), installed},
             {QStringLiteral("reason"), installed.value(QStringLiteral("store_path")).toString()}
+        });
+    }
+
+    // Compute pipes are first-class rows in this same resource list. Their
+    // start/stop actions live in the same row context menu as model install,
+    // removal and function assignment.
+    for (const QJsonValue &pipeValue : livePipes_) {
+        const QJsonObject pipe = pipeValue.toObject();
+        const QString backendId = pipe.value(QStringLiteral("backend_id")).toString();
+        if (backendId.isEmpty()) continue;
+        const QString name = pipe.value(QStringLiteral("display_label")).toString(
+            pipe.value(QStringLiteral("name")).toString(backendId));
+        QJsonObject item{
+            {QStringLiteral("id"), QStringLiteral("runtime:") + backendId},
+            {QStringLiteral("name"), name},
+            {QStringLiteral("kind"), QStringLiteral("Compute Pipe")},
+            {QStringLiteral("category"), QStringLiteral("runtime")},
+            {QStringLiteral("provider"), pipe.value(QStringLiteral("provider")).toString()},
+            {QStringLiteral("backend_id"), backendId},
+            {QStringLiteral("compute_tag"), pipe.value(QStringLiteral("compute_tag")).toString()},
+            {QStringLiteral("pipelines"), pipe.value(QStringLiteral("supported_pipelines")).toArray()},
+            {QStringLiteral("description"), tr("%1 · %2").arg(
+                pipe.value(QStringLiteral("state")).toString(),
+                pipe.value(QStringLiteral("compute_tag")).toString())}
+        };
+        merged.append(QJsonObject{
+            {QStringLiteral("item"), item},
+            {QStringLiteral("source"), QStringLiteral("runtime")},
+            {QStringLiteral("selectable"), false},
+            {QStringLiteral("already_installed"), false},
+            {QStringLiteral("live_pipe"), pipe},
+            {QStringLiteral("reason"), pipe.value(QStringLiteral("state")).toString()}
         });
     }
 
