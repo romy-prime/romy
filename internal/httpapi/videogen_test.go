@@ -211,10 +211,6 @@ func TestChatVideoPromptBuildsFluxFirstFrameForI2VOnly(t *testing.T) {
 	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "Wan 2.1 image-to-video") {
 		t.Fatalf("I2V-only request did not create a Flux starting frame and route to Wan I2V: %d %s", resp.Code, resp.Body.String())
 	}
-	if promptCount.Load() < 2 {
-		t.Fatalf("expected Flux image workflow and Wan video workflow, got %d ComfyUI prompt(s)", promptCount.Load())
-	}
-
 	var jobID string
 	for _, line := range strings.Split(resp.Body.String(), "\n") {
 		if !strings.HasPrefix(line, "data: ") {
@@ -246,6 +242,9 @@ func TestChatVideoPromptBuildsFluxFirstFrameForI2VOnly(t *testing.T) {
 		}
 		if json.Unmarshal(jobRec.Body.Bytes(), &jobPayload) == nil &&
 			jobPayload.Job.Status == "completed" && jobPayload.Job.HasFinalVideo {
+				if promptCount.Load() < 2 {
+					t.Fatalf("completed video should include Flux image and Wan video workflows; got %d ComfyUI prompt(s)", promptCount.Load())
+				}
 				return
 		}
 		if jobPayload.Job.Status == "failed" {
