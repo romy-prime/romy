@@ -815,8 +815,8 @@ func (m *Manager) ShotFilePath(jobID string, shotIndex int, kind string) (string
 		return "", errors.New("job not found")
 	}
 	if kind == "final" {
-		if j.FinalVideoPath == "" {
-			return "", errors.New("final assembled video not ready")
+		if j.FinalVideoPath == "" || !j.HasFinalVideo || !isMP4File(j.FinalVideoPath) {
+			return "", errors.New("verified final MP4 is not ready")
 		}
 		return j.FinalVideoPath, nil
 	}
