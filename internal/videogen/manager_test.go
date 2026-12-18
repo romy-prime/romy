@@ -40,6 +40,19 @@ func TestFramesForDurationAndCanonicalPrompt(t *testing.T) {
 	}
 }
 
+func TestMP4HeaderValidation(t *testing.T) {
+	valid := []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0x00, 0x00, 0x02, 0x00}
+	if !isMP4Header(valid) {
+		t.Fatal("expected a valid ISO-BMFF ftyp header to pass")
+	}
+	if isMP4Header([]byte("FAKE_MEDIA_PAYLOAD_BYTES")) {
+		t.Fatal("arbitrary bytes must not be accepted as an MP4 artifact")
+	}
+	if isMP4Header([]byte{0, 0, 0, 4, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}) {
+		t.Fatal("invalid MP4 box size must be rejected")
+	}
+}
+
 func TestWorkflowBuilders(t *testing.T) {
 	st := Status{
 		ComfyReachable:   true,
@@ -148,7 +161,8 @@ func TestManagerProbeSheetsAndMockJob(t *testing.T) {
 				},
 			})
 		case r.URL.Path == "/view":
-			_, _ = w.Write([]byte("FAKE_MEDIA_PAYLOAD_BYTES"))
+			// Minimal ISO-BMFF ftyp header; the manager must not accept arbitrary bytes as MP4.
+			_, _ = w.Write([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0x00, 0x00, 0x02, 0x00, 'i', 's', 'o', 'm', 'm', 'p', '4', '2'})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
