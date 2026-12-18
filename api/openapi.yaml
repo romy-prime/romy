@@ -38,6 +38,14 @@ paths:
                   service: { type: string, const: romy-core }
                   api_version: { type: integer, const: 1 }
                   time: { type: string, format: date-time }
+                  build:
+                    type: object
+                    description: Exact build identity of the running Core binary, when embedded by Go.
+                    properties:
+                      version: { type: string }
+                      commit: { type: string }
+                      built_at: { type: string }
+                      modified: { type: boolean }
   /runtime:
     get:
       operationId: getRuntimeStatus
