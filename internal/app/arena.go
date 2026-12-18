@@ -209,6 +209,14 @@ type arenaHardwareRuntimeIdentity struct {
 	Version string `json:"version,omitempty"`
 }
 
+type arenaProviderIdentity struct {
+	ID           string   `json:"id"`
+	Status       string   `json:"status"`
+	Operations   []string `json:"operations"`
+	Modalities   []string `json:"modalities"`
+	ModelFormats []string `json:"model_formats,omitempty"`
+}
+
 type arenaModelIdentity struct {
 	EntryID      string                 `json:"entry_id"`
 	Name         string                 `json:"name"`
@@ -411,6 +419,20 @@ func arenaSnapshotFingerprint(snapshot ArenaSnapshot) (string, error) {
 		}
 		return hardwareRuntimeIDs[i].Version < hardwareRuntimeIDs[j].Version
 	})
+	providerIDs := make([]arenaProviderIdentity, 0, len(snapshot.Providers))
+	for _, provider := range snapshot.Providers {
+		operations := append([]string(nil), provider.Operations...)
+		modalities := append([]string(nil), provider.Modalities...)
+		formats := append([]string(nil), provider.ModelFormats...)
+		sort.Strings(operations)
+		sort.Strings(modalities)
+		sort.Strings(formats)
+		providerIDs = append(providerIDs, arenaProviderIdentity{
+			ID: provider.ID, Status: provider.Status,
+			Operations: operations, Modalities: modalities, ModelFormats: formats,
+		})
+	}
+	sort.Slice(providerIDs, func(i, j int) bool { return providerIDs[i].ID < providerIDs[j].ID })
 
 	models := make([]arenaModelIdentity, 0)
 	for _, entry := range snapshot.InstalledModels.Entries {
@@ -447,9 +469,10 @@ func arenaSnapshotFingerprint(snapshot ArenaSnapshot) (string, error) {
 		Runtimes []arenaRuntimeIdentity `json:"runtimes"`
 		Models []arenaModelIdentity `json:"models"`
 		HardwareRuntimes []arenaHardwareRuntimeIdentity `json:"hardware_runtimes"`
+		ProviderAdapters []arenaProviderIdentity `json:"provider_adapters"`
 		Assignments map[string]config.Assignment `json:"assignments"`
 	}{snapshot.Hardware.OS, snapshot.Hardware.CPU, snapshot.Hardware.Memory.TotalBytes,
-		gpus, backends, pipes, runtimeIDs, models, hardwareRuntimeIDs, assignments}
+		gpus, backends, pipes, runtimeIDs, models, hardwareRuntimeIDs, providerIDs, assignments}
 	data, err := json.Marshal(material)
 	if err != nil { return "", fmt.Errorf("encode hive snapshot fingerprint: %w", err) }
 	sum := sha256.Sum256(data)
