@@ -9,7 +9,9 @@ import (
 	"image/color"
 	"image/png"
 	"mime/multipart"
+	"net"
 	"net/http"
+	"os"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -436,5 +438,103 @@ func TestVideoGenSheetsStoryboardAndKnowledgeSync(t *testing.T) {
 	_ = json.Unmarshal(pRec.Body.Bytes(), &pResp)
 	if !pResp.OK || len(pResp.Shots) != 3 {
 		t.Fatalf("expected 3 planned shots, got %s", pRec.Body.String())
+	}
+}
+
+
+// TestComfyManagedRuntimeSubprocessHelper is launched by the runtime supervisor
+// in TestEnsureVideoGenRuntimeStartsManagedComfyUIOnDemand.
+func TestComfyManagedRuntimeSubprocessHelper(t *testing.T) {
+	if os.Getenv("COMFYUI_TEST_CHILD") != "1" {
+		return
+	}
+	argValue := func(name string) string {
+		for i := 0; i+1 < len(os.Args); i++ {
+			if os.Args[i] == name {
+				return os.Args[i+1]
+			}
+		}
+		return ""
+	}
+	host, port := argValue("--listen"), argValue("--port")
+	if host == "" || port == "" {
+		os.Exit(2)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/system_stats", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"system":{"comfyui_version":"test"}}`))
+	})
+	mux.HandleFunc("/object_info", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"UNETLoader":{"input":{"required":{"unet_name":[["wan2.1-t2v-13b.safetensors"]]}}}}`))
+	})
+	_ = http.ListenAndServe(net.JoinHostPort(host, port), mux)
+}
+
+func TestEnsureVideoGenRuntimeStartsManagedComfyUIOnDemand(t *testing.T) {
+	dir := t.TempDir()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := "http://" + listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	svc, err := app.NewService(filepath.Join(dir, "config.json"), filepath.Join(dir, "jobs.json"))
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := svc.Close(ctx); err != nil {
+			t.Errorf("close service: %v", err)
+		}
+	}()
+
+	if err := svc.Config.Update(func(c *config.Config) error {
+		c.Backends = append(c.Backends, config.Backend{
+			ID: "test-comfy-managed", Name: "Test ComfyUI", Provider: "comfyui",
+			BaseURL: endpoint, Enabled: true, ExecutionTarget: "gpu",
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("configure ComfyUI backend: %v", err)
+	}
+
+	if err := svc.RegisterRuntime(config.ProviderRuntime{
+		BackendID: "test-comfy-managed",
+		Management: "managed",
+		Executable: os.Args[0],
+		Args: []string{"-test.run=TestComfyManagedRuntimeSubprocessHelper"},
+		Environment: map[string]string{"COMFYUI_TEST_CHILD": "1"},
+		LogPath: filepath.Join(dir, "comfyui.log"),
+		AutoStart: false,
+	}); err != nil {
+		t.Fatalf("register managed ComfyUI runtime: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	status, err := svc.EnsureVideoGenRuntime(ctx)
+	if err != nil {
+		t.Fatalf("on-demand ComfyUI startup: %v", err)
+	}
+	if !status.ComfyReachable || !status.Ready {
+		t.Fatalf("ComfyUI was not detected as ready after on-demand startup: %#v", status)
+	}
+
+	foundRunning := false
+	for _, runtime := range svc.RuntimeSnapshot().Providers {
+		if runtime.BackendID == "test-comfy-managed" {
+			foundRunning = runtime.State == "running"
+			if runtime.AutoStart {
+				t.Fatal("on-demand startup unexpectedly changed the boot AutoStart preference")
+			}
+		}
+	}
+	if !foundRunning {
+		t.Fatal("Romy did not retain process supervision for the started ComfyUI runtime")
 	}
 }
