@@ -70,7 +70,7 @@ func TestChatVideoPromptStartsVerifiedLocalRender(t *testing.T) {
 	handler := New(svc, nil)
 	body := map[string]any{
 		"pipeline_id": "chat.general",
-		"prompt": "make me a short video of a golden-haired Viking walking to the ship's wheel, setting down his giant hammer, and gripping the wheel",
+		"prompt": "generate me a video please of a blonde-haired Viking man on a beach with an axe raised, screaming a war cry as he charges into a crowd of angry English warriors",
 	}
 	payload, _ := json.Marshal(body)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/pipelines/execute/stream", bytes.NewReader(payload))
