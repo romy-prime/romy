@@ -694,6 +694,7 @@ void ConnectionsPage::showHub(const QJsonObject &response)
     const int mtu = iface.value(QStringLiteral("mtu")).toInt();
     const int port = admin.value(QStringLiteral("listen_port")).toInt();
     const bool detailsAvailable = admin.value(QStringLiteral("details_available")).toBool();
+    const QString adminDetailsNote = admin.value(QStringLiteral("details_note")).toString();
 
     if (present) {
         adminSummaryLabel_->setText(
@@ -732,11 +733,8 @@ void ConnectionsPage::showHub(const QJsonObject &response)
                 ? tr("The administration tunnel is connected. Romy Core cannot read peer details with its current service permissions; the tunnel itself is still UP.")
                 : tr("The administration tunnel status is visible, but Romy Core cannot read peer details with its current service permissions."));
         adminWarningLabel_->show();
-        const QString note = admin.value(QStringLiteral("details_note")).toString();
-        if (!note.isEmpty()) {
-            const QString existing = routeDetails_->toPlainText();
-            routeDetails_->setPlainText(existing + QStringLiteral("\n\n") + tr("wg-admin detail note: ") + note);
-        }
+        // Keep the raw helper output in Advanced diagnostics, not in the
+        // everyday administration status card.
     } else {
         adminWarningLabel_->hide();
         adminDetailsToggle_->setText(adminDetailsToggle_->isChecked()
@@ -776,6 +774,9 @@ void ConnectionsPage::showHub(const QJsonObject &response)
     }
     for (const QJsonValue &value : hubState_.value(QStringLiteral("notes")).toArray()) {
         lines << QString() << tr("Note: ") + value.toString();
+    }
+    if (!adminDetailsNote.isEmpty()) {
+        lines << QString() << tr("wg-admin peer-detail note: ") + adminDetailsNote;
     }
     routeDetails_->setPlainText(lines.join(QLatin1Char('\n')));
 }
