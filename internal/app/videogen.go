@@ -61,6 +61,87 @@ func (s *Service) VideoGenStatus(ctx context.Context) videogen.Status {
 	return mgr.ProbeStatus(ctx)
 }
 
+// EnsureVideoGenRuntime makes the local renderer available when a user invokes
+// a video capability. It starts only the first configured, enabled ComfyUI
+// backend when Romy explicitly owns that runtime. External services are probed
+// but never started, stopped, or adopted by Romy.
+func (s *Service) EnsureVideoGenRuntime(ctx context.Context) (videogen.Status, error) {
+	mgr := s.videogenManager()
+	if mgr == nil {
+		return videogen.Status{}, errors.New("Romy Core service is not initialized")
+	}
+	if ctx == nil {
+		return videogen.Status{}, errors.New("video runtime startup requires a context")
+	}
+
+	status := mgr.ProbeStatus(ctx)
+	if !status.ComfyReachable {
+		// A cached negative result can outlive an externally started service.
+		// Re-probe once before deciding that Romy needs to launch its own child.
+		mgr.InvalidateStatus()
+		status = mgr.ProbeStatus(ctx)
+	}
+	if status.ComfyReachable {
+		return status, nil
+	}
+
+	backendID := ""
+	for _, backend := range s.Backends() {
+		if !strings.EqualFold(strings.TrimSpace(backend.Provider), "comfyui") || !backend.Enabled {
+			continue
+		}
+		backendID = backend.ID
+		if !s.IsManagedBackend(backend.ID) {
+			return status, fmt.Errorf(
+				"ComfyUI at %s is configured as externally managed. Romy will not start or control an external service; register it as a Romy-managed runtime to enable on-demand startup",
+				status.ComfyURL,
+			)
+		}
+		break
+	}
+	if backendID == "" {
+		return status, fmt.Errorf(
+			"ComfyUI is not reachable at %s and no enabled ComfyUI backend is configured. Register the renderer once in Romy Manager; Romy will then start it automatically when video is requested",
+			status.ComfyURL,
+		)
+	}
+	if s.RuntimeManager == nil {
+		return status, errors.New("Romy runtime supervisor is unavailable; cannot start the managed ComfyUI renderer")
+	}
+
+	if _, err := s.RuntimeManager.Start(ctx, backendID); err != nil {
+		lower := strings.ToLower(err.Error())
+		if !strings.Contains(lower, "already starting") && !strings.Contains(lower, "already running") {
+			return status, fmt.Errorf("Romy could not start its managed ComfyUI runtime %q: %w", backendID, err)
+		}
+
+		// Another request may already be starting this same runtime. Wait for
+		// the actual ComfyUI API to become healthy instead of asking the user
+		// to press Start or launching a second process.
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			mgr.InvalidateStatus()
+			status = mgr.ProbeStatus(ctx)
+			if status.ComfyReachable {
+				return status, nil
+			}
+			select {
+			case <-ctx.Done():
+				return status, fmt.Errorf("waiting for the managed ComfyUI runtime %q to become ready: %w", backendID, ctx.Err())
+			case <-ticker.C:
+			}
+		}
+	}
+
+	mgr.InvalidateStatus()
+	status = mgr.ProbeStatus(ctx)
+	if !status.ComfyReachable {
+		return status, fmt.Errorf("Romy started ComfyUI runtime %q, but its API did not become reachable at %s", backendID, status.ComfyURL)
+	}
+	return status, nil
+}
+
 func (s *Service) ListVideoSheets(kind string) []videogen.Sheet {
 	mgr := s.videogenManager()
 	if mgr == nil {
@@ -106,6 +187,9 @@ func (s *Service) GenerateVideoSheetImage(ctx context.Context, id string) (video
 	mgr := s.videogenManager()
 	if mgr == nil {
 		return videogen.Sheet{}, errors.New("video generation manager unavailable")
+	}
+	if _, err := s.EnsureVideoGenRuntime(ctx); err != nil {
+		return videogen.Sheet{}, fmt.Errorf("start the video renderer: %w", err)
 	}
 	sh, imgBytes, err := mgr.GenerateSheetImage(ctx, id)
 	if err != nil {
