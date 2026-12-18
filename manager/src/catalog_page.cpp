@@ -20,6 +20,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QProgressBar>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <QFrame>
 #include <QTableWidget>
@@ -590,6 +591,10 @@ void CatalogPage::handleFailure(const QString &endpoint, const QString &message)
 
 void CatalogPage::populateCatalog()
 {
+    // Rebuilding the table while a row is selected can emit itemSelectionChanged
+    // after visibleItems_ has been cleared. Suppress those intermediate events;
+    // the detail panel is refreshed explicitly once the rebuilt selection is ready.
+    const QSignalBlocker tableSignals(catalogTable_);
     const QString previousId = selectedCatalogEntry()
         .value(QStringLiteral("item")).toObject()
         .value(QStringLiteral("id")).toString();
@@ -1072,6 +1077,8 @@ void CatalogPage::updateDetailPanel()
         detailPlacements_->clear();
         detailAssignments_->clear();
         detailProgress_->setVisible(false);
+        // Resetting the combo changes currentIndex and would re-enter this slot.
+        const QSignalBlocker targetSignals(targetCombo_);
         targetCombo_->clear();
         targetCombo_->addItem(tr("Romy chooses the best fit"), QString());
         installButton_->setEnabled(false);
