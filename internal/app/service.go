@@ -39,6 +39,8 @@ import (
 )
 
 type Service struct {
+	arenaMu sync.Mutex
+
 	Config                *config.Store
 	Jobs                  *jobs.Manager
 	Ownership             *ownership.Ledger
