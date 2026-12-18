@@ -545,6 +545,94 @@ void CatalogPage::rebuildInstalledInventory()
 
 void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &response)
 {
+    if (endpoint == QStringLiteral("arena/snapshot") && arenaSnapshotPending_) {
+        arenaSnapshotPending_ = false;
+        arenaSnapshot_ = response.value(QStringLiteral("snapshot")).toObject();
+        const QJsonObject hive = arenaSnapshot_.value(QStringLiteral("hive_status")).toObject();
+        const bool canBenchmark = arenaSnapshot_.value(QStringLiteral("complete")).toBool()
+            && hive.value(QStringLiteral("can_benchmark")).toBool();
+        arenaStatusLabel_->setText(
+            tr("Hive first · %1 GPU(s) · %2 working pipe(s) · %3 installed model copies")
+                .arg(hive.value(QStringLiteral("gpu_count")).toInt())
+                .arg(hive.value(QStringLiteral("working_pipe_count")).toInt())
+                .arg(hive.value(QStringLiteral("installed_model_copies")).toInt()));
+        if (!canBenchmark) {
+            QStringList blockers;
+            for (const QJsonValue &value : hive.value(QStringLiteral("blockers")).toArray())
+                blockers.append(value.toString());
+            arenaRunActive_ = false;
+            arenaRunButton_->setEnabled(true);
+            arenaStatusLabel_->setText(tr("Arena stopped before testing: %1").arg(blockers.join(QStringLiteral("  "))));
+            return;
+        }
+
+        QJsonArray resolvedQueue;
+        const QJsonArray snapshotCandidates = arenaSnapshot_.value(QStringLiteral("candidates")).toArray();
+        for (const QJsonValue &queuedValue : arenaQueue_) {
+            const QJsonObject queued = queuedValue.toObject();
+            for (const QJsonValue &candidateValue : snapshotCandidates) {
+                const QJsonObject candidate = candidateValue.toObject();
+                if (candidate.value(QStringLiteral("backend_id")).toString() == queued.value(QStringLiteral("backend_id")).toString()
+                    && candidate.value(QStringLiteral("model_id")).toString() == queued.value(QStringLiteral("model_id")).toString()) {
+                    resolvedQueue.append(candidate);
+                    break;
+                }
+            }
+        }
+        if (resolvedQueue.size() < 2) {
+            arenaRunActive_ = false;
+            arenaRunButton_->setEnabled(true);
+            arenaStatusLabel_->setText(tr("Arena stopped: fewer than two selected model copies could be verified in the live hive snapshot."));
+            return;
+        }
+        arenaQueue_ = resolvedQueue;
+        arenaTotalCalls_ = arenaQueue_.size() * arenaPrompts_.size();
+        arenaFinishedCalls_ = 0;
+        arenaCandidateIndex_ = 0;
+        arenaPromptIndex_ = 0;
+        arenaResultsView_->clear();
+        runNextArenaPrompt();
+        return;
+    }
+
+    if (arenaRunActive_ && endpoint == arenaPendingEndpoint_) {
+        handleArenaResponse(endpoint, response);
+        return;
+    }
+
+    if (endpoint == QStringLiteral("arena/review/status")) {
+        const QJsonObject review = response.value(QStringLiteral("review")).toObject();
+        const QString state = review.value(QStringLiteral("state")).toString(QStringLiteral("missing"));
+        arenaLatestScorecard_ = review.value(QStringLiteral("latest_scorecard")).toObject();
+        const QJsonObject assignments = arenaLatestScorecard_.value(QStringLiteral("recommended_assignments")).toObject();
+        arenaApplyButton_->setEnabled(state == QStringLiteral("fresh") && !assignments.isEmpty());
+        const QJsonObject hive = review.value(QStringLiteral("current_snapshot")).toObject()
+            .value(QStringLiteral("hive_status")).toObject();
+        arenaStatusLabel_->setText(
+            tr("Hive: %1 GPU(s) · %2 working pipe(s) · %3 model copies   |   Review: %4 — %5")
+                .arg(hive.value(QStringLiteral("gpu_count")).toInt())
+                .arg(hive.value(QStringLiteral("working_pipe_count")).toInt())
+                .arg(hive.value(QStringLiteral("installed_model_copies")).toInt())
+                .arg(state.toUpper(), review.value(QStringLiteral("reason")).toString()));
+        return;
+    }
+
+    if (endpoint == QStringLiteral("arena/scorecards/import")) {
+        const QString cardId = response.value(QStringLiteral("scorecard")).toObject()
+            .value(QStringLiteral("id")).toString();
+        arenaStatusLabel_->setText(tr("External review scorecard %1 imported. Checking that it matches the current hive…").arg(cardId));
+        refreshArenaReviewStatus();
+        return;
+    }
+
+    if (endpoint == QStringLiteral("arena/scorecards/apply")) {
+        const int count = response.value(QStringLiteral("assignments")).toObject().size();
+        arenaStatusLabel_->setText(tr("Applied %1 reviewed capability assignment(s) atomically. The configuration has changed; the previous scorecard is now historical.").arg(count));
+        api_->getJson(QStringLiteral("models/assignments"));
+        refreshArenaReviewStatus();
+        return;
+    }
+
     if (endpoint == QStringLiteral("advisor/catalog")) {
         const QJsonObject cat = response.value(QStringLiteral("catalog")).toObject();
         hardwareProfile_ = cat.value(QStringLiteral("hardware_profile")).toObject();
@@ -707,6 +795,7 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
     if (endpoint == QStringLiteral("models")) {
         modelInventoryBackends_ = response.value(QStringLiteral("backends")).toArray();
         rebuildInstalledInventory();
+        if (catalogTabs_ && catalogTabs_->currentIndex() == 2) refreshArenaCandidates();
         statusLabel_->setText(
             tr("%1 installed model(s) · %2 curated models/tools · %3 Library results.")
                 .arg(installedRows_.size()).arg(catalogItems_.size()).arg(libraryResults_.size()));
@@ -754,6 +843,29 @@ void CatalogPage::handleResponse(const QString &endpoint, const QJsonObject &res
 
 void CatalogPage::handleFailure(const QString &endpoint, const QString &message)
 {
+    if (arenaRunActive_ && endpoint == arenaPendingEndpoint_) {
+        handleArenaFailure(endpoint, message);
+        return;
+    }
+    if (endpoint == QStringLiteral("arena/snapshot")) {
+        arenaSnapshotPending_ = false;
+        arenaRunActive_ = false;
+        arenaRunButton_->setEnabled(true);
+        arenaStatusLabel_->setText(tr("Could not capture a complete hive snapshot: %1").arg(message));
+        return;
+    }
+    if (endpoint == QStringLiteral("arena/review/status")) {
+        arenaApplyButton_->setEnabled(false);
+        arenaStatusLabel_->setText(tr("Review gate could not be verified. Automatic configuration changes remain locked: %1").arg(message));
+        return;
+    }
+    if (endpoint == QStringLiteral("arena/scorecards/import")
+        || endpoint == QStringLiteral("arena/scorecards/apply")) {
+        arenaApplyButton_->setEnabled(false);
+        arenaStatusLabel_->setText(tr("Arena review operation refused: %1").arg(message));
+        QMessageBox::warning(this, tr("Arena review refused"), message);
+        return;
+    }
     if (endpoint.startsWith(QStringLiteral("ownership/runtimes/"))) {
         statusLabel_->setText(tr("Ownership verification failed: %1").arg(message));
         QMessageBox::warning(this, tr("Ownership verification failed"), message);
