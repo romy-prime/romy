@@ -79,4 +79,5 @@ private:
     QJsonObject wireguardState_;
     QJsonObject hubState_;
     QJsonObject wireguardResponse_;
+    bool rebuildingCards_ = false;
 };
