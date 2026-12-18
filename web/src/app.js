@@ -996,6 +996,9 @@ async function handleStudioSubmit(event) {
       : `Completed in ${elapsedSec}s`;
     void loadAvailability();
     void loadWebCrawlJobsQuiet();
+    // Research is a durable Core job; refresh the unified job centre immediately
+    // so its active state starts the normal poller even while Face stays in chat.
+    void loadUnifiedJobs(true);
   } catch (err) {
     const isAbort =
       controller.signal.aborted ||
